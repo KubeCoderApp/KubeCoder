@@ -190,9 +190,9 @@ func consumeResponse(ctx context.Context, d DriveDeps, name, responseFile string
 
 // drainStream consumes one open response stream to its close (the channel closes on the terminal
 // result, a drop, or a context cancel), printing each condensed log line to stderr under verbose and
-// advancing offset past the last-seen log. It returns the terminal result (if any), and whether this
-// connection made progress (saw any event) so the reconnect loop can distinguish a productive drop
-// from a dead one.
+// advancing offset past the last-seen log or message frame; a message frame prints nothing. It
+// returns the terminal result (if any), and whether this connection made progress (saw any event) so
+// the reconnect loop can distinguish a productive drop from a dead one.
 func drainStream(d DriveDeps, stream <-chan localclient.ResponseEvent, verbose bool, offset *int) (bool, contracts.ResultEvent, bool) {
 	progressed := false
 	for ev := range stream {
@@ -203,6 +203,8 @@ func drainStream(d DriveDeps, stream <-chan localclient.ResponseEvent, verbose b
 				fmt.Fprintln(d.Err, ev.Log.Line)
 			}
 			*offset = ev.Log.Offset
+		case localclient.ResponseEventMessage:
+			*offset = ev.Message.Offset
 		case localclient.ResponseEventResult:
 			return true, ev.Result, true
 		case localclient.ResponseEventIncomplete:

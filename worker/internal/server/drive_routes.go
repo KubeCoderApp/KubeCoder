@@ -149,8 +149,9 @@ func endUnified(rt *runtime.Runtime) http.HandlerFunc {
 // the EXACT pattern of notifyHandler / openEventsHandler — the http.Flusher check + writeInternal
 // fallback, the text/event-stream / no-cache / keep-alive headers + initial flush, a 20 s keepalive
 // ticker (sseKeepaliveInterval), ctx.Done() for client disconnect, and the shutdown-drain channel —
-// but streams the engine's typed events instead of a hub subscription: `event: log`(LogEvent)* then a
-// terminal `event: result`(ResultEvent), or `event: incomplete`(status) at a bounded waitMs.
+// but streams the engine's typed events instead of a hub subscription: `event: log`(LogEvent) and
+// `event: message`(MessageEvent) frames, then a terminal `event: result`(ResultEvent), or
+// `event: incomplete`(status) at a bounded waitMs.
 // Heartbeats replace any fixed poll ceiling — the connection stays open through a quiet turn.
 //
 // Unlike the buffered JSON endpoints, this NEVER buffers. An unknown/non-headless name errors from
@@ -221,6 +222,8 @@ func writeStreamEvent(w http.ResponseWriter, ev runtime.StreamEvent) bool {
 	switch ev.Kind {
 	case runtime.StreamEventLog:
 		eventType, payload = "log", ev.Log
+	case runtime.StreamEventMessage:
+		eventType, payload = "message", ev.Message
 	case runtime.StreamEventResult:
 		eventType, payload = "result", ev.Result
 	case runtime.StreamEventIncomplete:

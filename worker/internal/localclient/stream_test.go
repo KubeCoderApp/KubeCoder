@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 )
 
@@ -76,6 +77,30 @@ func TestStreamResponseBasic(t *testing.T) {
 	}
 	if evs[1].Kind != localclient.ResponseEventResult || evs[1].Result.Result == nil || *evs[1].Result.Result != "the answer" {
 		t.Errorf("event[1] = %+v, want result{the answer}", evs[1])
+	}
+}
+
+// TestStreamResponseParsesMessageFrame decodes a message frame — its whole text, final flag, turn
+// and offset — between the log and the result.
+func TestStreamResponseParsesMessageFrame(t *testing.T) {
+	srv := sseServer(t, func(w http.ResponseWriter, f http.Flusher, _ *http.Request) {
+		frame(w, f, "log", `{"line":"[text] Let me look.","offset":20}`)
+		frame(w, f, "message", `{"text":"Let me look.\nThen fix it.","final":false,"turn":2,"offset":90}`)
+		frame(w, f, "result", `{"turn":2,"result":"fixed"}`)
+	})
+	defer srv.Close()
+
+	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", 0)
+	if err != nil {
+		t.Fatalf("StreamResponse: %v", err)
+	}
+	evs, closed := collect(ch, 5*time.Second)
+	if !closed || len(evs) != 3 {
+		t.Fatalf("got %d events (closed=%v), want 3 (log, message, result): %+v", len(evs), closed, evs)
+	}
+	want := contracts.MessageEvent{Text: "Let me look.\nThen fix it.", Final: false, Turn: 2, Offset: 90}
+	if evs[1].Kind != localclient.ResponseEventMessage || evs[1].Message != want {
+		t.Errorf("event[1] = %+v, want message %+v", evs[1], want)
 	}
 }
 

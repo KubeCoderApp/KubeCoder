@@ -10,7 +10,8 @@ import (
 )
 
 // logStore is a session's on-disk condensed log (slice 075): the append-only file the response
-// stream replays from by byte offset and get_log reads head/tail. It is NOT a ring buffer — it
+// stream replays from by byte offset and get_log reads head/tail. Beside the condensed lines it holds
+// one message line per settled assistant message (message.go). It is NOT a ring buffer — it
 // accumulates across turns so offsets are monotonic and a reconnecting reader always resumes
 // exactly; the 1h reaper (and end) deletes it. Not internally locked — every access is under the
 // engine mutex, which also guards the session's cached byte size.
@@ -47,7 +48,7 @@ func (l *logStore) append(line string) (int, error) {
 	return f.Write([]byte(line + "\n"))
 }
 
-// lineAt is one condensed log line paired with the file byte offset AFTER it (what a LogEvent
+// lineAt is one log line paired with the file byte offset AFTER it (what a LogEvent or MessageEvent
 // carries; a reconnecting reader passes it back as its resume offset).
 type lineAt struct {
 	text   string
@@ -100,9 +101,9 @@ func indexByte(b []byte, c byte) int {
 	return -1
 }
 
-// headTail reads the whole condensed log and returns at most head lines from the start (when
-// head > 0), else at most tail lines from the end (when tail > 0), else every line. A missing file
-// reads as no lines (a never-appended session).
+// headTail reads the whole condensed log and returns at most head condensed lines from the start
+// (when head > 0), else at most tail from the end (when tail > 0), else every one. Message lines are
+// left out before counting. A missing file reads as no lines (a never-appended session).
 func (l *logStore) headTail(head, tail int) ([]string, error) {
 	data, err := os.ReadFile(l.path)
 	if err != nil {
@@ -115,7 +116,12 @@ func (l *logStore) headTail(head, tail int) ([]string, error) {
 	if trimmed == "" {
 		return nil, nil
 	}
-	lines := strings.Split(trimmed, "\n")
+	var lines []string
+	for _, line := range strings.Split(trimmed, "\n") {
+		if !isMessageLine(line) {
+			lines = append(lines, line)
+		}
+	}
 	switch {
 	case head > 0 && head < len(lines):
 		return lines[:head], nil

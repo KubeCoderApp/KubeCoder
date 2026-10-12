@@ -131,10 +131,14 @@ which kind owns it. Route precedence is Go 1.22 most-specific-wins: the literal 
 pattern of the [`/notifications`](notifications.md) handler (the `http.Flusher` check, the
 `text/event-stream` / `no-cache` / `keep-alive` headers + initial flush, a 20 s `: keepalive` ticker,
 `ctx.Done()` for client disconnect, and the shutdown-drain arm). It differs in what it streams: the
-engine's typed events, framed as `event: log`(`LogEvent`)\* emitted **unconditionally**, then a
-terminal `event: result`(`ResultEvent`) — or, for a bounded `waitMs`, an `event: incomplete`(current
-`HeadlessStatus`) end marker. Each `data:` payload is the marshaled Task-01 contract model. `offset`
-(default 0) replays the on-disk condensed log from that byte offset first, so a reconnecting client
+engine's typed events, framed as `event: log`(`LogEvent`) and `event: message`(`MessageEvent`)
+frames in log order, emitted **unconditionally**, then a terminal `event: result`(`ResultEvent`) — or,
+for a bounded `waitMs`, an `event: incomplete`(current `HeadlessStatus`) end marker. Each `data:`
+payload is the marshaled Task-01 contract model. A `message` frame carries one main-thread assistant
+message's whole text, its `final` flag (true when its text is a `result`'s) and its turn: the log
+holds one message line per settled message beside the condensed lines
+([../sessions/headless-engine.md](../sessions/headless-engine.md)). `offset` (default 0) replays the
+on-disk log from that byte offset first, message lines as message frames, so a reconnecting client
 resumes exactly. Heartbeats keep the connection open through a quiet turn — there is **no** fixed poll
 ceiling; the only interface constraint is heartbeat interval < the proxy read timeout. An
 unknown/non-headless name errors **before** any header is written, so it is a clean 404 problem+json

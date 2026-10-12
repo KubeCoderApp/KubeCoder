@@ -50,19 +50,22 @@ type EventKind string
 
 const (
 	EventLog        EventKind = "log"
+	EventMessage    EventKind = "message"
 	EventResult     EventKind = "result"
 	EventIncomplete EventKind = "incomplete"
 )
 
 // Event is one response-stream frame. Kind selects which payload field is meaningful: Log for a log
-// event (a condensed line + its post-line byte offset), Result for the terminal turn result (the
-// monotonic turn + outcome), Status for the bounded-poll `incomplete` end marker (the current
-// HeadlessStatus scalar).
+// event (a condensed line + its post-line byte offset), Message for a message event (one main-thread
+// assistant message's whole text, its final flag, its turn + its post-line byte offset), Result for
+// the terminal turn result (the monotonic turn + outcome), Status for the bounded-poll `incomplete`
+// end marker (the current HeadlessStatus scalar).
 type Event struct {
-	Kind   EventKind
-	Log    contracts.LogEvent
-	Result contracts.ResultEvent
-	Status contracts.HeadlessStatus
+	Kind    EventKind
+	Log     contracts.LogEvent
+	Message contracts.MessageEvent
+	Result  contracts.ResultEvent
+	Status  contracts.HeadlessStatus
 }
 
 // sessionState is one headless session's in-memory state (process-lifetime; never persisted, does
@@ -273,11 +276,12 @@ func (e *Engine) Send(name, message string) error {
 	})
 	cwd := s.cwd
 	passthroughEnv := s.env
+	turn := s.turn + 1 // the number finishTurn stamps on this turn's result
 	e.signal(s)
 	e.mu.Unlock()
 
 	e.statusSignal()
-	go e.runTurn(s, turnCtx, argv, cwd, passthroughEnv, message)
+	go e.runTurn(s, turnCtx, argv, cwd, passthroughEnv, message, turn)
 	return nil
 }
 
@@ -296,8 +300,9 @@ func (e *Engine) turnMCPConfig(s *sessionState) []string {
 
 // runTurn drives one turn: spawn claude, stream stdout → condense → append to the log, detect the
 // terminal result, capture the session id, then close stdin/reap and resolve. Runs off the lock;
-// only the per-line append + the resolution touch mu (short critical sections).
-func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, passthroughEnv []string, message string) {
+// only the per-line append + the resolution touch mu (short critical sections). turn is the number
+// the turn's message lines carry.
+func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, passthroughEnv []string, message string, turn int) {
 	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(passthroughEnv), message)
 	if err != nil {
 		e.finishTurn(s, "spawn failed: "+err.Error(), true)
@@ -309,6 +314,7 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 
 	processor := newStreamProcessor(e.now)
 	tracker := newTurnTracker()
+	messages := newMessageSettler(turn)
 	var result turnResult
 	terminal := false
 
@@ -341,16 +347,20 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		if terminal || !open {
 			break // the window fired, or the process reached EOF without a terminal result
 		}
+		// A message a line settles is logged ahead of the line's own condensed lines.
+		var logged []string
 		if obj, parsed := parseObj(line); parsed {
 			if sid := extractSessionID(obj); sid != "" {
 				e.setSessionID(s, sid)
 			}
-			result.observe(obj, tracker.omitsFromReply(obj))
+			omit := tracker.omitsFromReply(obj)
+			result.observe(obj, omit)
+			logged = messages.observe(obj, omit, tracker)
 			if tracker.observe(obj) {
 				terminal = true
 			}
 		}
-		e.appendLog(s, processor.processLine(line))
+		e.appendLog(s, append(logged, processor.processLine(line)...))
 		if terminal {
 			break
 		}
@@ -374,6 +384,8 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		}
 		result.isError = true
 	}
+	// Logged before finishTurn buffers the result, so every message frame precedes the result frame.
+	e.appendLog(s, messages.end(tracker))
 	e.finishTurn(s, result.text(), result.isError)
 }
 
@@ -510,9 +522,9 @@ func (e *Engine) Interrupt(name string) error {
 	return nil
 }
 
-// StreamResponse returns a channel of typed events (log / result / incomplete) for a session's
-// response, replayed from byte offset and framed by Task 03 as SSE. The engine owns the event
-// sequencing + offset bookkeeping. An unknown name is ErrUnknownSession. The returned channel is
+// StreamResponse returns a channel of typed events (log / message / result / incomplete) for a
+// session's response, replayed from byte offset and framed by Task 03 as SSE. The engine owns the
+// event sequencing + offset bookkeeping. An unknown name is ErrUnknownSession. The returned channel is
 // closed when the stream ends (terminal result, waitMs bound, or ctx cancel).
 func (e *Engine) StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan Event, error) {
 	e.mu.Lock()
@@ -529,11 +541,11 @@ func (e *Engine) StreamResponse(ctx context.Context, name string, waitMs *int, o
 	return out, nil
 }
 
-// streamLoop is StreamResponse's producer. It emits, in order: log events from `offset` up to the
-// current on-disk size (replay), then live log events as the turn appends them, then the terminal
-// result event — OR, if waitMs is set, ends at the bound with a non-terminal `incomplete` marker.
-// A turn that already finished replays the log then delivers the buffered result immediately. ctx
-// cancellation ends the stream promptly.
+// streamLoop is StreamResponse's producer. It emits, in order: a log or message event per line from
+// `offset` up to the current on-disk size (replay), then live as the turn appends them, then the
+// terminal result event — OR, if waitMs is set, ends at the bound with a non-terminal `incomplete`
+// marker. A turn that already finished replays the log then delivers the buffered result
+// immediately. ctx cancellation ends the stream promptly.
 func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, offset int64, out chan<- Event) {
 	defer close(out)
 
@@ -556,12 +568,17 @@ func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, o
 				slog.Error("headless response read failed", "name", s.name, "error", err)
 			}
 			for _, la := range lines {
+				offset = la.offset
+				ev, err := lineEvent(la)
+				if err != nil {
+					slog.Error("headless response line unreadable", "name", s.name, "error", err)
+					continue
+				}
 				select {
-				case out <- Event{Kind: EventLog, Log: contracts.LogEvent{Line: la.text, Offset: int(la.offset)}}:
+				case out <- ev:
 				case <-ctx.Done():
 					return
 				}
-				offset = la.offset
 			}
 			offset = size
 		}
@@ -594,8 +611,8 @@ func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, o
 	}
 }
 
-// GetLog reads the condensed log head/tail (condensed lines only, never raw JSON). An unknown name
-// is ErrUnknownSession.
+// GetLog reads the condensed log head/tail (condensed lines only: never raw JSON, never a message
+// line). An unknown name is ErrUnknownSession.
 func (e *Engine) GetLog(name string, head, tail int) (contracts.SessionLogResponse, error) {
 	e.mu.Lock()
 	s, ok := e.sessions[name]

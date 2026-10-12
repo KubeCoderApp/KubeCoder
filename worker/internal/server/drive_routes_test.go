@@ -366,6 +366,23 @@ func TestResponseSSEFramesLogsThenResult(t *testing.T) {
 	}
 }
 
+// A message frame is `event: message`(MessageEvent), its final flag on the wire even when false.
+func TestResponseSSEFramesMessage(t *testing.T) {
+	fd := &internaltest.FakeDrive{StreamEvents: []runtime.StreamEvent{
+		{Kind: runtime.StreamEventLog, Log: contracts.LogEvent{Line: "[text] Let me look.", Offset: 20}},
+		{Kind: runtime.StreamEventMessage, Message: contracts.MessageEvent{Text: "Let me look.\nThen fix it.", Final: false, Turn: 2, Offset: 90}},
+		{Kind: runtime.StreamEventResult, Result: contracts.ResultEvent{Turn: 2}},
+	}}
+	rec := do(t, server.New(readyDrive(fd)), "GET", "/sessions/headless/claude/response", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	want := "event: message\ndata: " + `{"final":false,"offset":90,"text":"Let me look.\nThen fix it.","turn":2}` + "\n\n"
+	if body := rec.Body.String(); !strings.Contains(body, want) {
+		t.Errorf("body = %q, want the message frame %q", body, want)
+	}
+}
+
 // A bounded waitMs ends the stream with a non-terminal `event: incomplete`(status) frame; waitMs +
 // offset are forwarded to the engine (offset drives the reconnect replay).
 func TestResponseSSEIncompleteAndParamsForwarded(t *testing.T) {

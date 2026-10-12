@@ -138,6 +138,10 @@ func logEvent(line string, offset int) localclient.ResponseEvent {
 	return localclient.ResponseEvent{Kind: localclient.ResponseEventLog, Log: contracts.LogEvent{Line: line, Offset: offset}}
 }
 
+func messageEvent(text string, offset int) localclient.ResponseEvent {
+	return localclient.ResponseEvent{Kind: localclient.ResponseEventMessage, Message: contracts.MessageEvent{Text: text, Turn: 1, Offset: offset}}
+}
+
 func resultEvent(text string, isErr, interrupted bool) localclient.ResponseEvent {
 	re := contracts.ResultEvent{Turn: 1, Result: &text}
 	if isErr {
@@ -348,6 +352,38 @@ func TestSendReconnectsFromLastOffset(t *testing.T) {
 	}
 	if strings.TrimSpace(out.String()) != "recovered" {
 		t.Errorf("stdout = %q, want the post-reconnect result", out.String())
+	}
+}
+
+// A stream that drops just after a message frame reconnects at that frame's offset, so the frame is
+// neither lost nor carried twice; the message itself prints nothing, -v or not.
+func TestSendReconnectsPastAMessageFrame(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		f := &fakeDriveClient{
+			statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+			streams: []streamScript{
+				{events: []localclient.ResponseEvent{logEvent("[text] Let me look.", 20), messageEvent("Let me look at the whole thing.", 70)}},
+				{events: []localclient.ResponseEvent{logEvent("[result] Done", 90), resultEvent("fixed", false, false)}},
+			},
+		}
+		d, out, errb := driveDepsFor(f)
+		d.In = strings.NewReader("go")
+		if code := Send(d, "claude", "", "", verbose); code != 0 {
+			t.Fatalf("verbose=%v: Send code = %d, want 0 after a reconnect", verbose, code)
+		}
+		if len(f.streamOffsets) != 2 || f.streamOffsets[1] != 70 {
+			t.Errorf("verbose=%v: stream offsets = %v, want [0 70] (resume past the message frame)", verbose, f.streamOffsets)
+		}
+		if out.String() != "fixed\n" {
+			t.Errorf("verbose=%v: stdout = %q, want the result alone", verbose, out.String())
+		}
+		wantErr := ""
+		if verbose {
+			wantErr = "[text] Let me look.\n[result] Done\n"
+		}
+		if errb.String() != wantErr {
+			t.Errorf("verbose=%v: stderr = %q, want %q (the log lines, no message)", verbose, errb.String(), wantErr)
+		}
 	}
 }
 

@@ -58,6 +58,27 @@ func TestLogStoreHeadTail(t *testing.T) {
 	}
 }
 
+// Message lines stay out of get_log's read, and head/tail count condensed lines alone.
+func TestLogStoreHeadTailLeavesMessageLinesOut(t *testing.T) {
+	useStateDir(t)
+	l, _ := newLogStore("claude")
+	message := messageLine(messageRecord{Text: "whole", Final: true, Turn: 1})
+	for _, ln := range []string{message, "one", message, "two", message} {
+		if _, err := l.append(ln); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	if got, _ := l.headTail(0, 0); len(got) != 2 || got[0] != "one" || got[1] != "two" {
+		t.Errorf("all = %v, want [one two]", got)
+	}
+	if got, _ := l.headTail(1, 0); len(got) != 1 || got[0] != "one" {
+		t.Errorf("head=1 = %v, want [one]", got)
+	}
+	if got, _ := l.headTail(0, 1); len(got) != 1 || got[0] != "two" {
+		t.Errorf("tail=1 = %v, want [two]", got)
+	}
+}
+
 func TestLogStoreEmpty(t *testing.T) {
 	useStateDir(t)
 	l, _ := newLogStore("claude")

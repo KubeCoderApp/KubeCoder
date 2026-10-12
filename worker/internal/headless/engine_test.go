@@ -490,12 +490,16 @@ func TestResponseStreamLogsThenResultWithOffsets(t *testing.T) {
 	if res == nil || res.Turn != 1 {
 		t.Fatalf("terminal result = %+v, want turn 1", res)
 	}
-	// Offsets equal the cumulative on-disk byte positions (each condensed line + its newline).
+	// Offsets equal the cumulative on-disk byte positions (each line + its newline), the message
+	// line among them.
 	exp := 0
-	for _, lg := range logs {
-		exp += len(lg.Line) + 1
-		if lg.Offset != exp {
-			t.Errorf("log offset = %d, want %d (cumulative bytes)", lg.Offset, exp)
+	for _, ev := range streamFrom(t, e, snap.Name, 0) {
+		if ev.Kind == EventResult {
+			continue
+		}
+		exp += len(lineOf(ev)) + 1
+		if offsetOf(ev) != exp {
+			t.Errorf("%s offset = %d, want %d (cumulative bytes)", ev.Kind, offsetOf(ev), exp)
 		}
 	}
 	fi, err := os.Stat(filepath.Join(session.HeadlessLogDir(), snap.Name+".log"))

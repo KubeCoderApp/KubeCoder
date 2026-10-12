@@ -216,6 +216,7 @@ type StreamEventKind string
 
 const (
 	StreamEventLog        StreamEventKind = "log"
+	StreamEventMessage    StreamEventKind = "message"
 	StreamEventResult     StreamEventKind = "result"
 	StreamEventIncomplete StreamEventKind = "incomplete"
 )
@@ -224,13 +225,14 @@ const (
 // the headless engine's internal Event, but is DELIBERATELY a distinct runtime-level type: the
 // headless package imports session, which imports runtime, so runtime cannot import headless to reuse
 // its Event without an import cycle. The Drive coordinator translates the engine's Event into this at
-// the seam. Kind selects the meaningful payload: Log for a `log` frame, Result for the terminal
-// `result` frame, Status for the bounded-poll `incomplete` end marker.
+// the seam. Kind selects the meaningful payload: Log for a `log` frame, Message for a `message`
+// frame, Result for the terminal `result` frame, Status for the bounded-poll `incomplete` end marker.
 type StreamEvent struct {
-	Kind   StreamEventKind
-	Log    contracts.LogEvent
-	Result contracts.ResultEvent
-	Status contracts.HeadlessStatus
+	Kind    StreamEventKind
+	Log     contracts.LogEvent
+	Message contracts.MessageEvent
+	Result  contracts.ResultEvent
+	Status  contracts.HeadlessStatus
 }
 
 // Drive is the cross-kind session-drive seam both worker front doors (surface ③ and the localhost
@@ -247,8 +249,8 @@ type Drive interface {
 	// Send delivers one message to a headless session, flipping it busy synchronously. ErrBusy for an
 	// already-busy session; the unknown-session sentinel for an unknown/non-headless name.
 	Send(name, message string) error
-	// StreamResponse returns the response event stream (log events → terminal result, or an
-	// incomplete marker at waitMs), replayed from byte offset. The unknown-session sentinel for an
+	// StreamResponse returns the response event stream (log and message events → terminal result, or
+	// an incomplete marker at waitMs), replayed from byte offset. The unknown-session sentinel for an
 	// unknown/non-headless name (returned BEFORE any frame, so the server writes a 404).
 	StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan StreamEvent, error)
 	// GetLog reads the condensed log head/tail (condensed lines only).

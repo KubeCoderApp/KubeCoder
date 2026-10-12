@@ -1223,8 +1223,11 @@ stateless, proxy-gated and worker-origin-mapped as above. Headless-only ops live
 - **`GET /environments/{envId}/sessions/headless/{name}/response?waitMs=N&offset=M`** — the response
   stream; proxies `GET /sessions/headless/{name}/response`, **streaming the worker SSE through** (a
   FastAPI `StreamingResponse` over the upstream `text/event-stream`, forwarding `waitMs` + `offset`,
-  on a dedicated streaming client whose read timeout exceeds the worker heartbeat interval). The
-  upstream status is read at stream-open: a non-200 is mapped as above and returned as problem+json
+  on a dedicated streaming client whose read timeout exceeds the worker heartbeat interval). Every
+  frame passes through unchanged — `log`, `message` (one assistant message whole, with its `final`
+  flag), `result` and `incomplete`, as
+  [`worker-api.md`](worker-api.md#response-stream-sse) defines them. The upstream status is read at
+  stream-open: a non-200 is mapped as above and returned as problem+json
   with **no** SSE body; only a `200` upstream starts the stream.
 - **`GET /environments/{envId}/sessions/headless/{name}/log?head=N&tail=N`** — read the condensed
   log; proxies `GET /sessions/headless/{name}/log`. `200` → a **session log response**

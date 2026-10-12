@@ -448,6 +448,20 @@ is its own flat model:
   the on-disk condensed-log file **byte offset after that line**. Emitted **unconditionally**; a
   reconnecting client passes its last-seen `offset` back as `?offset=M` to resume exactly (`offset`
   default `0` replays the already-written log from disk).
+- `event: message` → a **message event** `{ "text": "…", "final": true, "turn": 3, "offset": 12400 }`
+  — one main-thread assistant message of turn `turn`, its text whole (a `log` frame carries an
+  80-rune `[text]` cut of it), never split across frames and never framed twice; a sub-agent's
+  messages are not framed. `final` is `true` when the message's text is a `result`'s text, part of
+  the turn's reply, and `false` otherwise. Finality is known only from a later event, so a message's
+  frame is held until the event that settles it: the message's own tool call (`final: false`) or the
+  `result` carrying its text (`final: true`); a turn that ends otherwise (an interrupt, an exit)
+  settles the messages still held `final: false`. Frames therefore come in the order their messages
+  settle, and one turn can carry several `final: true` frames — only the `result` frame says the turn
+  is over, and every message frame of a turn precedes it. The worker's own exchange with the session
+  stays out by the `result` rule below: a message whose result is left out, every message of the turn
+  known to answer the nudge, and one whose whole text is `WAITING` once a nudge has been written.
+  `offset` is the log's byte offset after the frame's line, as for a `log` frame, so a reconnect at
+  it resumes exactly.
 - `event: result` → a terminal **result event** `{ "turn": 3, "result": "…", "isError": false,
   "interrupted": false }` — the monotonic turn number (output-side freshness) and the turn outcome;
   `result` is the turn's whole text, every result the turn produced joined in order, blank-line
@@ -466,8 +480,9 @@ only a `200` opens the stream.
 
 ### Read the condensed log
 `GET /sessions/headless/{name}/log?head=N&tail=N` → `200` a **session log response**
-`{ "lines": ["…", "…"] }` — **condensed lines only, no raw-JSON option**. The head/tail read for
-the MCP `get_log` tool; reconnect uses the log-event `offset`, so there is **no `totalLines`**
+`{ "lines": ["…", "…"] }` — **condensed lines only, no raw-JSON option**: a message's whole text is
+the response stream's `message` frame alone, and `head`/`tail` count condensed lines. The head/tail
+read for the MCP `get_log` tool; reconnect uses the log-event `offset`, so there is **no `totalLines`**
 cursor.
 
 ### Interrupt the in-flight turn

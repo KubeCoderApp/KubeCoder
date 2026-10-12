@@ -98,6 +98,8 @@ func translate(ev headless.Event) runtime.StreamEvent {
 	switch ev.Kind {
 	case headless.EventLog:
 		return runtime.StreamEvent{Kind: runtime.StreamEventLog, Log: ev.Log}
+	case headless.EventMessage:
+		return runtime.StreamEvent{Kind: runtime.StreamEventMessage, Message: ev.Message}
 	case headless.EventResult:
 		return runtime.StreamEvent{Kind: runtime.StreamEventResult, Result: ev.Result}
 	default: // headless.EventIncomplete

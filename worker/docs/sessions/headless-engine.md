@@ -205,6 +205,35 @@ starting leaves that charge unpaid, and the quiet window releases it too. The tu
 nudge's is the first to open after it on `system`/`init` with nothing else owed; a wakeup's turn
 opens on `command_lifecycle`. The condensed log carries a `[nudge]` line naming the tasks.
 
+Beside the condensed lines, the log holds one **message line** per main-thread assistant message that
+carries text (`messageSettler`, `message.go`): the message's whole text, which the 80-rune `[text]`
+line cuts; that line stays where it is. A message line is `[message] ` followed by the JSON of the
+text, the `final` flag and the turn, so a text of any length and any newlines is one line, and no
+condensed line opens on that prefix, because every one opens on its elapsed stamp. The unit is the
+message, not the stream-json event: Claude emits one `assistant` event per content block, and the
+blocks of one message share its `message.id`, so a message's text blocks are gathered under that id
+and its line is written once. A sub-agent's messages (`parent_tool_use_id` set) get none, as they get
+no condensed line.
+
+A message is **final** when its text is a `result`'s text, the text that joins into the turn's
+reply. Assistant events carry no stop reason, so finality is known only from a later event, and a
+message's line is written when the event that settles it arrives: the message's own tool call
+settles it not final, the `result` carrying its text settles it final. A result can trail its message
+past later messages — in `headless_subagents.jsonl` the result of "four dispatched" lands after the
+next main-thread message — so a result settles the oldest held message whose text is its own.
+Messages still held when the turn ends (an interrupt, an exit without a terminal result, the quiet
+window, or the terminal result itself) settle not final, before the turn's result is buffered. A
+line is written the moment its message settles, ahead of the settling event's own condensed lines,
+so lines come in settle order: the order the messages were written, except where a later message
+settles by its own tool call while an earlier one still waits for its result. One send can carry
+several final messages; only the turn's `result` says it is over. A message line carries the number
+its turn's result will carry.
+
+Message lines follow the reply's rule for the worker's exchange with the session: a message whose
+result the reply leaves out is left out, as is every message of the turn known to be the nudge's,
+however it settles, and any message whose whole text is `WAITING` once a nudge has been written.
+Where the stream cannot tell the nudge's turn from a delivery's, the message is kept.
+
 The response is delivered as a **replayable event stream**, not a JSON return
 (`Engine.StreamResponse(ctx, name, waitMs, offset)` → a channel of typed `Event`s the HTTP layer
 frames as SSE, D150):
@@ -213,6 +242,10 @@ frames as SSE, D150):
   **byte offset after that line**. The stream first replays the log from `offset` (0 = from the
   start), then live-appends, so a reader that reconnects with its **last-seen offset** resumes exactly
   (no gap, no dup).
+- **`message` events** are the message lines replayed the same way: each carries one message's whole
+  text, its `final` flag, its turn and the byte offset after its line, so a reconnect by offset
+  carries the same message frames, flags included. Every message frame of a turn precedes the turn's
+  `result` event.
 - a terminal **`result` event** carries the monotonic turn and ends an **unbounded** stream (`waitMs`
   omitted — the CLI path). If the turn already finished, the stream replays the log then delivers the
   **buffered** result immediately.
@@ -220,8 +253,10 @@ frames as SSE, D150):
   marker carrying the current `HeadlessStatus` (the MCP re-poll path).
 - the `ctx` ends the stream promptly on client disconnect.
 
-`get_log(head, tail)` is a bounded read of the same file — **condensed lines only, never raw JSON**
-(the MCP `get_log` tool). Reconnect uses the log-event offset, so there is no `totalLines` cursor.
+`get_log(head, tail)` is a bounded read of the same file — **condensed lines only: never raw JSON,
+never a message line**, and head and tail count condensed lines (the MCP `get_log` tool). The whole
+text reaches a client only as a `message` event; `kc session send --verbose`, which prints the `log`
+events, stays condensed too. Reconnect uses the frames' offset, so there is no `totalLines` cursor.
 
 ### The R-047 reader
 
@@ -312,7 +347,8 @@ the committed captures of the real binary as well as authored streams; the
 R-047 one-read regression; the status machine (synchronous busy flip, send-to-busy, interrupt→idle,
 turn increment + buffered result); the response stream (unconditional logs → terminal result, offset
 reconnect, buffered-result replay, bounded `incomplete`, ctx cancel, offsets == on-disk byte
-positions); head/tail reads; the reaper (injected clock — request resets, ≥1h reaps, busy skipped);
+positions); the message frames over the captures (one per message, held until settled, the final
+flag, the nudge rule, replay by offset); head/tail reads; the reaper (injected clock — request resets, ≥1h reaps, busy skipped);
 the boot sweep (orphans deleted, the sibling registry untouched); and cross-kind name coexistence. The
 process supervisor is exercised against a real controlled binary (`sh`) for spawn/stdin/stdout/kill.
 

@@ -32,6 +32,7 @@ type ResponseEventKind int
 
 const (
 	ResponseEventLog        ResponseEventKind = iota // a condensed log line (Log)
+	ResponseEventMessage                             // one assistant message, whole (Message)
 	ResponseEventResult                              // the terminal turn result (Result)
 	ResponseEventIncomplete                          // a bounded-poll still-working marker (Status)
 )
@@ -39,10 +40,11 @@ const (
 // ResponseEvent is one parsed frame off the response SSE stream: the `event:` field names the kind
 // and the `data:` payload is decoded into the matching Task-01 contract model.
 type ResponseEvent struct {
-	Kind   ResponseEventKind
-	Log    contracts.LogEvent
-	Result contracts.ResultEvent
-	Status contracts.HeadlessStatus
+	Kind    ResponseEventKind
+	Log     contracts.LogEvent
+	Message contracts.MessageEvent
+	Result  contracts.ResultEvent
+	Status  contracts.HeadlessStatus
 }
 
 // SetStreamIdleTimeout overrides the response-SSE idle deadline. Production keeps the default
@@ -165,6 +167,12 @@ func parseResponseEvent(eventType, data string) (ResponseEvent, bool) {
 			return ResponseEvent{}, false
 		}
 		return ResponseEvent{Kind: ResponseEventLog, Log: le}, true
+	case "message":
+		var me contracts.MessageEvent
+		if json.Unmarshal([]byte(data), &me) != nil {
+			return ResponseEvent{}, false
+		}
+		return ResponseEvent{Kind: ResponseEventMessage, Message: me}, true
 	case "result":
 		var re contracts.ResultEvent
 		if json.Unmarshal([]byte(data), &re) != nil {
