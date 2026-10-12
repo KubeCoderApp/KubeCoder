@@ -804,8 +804,9 @@ keeps the file's mode; a created file is `0644` and every directory the write cr
 file and those directories are owned by the env's home uid, as the pod runs.
 
 `expectedSha256` is optional: the hash a read returned. With it, the file must exist and hold
-exactly those bytes, or nothing is written. Every refusal leaves the tree as it was — no temporary
-file, no created directory.
+exactly those bytes, or nothing is written. A refusal leaves no temporary file, and every refusal
+but a `409 conflict` from the pod changing the tree during the call lands before any directory is
+created.
 - `409 not-a-file` — the path is a directory, or not a regular file.
 - `409 not-a-directory` — a component the path needs as a directory is something else.
 - `409 conflict` — the file does not match `expectedSha256`, or there is no file to match. Also

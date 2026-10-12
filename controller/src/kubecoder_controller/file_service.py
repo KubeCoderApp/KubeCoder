@@ -13,9 +13,10 @@ in ``/`` and ``totalCount``/``limitHit`` paging, and the find takes gitblit's gl
 A write or a delete holds the env's tree on the lifecycle gate (``EnvGate.file_op``): refused while
 a bring-up or teardown is outstanding or the env is being deleted, and holding off one scheduled
 meanwhile until it is done. A write replaces the file by a same-directory rename (storage
-requirement G3), and every refusal lands before it creates anything. It never creates a folder
-bring-up clones into: ``GitClient.clone_if_absent`` takes a folder without ``.git`` for an absent
-checkout and clones into it, which fails on a folder that is not empty.
+requirement G3); a refusal leaves no temporary file, and every refusal but a race with the pod
+lands before it creates a directory. It never creates a folder bring-up clones into:
+``GitClient.clone_if_absent`` takes a folder without ``.git`` for an absent checkout and clones into
+it, which fails on a folder that is not empty.
 """
 
 from __future__ import annotations

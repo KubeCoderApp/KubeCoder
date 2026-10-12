@@ -212,8 +212,9 @@ text, the `final` flag and the turn, so a text of any length and any newlines is
 condensed line opens on that prefix, because every one opens on its elapsed stamp. The unit is the
 message, not the stream-json event: Claude emits one `assistant` event per content block, and the
 blocks of one message share its `message.id`, so a message's text blocks are gathered under that id
-and its line is written once. A sub-agent's messages (`parent_tool_use_id` set) get none, as they get
-no condensed line.
+and its line is written once — save a text block after the message's own tool call, which has
+settled it: that block gets a line of its own. A sub-agent's messages (`parent_tool_use_id` set) get
+none, as they get no condensed line.
 
 A message is **final** when its text is a `result`'s text, the text that joins into the turn's
 reply. Assistant events carry no stop reason, so finality is known only from a later event, and a

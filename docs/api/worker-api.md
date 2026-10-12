@@ -450,8 +450,9 @@ is its own flat model:
   default `0` replays the already-written log from disk).
 - `event: message` → a **message event** `{ "text": "…", "final": true, "turn": 3, "offset": 12400 }`
   — one main-thread assistant message of turn `turn`, its text whole (a `log` frame carries an
-  80-rune `[text]` cut of it), never split across frames and never framed twice; a sub-agent's
-  messages are not framed. `final` is `true` when the message's text is a `result`'s text, part of
+  80-rune `[text]` cut of it), framed once — save a text block the message carries after its own
+  tool call, which has settled it: that block comes in a frame of its own. A sub-agent's messages
+  are not framed. `final` is `true` when the message's text is a `result`'s text, part of
   the turn's reply, and `false` otherwise. Finality is known only from a later event, so a message's
   frame is held until the event that settles it: the message's own tool call (`final: false`) or the
   `result` carrying its text (`final: true`); a turn that ends otherwise (an interrupt, an exit)

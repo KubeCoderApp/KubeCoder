@@ -49,7 +49,8 @@ func lineEvent(la lineAt) (Event, error) {
 
 // messageSettler turns a turn's main-thread assistant messages into message lines. Claude emits one
 // `assistant` event per content block, and the blocks of one message share its `message.id`, so the
-// settler gathers a message's text blocks under that id and frames the message once, whole. Whether
+// settler gathers a message's text blocks under that id and frames the message once, whole — save a
+// text block after the message's own tool call, which has settled it and is framed apart. Whether
 // a message is final is known only from a later event, so its text is held until the event that
 // settles it: the message's own tool call (not final), or a `result` carrying its text (final). A
 // result can trail its message past later messages, so a result settles the oldest held message
