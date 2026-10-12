@@ -142,6 +142,11 @@ def log_frame(line: str, offset: int) -> bytes:
     return f"event: log\ndata: {json.dumps({'line': line, 'offset': offset})}\n\n".encode()
 
 
+def message_frame(text: str, offset: int, *, final: bool = False) -> bytes:
+    payload = {"text": text, "final": final, "turn": 1, "offset": offset}
+    return f"event: message\ndata: {json.dumps(payload)}\n\n".encode()
+
+
 class FakeWorker:
     """The surface-③ session calls of every env's worker, keyed back to the env by pod IP."""
 

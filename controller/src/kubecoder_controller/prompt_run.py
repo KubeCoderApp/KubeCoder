@@ -94,6 +94,7 @@ from kubecoder_contracts import (
     EnvWaitOutcome,
     HeadlessCreateRequest,
     LogEvent,
+    MessageEvent,
     ProblemType,
     ResultEvent,
     TimerFailure,
@@ -901,6 +902,8 @@ async def _read_result(
                             return ResultEvent.model_validate_json(data), offset
                         if event == "log":
                             offset = LogEvent.model_validate_json(data).offset
+                        elif event == "message":
+                            offset = MessageEvent.model_validate_json(data).offset
                         event, data = None, ""
         except httpx.TransportError as exc:
             logger.info("%s: the response stream dropped: %r", label, exc)

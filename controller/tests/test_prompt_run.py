@@ -12,6 +12,7 @@ import asyncio
 import logging
 from datetime import timedelta
 
+import httpx
 import pytest
 
 from kubecoder_contracts import (
@@ -41,7 +42,9 @@ from .test_timer_scheduler import (
     Gate,
     Harness,
     _until,
+    log_frame,
     make_harness,
+    message_frame,
     result_frame,
 )
 
@@ -304,3 +307,23 @@ def test_no_run_picks_before_the_boot_pass_which_runs_every_owners_pass_in_turn(
     assert isinstance(end, RunSuccess)
     [raised] = [r for r in caplog.records if r.exc_info]
     assert raised.getMessage() == "a boot pass over lost runs raised"
+
+
+def test_a_stream_that_drops_after_a_message_reopens_past_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V24: a message frame's offset is a reconnect cursor like a log frame's, so the reopened
+    # stream starts after the last frame of either kind.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    h.streams.script = [
+        [log_frame("[tool] Bash", 12), message_frame("Halfway there.", 40)],
+        [message_frame("Still going.", 75), httpx.ReadTimeout("quiet")],
+        [message_frame("Finally.", 98, final=True), result_frame("Finally.")],
+    ]
+
+    end, _reached = asyncio.run(_run(h.new_runner()))
+
+    assert [offset for _name, _wait, offset in h.streams.opened] == [None, 40, 75]
+    assert isinstance(end, RunSuccess)
+    assert end.result == "Finally."

@@ -63,7 +63,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 
-from kubecoder_contracts import SessionMode, SessionState, StatusSnapshot
+from kubecoder_contracts import MessageEvent, SessionMode, SessionState, StatusSnapshot
 
 from ..context import AdapterContext
 from ..controller_client import ControllerClient
@@ -226,7 +226,8 @@ class SessionDetail(SessionInfo):
 class SessionResponse(BaseModel):
     """The ``get_session_response`` outcome. ``state`` ∈ ``running | done | error | interrupted``;
     ``running`` = the bounded wait expired (or the stream ended) with no terminal result, so
-    re-poll. On ``running`` there is no turn/text yet (``turn``/``text`` are ``None``)."""
+    re-poll, and ``turn`` is ``None``. ``text`` is the turn's messages so far, sections joined by
+    :data:`MESSAGE_SEPARATOR` — ``None`` when there are none."""
 
     turn: int | None
     state: str
@@ -344,12 +345,13 @@ def _validated_env_vars(env_vars: list[str] | None) -> list[str]:
 
 async def _require_headless(
     controller: ControllerClient, env: str, session_id: str, expect_conversation_id: str | None
-) -> None:
+) -> StatusSnapshot:
     """Guard the headless-only drive tools (CT-17): look the session's kind up via its status
     snapshot and reject an **interactive** session with a clean tool error rather than forwarding a
     doomed drive call. The one snapshot answers the caller's optional conversation assertion too,
     checked **first**: an interactive session under a handle the caller expected to name its own
-    headless conversation is the stale-handle case, not a wrong-kind mistake."""
+    headless conversation is the stale-handle case, not a wrong-kind mistake. Returns the
+    snapshot."""
     snapshot = await call_controller(controller.get_session_status(env, session_id, None))
     _assert_conversation(env, snapshot, expect_conversation_id)
     if snapshot.mode != SessionMode.headless:
@@ -358,6 +360,24 @@ async def _require_headless(
             "(send_session_message / get_session_response / get_session_log / interrupt_session) "
             "are headless-only. Use start_headless_session to create a driveable session."
         )
+    return snapshot
+
+
+# Joins the sections of get_session_response's `text`. The worker's own reply join — the result
+# frame's text, `kc session send`'s stdout — is a bare blank line (RESULT_JOIN).
+MESSAGE_SEPARATOR = "\n\n---\n\n"
+RESULT_JOIN = "\n\n"
+
+
+def _turn_text(messages: tuple[MessageEvent, ...], turn: int, result: str | None) -> str | None:
+    """``turn``'s messages in stream order, joined by :data:`MESSAGE_SEPARATOR`. A ``result`` text
+    that is not its ``final`` messages' worker join — text the worker wrote itself, such as why a
+    turn ended with no result — closes the text as a section of its own."""
+    sections = [message.text for message in messages if message.turn == turn]
+    finals = [message.text for message in messages if message.turn == turn and message.final]
+    if result and result != RESULT_JOIN.join(finals):
+        sections.append(result)
+    return MESSAGE_SEPARATOR.join(sections) or None
 
 
 def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
@@ -542,21 +562,33 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         """Fetch the response for the current message — the **sole** delivery path (polling only).
         Long-polls: with a large `wait_ms` one call returns the whole turn. Returns
         `{turn, state, text}`, `state` ∈ `running | done | error | interrupted` (`running` = the
-        wait expired with no terminal result — re-poll). Headless-only; errors on an interactive
-        session."""
-        await _require_headless(controller, env, session_id, expect_conversation_id)
-        result = await call_controller(
+        wait expired with no terminal result — re-poll; `turn` is then null). `text` is every
+        message the session wrote in the current turn, the intermediate ones and the reply alike,
+        in order, separated by `\\n\\n---\\n\\n`; null when there is none. Several sections mean
+        several messages, and more than one can be a reply when the session backgrounded work —
+        only `state` says the turn is over. On `running` it holds the messages so far, and a
+        re-poll returns them all again. A turn that ended with text no message carried, such as
+        why it failed, ends `text` with that as its own section. Headless-only; errors on an
+        interactive session."""
+        snapshot = await _require_headless(controller, env, session_id, expect_conversation_id)
+        read = await call_controller(
             stream_controller.stream_session_response(env, session_id, clamp_wait_ms(wait_ms), None)
         )
+        result = read.result
         if result is None:
-            return SessionResponse(turn=None, state="running", text=None)
+            # A headless snapshot always carries `turn`, the count of turns finished when it was
+            # read; the stream is read after it, so the turn in flight is the next one.
+            assert snapshot.turn is not None
+            text = _turn_text(read.messages, snapshot.turn + 1, None)
+            return SessionResponse(turn=None, state="running", text=text)
         if result.interrupted:
             state = "interrupted"
         elif result.is_error:
             state = "error"
         else:
             state = "done"
-        return SessionResponse(turn=result.turn, state=state, text=result.result)
+        text = _turn_text(read.messages, result.turn, result.result)
+        return SessionResponse(turn=result.turn, state=state, text=text)
 
     @mcp.tool()
     async def get_session_log(

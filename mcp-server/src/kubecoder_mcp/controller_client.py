@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     ListResponse,
+    MessageEvent,
     Problem,
     ProjectCommandRequest,
     ProjectCommandResult,
@@ -110,6 +111,16 @@ class FileBytes:
 
     content: bytes
     sha256: str
+
+
+@dataclass(frozen=True)
+class ResponseRead:
+    """A response long-poll's answer: the ``message`` frames read, in stream order, and the
+    terminal :class:`ResultEvent` — ``None`` when the wait expired (``incomplete``) or the stream
+    ended with no terminal frame."""
+
+    messages: tuple[MessageEvent, ...]
+    result: ResultEvent | None
 
 
 @dataclass(frozen=True)
@@ -518,15 +529,16 @@ class ControllerClient:
 
     async def stream_session_response(
         self, env_id: str, name: str, wait_ms: int | None, offset: int | None
-    ) -> ResultEvent | None:
+    ) -> ResponseRead:
         """Consume the headless response SSE to a single outcome (surface ①
         ``GET .../sessions/headless/{name}/response``). Forwards a **large** ``waitMs`` (+ optional
         ``offset``) so one call holds the stream open for the whole turn, then reads ``event: log``
-        (LogEvent)* — skipped, ``get_session_log`` is the forensic path — through to the terminal
-        ``event: result`` (ResultEvent), returned. If the bounded ``waitMs`` expires first the
-        worker emits a non-terminal ``event: incomplete`` → return ``None`` (the tool maps that to
-        ``state: running`` for the caller to re-poll); a stream that ends without a terminal frame
-        is likewise ``None``. ``: keepalive`` comment heartbeats are ignored.
+        (LogEvent) — skipped, ``get_session_log`` is the forensic path — and ``event: message``
+        (MessageEvent) — collected — through to the terminal ``event: result`` (ResultEvent). If
+        the bounded ``waitMs`` expires first the worker emits a non-terminal ``event: incomplete``
+        → no result (the tool maps that to ``state: running`` for the caller to re-poll); a stream
+        that ends without a terminal frame likewise. ``: keepalive`` comment heartbeats are
+        ignored.
 
         MUST ride the DEDICATED streaming client (``RESPONSE_STREAM_TIMEOUT``, read > the 20s worker
         heartbeat) — the default 15s buffered client would kill a quiet-but-alive turn between
@@ -551,19 +563,22 @@ class ControllerClient:
             raise self._transport_error() from exc
 
     @staticmethod
-    async def _consume_response_sse(resp: httpx.Response) -> ResultEvent | None:
-        """Parse the worker's SSE frames to a single outcome: the terminal :class:`ResultEvent`, or
-        ``None`` on a non-terminal ``incomplete`` frame / a stream that ends with no terminal frame.
-        ``log`` frames are skipped and ``: keepalive`` comment lines ignored; only the ``result``
-        frame carries data the tool returns."""
+    async def _consume_response_sse(resp: httpx.Response) -> ResponseRead:
+        """Parse the worker's SSE frames to a single outcome: the ``message`` frames, and the
+        terminal :class:`ResultEvent` — none on a non-terminal ``incomplete`` frame or a stream
+        that ends with no terminal frame. A ``message`` frame does not end the read. ``log``
+        frames are skipped and ``: keepalive`` comment lines ignored."""
+        messages: list[MessageEvent] = []
         event_type: str | None = None
         data = ""
         async for line in resp.aiter_lines():
             if line == "":  # blank line terminates one SSE frame — dispatch it
                 if event_type == "result":
-                    return ResultEvent.model_validate_json(data)
+                    return ResponseRead(tuple(messages), ResultEvent.model_validate_json(data))
                 if event_type == "incomplete":
-                    return None
+                    return ResponseRead(tuple(messages), None)
+                if event_type == "message":
+                    messages.append(MessageEvent.model_validate_json(data))
                 event_type = None
                 data = ""
                 continue
@@ -573,4 +588,4 @@ class ControllerClient:
                 event_type = line[len("event:") :].strip()
             elif line.startswith("data:"):
                 data = line[len("data:") :].removeprefix(" ")
-        return None
+        return ResponseRead(tuple(messages), None)

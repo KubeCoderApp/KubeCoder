@@ -134,14 +134,26 @@ fewest round-trips and tokens. The transport imposes neither number — the
 this surface shares with the [env tools' `wait`](../../docs/api/controller-api.md). A caller that
 would rather stay responsive passes a small `wait_ms` and re-polls.
 
-The terminal `ResultEvent` maps to `{turn, state, text}`:
+The reply is `{turn, state, text}`; `turn` and `state` come from the terminal `ResultEvent`:
 
 | `state` | Meaning |
 | --- | --- |
 | `done` | the turn finished |
 | `error` | the result is flagged `is_error` |
 | `interrupted` | the turn was interrupted |
-| `running` | no terminal result within `wait_ms` — re-poll; `turn` and `text` are null |
+| `running` | no terminal result within `wait_ms` — re-poll; `turn` is null |
+
+`text` is the current turn's `message` frames, intermediate and final alike, in stream order, joined
+with `\n\n---\n\n`; it is null when there are none. The tool reads the stream from offset 0 on every
+call, so the stream holds every turn's frames, and the frames' `turn` scopes them: a finished reply
+takes the result's turn, and a `running` one the turn after those the headless guard's status
+snapshot counts as finished, so it shows no earlier turn's messages even before the turn in flight
+writes one. There is no cursor: a re-poll returns the turn's messages so far again. A result whose
+text is not its `final` messages' blank-line join — the worker's own `spawn failed: …` or `session
+ended before a terminal result` — closes `text` as a section of its own, so an `error` or
+`interrupted` reply still says why the turn ended. The `---` separator is this reply's alone: the
+result frame and `kc session send` keep the worker's blank-line join. A message frame does not end
+the wait.
 
 `get_session_log` is the forensic path, returning the condensed lines joined into one blob. Its two
 arguments do not mean what their names suggest independently: **`head` is the line count** and

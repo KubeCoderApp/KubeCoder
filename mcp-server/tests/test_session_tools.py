@@ -15,9 +15,9 @@ pass-through, the four unexposed ones absent from the schema), the opt-in **conv
 guard** (every handle-taking tool refuses a handle that now names another conversation — or none —
 before it acts), the **headless-only guard**
 (the drive tools reject an interactive session), and the **long-poll
-streaming consumer** (SSE ``log``* → ``result`` → ``{turn, state, text}``; ``incomplete`` → running;
-a large ``waitMs`` forwarded; the dedicated streaming client, not the buffered one). Polling-only:
-no notification tool is registered.
+streaming consumer** (SSE ``log``* / ``message``* → ``result`` → ``{turn, state, text}``, ``text``
+the current turn's messages; ``incomplete`` → running; a large ``waitMs`` forwarded; the dedicated
+streaming client, not the buffered one). Polling-only: no notification tool is registered.
 """
 
 from __future__ import annotations
@@ -193,7 +193,12 @@ def _response_context(sse_bytes: bytes, stream_seen: list, *, snap: dict | None 
     streaming client answers the response SSE — proving the response long-poll rides the streaming
     client, not the buffered one."""
     default = _route(
-        [], {("GET", STATUS_PATH): httpx.Response(200, json=snap or snapshot_json(status="busy"))}
+        [],
+        {
+            ("GET", STATUS_PATH): httpx.Response(
+                200, json=snap or snapshot_json(status="busy", turn=0)
+            )
+        },
     )
     stream = _route(
         stream_seen,
@@ -1280,6 +1285,139 @@ def test_get_session_response_over_long_wait_ms_is_clamped_not_refused() -> None
     assert result.isError is False
     resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
     assert resp_req["params"]["waitMs"] == str(WAIT_MS_MAX)
+
+
+def message(text: str, *, turn: int, offset: int, final: bool = False) -> tuple[str, dict]:
+    return ("message", {"text": text, "final": final, "turn": turn, "offset": offset})
+
+
+def test_get_session_response_text_is_the_turns_messages_in_stream_order() -> None:
+    # The stream is read from offset 0, so it holds every turn's frames: the result's turn scopes
+    # `text`. Its final messages are the result's own text, so the result adds no section.
+    stream_seen: list = []
+    body = sse(
+        message("Last turn's reply.", turn=2, offset=40, final=True),
+        ("log", {"line": "[text] Looking at the", "offset": 70}),
+        message("Looking at the failing test.\nIt reads a stale fixture.", turn=3, offset=120),
+        ("log", {"line": "[tool] Read", "offset": 140}),
+        message("Fixed the fixture.", turn=3, offset=180, final=True),
+        message("The suite is green.", turn=3, offset=220, final=True),
+        (
+            "result",
+            {"turn": 3, "result": "Fixed the fixture.\n\nThe suite is green.", "isError": False},
+        ),
+    )
+    context = _response_context(body, stream_seen, snap=snapshot_json(status="idle", turn=3))
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent == {
+        "turn": 3,
+        "state": "done",
+        "text": "Looking at the failing test.\nIt reads a stale fixture."
+        "\n\n---\n\nFixed the fixture.\n\n---\n\nThe suite is green.",
+    }
+
+
+def test_get_session_response_running_carries_the_in_flight_turns_messages_so_far() -> None:
+    # The snapshot counts two finished turns, so the third is in flight; a message does not end
+    # the wait, and no offset is sent — a re-poll reads them all again.
+    stream_seen: list = []
+    body = sse(
+        message("Turn two's reply.", turn=2, offset=40, final=True),
+        message("Dispatched four agents.", turn=3, offset=90, final=True),
+        message("Two are back.", turn=3, offset=130),
+        ("incomplete", "busy"),
+    )
+    context = _response_context(body, stream_seen, snap=snapshot_json(status="busy", turn=2))
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent == {
+        "turn": None,
+        "state": "running",
+        "text": "Dispatched four agents.\n\n---\n\nTwo are back.",
+    }
+    resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
+    assert "offset" not in resp_req["params"]
+
+
+def test_get_session_response_running_shows_no_earlier_turn_before_the_first_message() -> None:
+    stream_seen: list = []
+    body = sse(
+        message("Turn two's reply.", turn=2, offset=40, final=True),
+        ("log", {"line": "[tool] Bash", "offset": 60}),
+        ("incomplete", "busy"),
+    )
+    context = _response_context(body, stream_seen, snap=snapshot_json(status="busy", turn=2))
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent == {"turn": None, "state": "running", "text": None}
+
+
+def test_get_session_response_a_stream_ending_short_keeps_the_messages_read() -> None:
+    stream_seen: list = []
+    body = sse(message("On it.", turn=1, offset=30))
+    context = _response_context(body, stream_seen)
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent == {"turn": None, "state": "running", "text": "On it."}
+
+
+def test_get_session_response_result_text_no_message_carries_closes_the_text() -> None:
+    # The worker's own texts reach no message frame; the reply still says why the turn ended.
+    cases = [
+        (
+            [message("Starting the migration.", turn=4, offset=50)],
+            {"turn": 4, "result": "session ended before a terminal result", "interrupted": True},
+            "interrupted",
+            "Starting the migration.\n\n---\n\nsession ended before a terminal result",
+        ),
+        (
+            [],
+            {"turn": 4, "result": "spawn failed: exec: claude: not found", "isError": True},
+            "error",
+            "spawn failed: exec: claude: not found",
+        ),
+    ]
+    for frames, result_frame, state, text in cases:
+        stream_seen: list = []
+        context = _response_context(sse(*frames, ("result", result_frame)), stream_seen)
+
+        result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+        assert result.structuredContent == {"turn": 4, "state": state, "text": text}, state
+
+
+def test_get_session_response_a_result_without_text_after_messages_adds_nothing() -> None:
+    stream_seen: list = []
+    body = sse(
+        message("Checking the queue.", turn=5, offset=50),
+        ("result", {"turn": 5, "interrupted": True}),
+    )
+    context = _response_context(body, stream_seen)
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent == {
+        "turn": 5,
+        "state": "interrupted",
+        "text": "Checking the queue.",
+    }
+
+
+def test_get_session_response_describes_what_text_holds() -> None:  # D265
+    async def _run() -> str:
+        async with mcp_session(make_context(_route([], {}))) as session:
+            tools = await session.list_tools()
+            return next(t.description for t in tools.tools if t.name == "get_session_response")
+
+    description = " ".join(asyncio.run(_run()).split())
+
+    assert "`text` is every message the session wrote in the current turn" in description
+    assert "separated by `\\n\\n---\\n\\n`" in description
 
 
 def test_response_rides_dedicated_streaming_client() -> None:
