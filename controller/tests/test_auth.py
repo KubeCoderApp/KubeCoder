@@ -1088,3 +1088,44 @@ def _timer_request() -> Any:
     from kubecoder_contracts import CreateEnvironmentTimerRequest
 
     return CreateEnvironmentTimerRequest.model_validate(TIMER_BODY)
+
+
+# --- slice 245: the env file routes are operator-only ------------------------------------------
+
+_FILE_ROUTES = (
+    "/file?path=/work/DesignAssistant/.kubecoder/config.yaml",
+    "/files?path=/work",
+    "/files/find?pattern=/work/**",
+)
+
+
+@pytest.mark.parametrize("route", _FILE_ROUTES)
+def test_file_routes_admit_every_named_client(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, route: str
+) -> None:
+    # The bot and the MCP adapter's own `mcp` client alike: the fleet MCP file tools need no
+    # credential of their own.
+    from fastapi.testclient import TestClient
+
+    client = TestClient(
+        create_app(_self_read_setup(config, settings, metadata_store, FakeCoreV1()))
+    )
+    for named in (BOT, MCP):
+        assert client.get(f"/environments/{ENV_ID}{route}", headers=named).status_code == 200
+
+
+@pytest.mark.parametrize("route", _FILE_ROUTES)
+def test_file_routes_refuse_the_envs_own_self_action_token(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, route: str
+) -> None:
+    # No self-action covers them: an env principal is refused on its OWN env, not only another's.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.get(f"/environments/{ENV_ID}{route}", headers=_bearer(_env_token(ENV_ID)))
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "forbidden"
+    assert client.get(f"/environments/{ENV_ID}{route}").status_code == 401

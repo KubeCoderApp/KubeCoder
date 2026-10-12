@@ -1010,6 +1010,7 @@ def make_context(
     from kubecoder_controller.env_state_stream import EnvStateHub
     from kubecoder_controller.env_wait import EnvWaitService
     from kubecoder_controller.environment_service import EnvironmentService
+    from kubecoder_controller.file_service import FileService
     from kubecoder_controller.fleet_stream import FleetStreamHub
     from kubecoder_controller.image_digests import ImageDigestResolver
     from kubecoder_controller.notification_cursors import NotificationCursorStore
@@ -1314,6 +1315,7 @@ def make_context(
         stuck_env_loop=stuck_env_loop,
         upgrade_roll=upgrade_roll,
         repo_cleanup_service=repo_cleanup_service,
+        file_service=FileService(config, metadata_store, store, storage),
         tunnel_reservations=tunnel_reservations,
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,

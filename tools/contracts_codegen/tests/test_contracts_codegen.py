@@ -94,6 +94,10 @@ PROBLEM_TYPE_SLUGS = [
     "secret-catalog-unavailable",
     "capability-unavailable",
     "session-busy",
+    "file-too-large",
+    "path-outside-work",
+    "not-a-file",
+    "not-a-directory",
     "internal",
 ]
 

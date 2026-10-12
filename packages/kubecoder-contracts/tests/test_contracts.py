@@ -3609,6 +3609,10 @@ def test_problem_type_closure_is_additive() -> None:
         "secret-catalog-unavailable",
         "capability-unavailable",
         "session-busy",
+        "file-too-large",
+        "path-outside-work",
+        "not-a-file",
+        "not-a-directory",
         "internal",
     ]
 

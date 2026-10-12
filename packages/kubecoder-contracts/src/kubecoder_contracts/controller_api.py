@@ -232,6 +232,43 @@ class RepoCleanupResult(Environment):
     removed_copies: list[DeadWeightCopy]
 
 
+# The response header `GET /environments/{envId}/file` carries: the lowercase hex SHA-256 of
+# exactly the bytes in the body.
+CONTENT_SHA256_HEADER = "KubeCoder-Content-Sha256"
+
+
+class FileEntry(CamelModel):
+    """One entry of an env directory listing. `path` is the entry's absolute in-pod path, ending in
+    `/` when `is_directory`."""
+
+    path: str
+    is_directory: bool
+
+
+class FileListing(CamelModel):
+    """`GET /environments/{envId}/files`'s `200`: one page of a directory's entries, directories
+    first. `total_count` counts every entry of the directory; `limit_hit` is whether entries remain
+    past this page."""
+
+    files: list[FileEntry]
+    total_count: int
+    limit_hit: bool
+
+
+class FileFindResult(CamelModel):
+    """`GET /environments/{envId}/files/find`'s `200`: one page of the absolute in-pod paths of the
+    files matching `pattern`, in path order. `total_count` and `limit_hit` are as on
+    `FileListing`; `skipped` counts the directories the walk did not enter, and `truncated` is
+    whether the walk stopped at its bound, so `total_count` counts only what it reached."""
+
+    pattern: str
+    files: list[str]
+    total_count: int
+    limit_hit: bool
+    skipped: int
+    truncated: bool
+
+
 class StaleImage(CamelModel):
     """One container of a running env whose image tag now resolves to a different digest than the
     one its pod was composed at."""

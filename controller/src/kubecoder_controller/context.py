@@ -23,6 +23,7 @@ from .departure import DepartureDetector
 from .env_state_stream import EnvStateHub
 from .env_wait import EnvWaitService
 from .environment_service import EnvironmentService
+from .file_service import FileService
 from .fleet_stream import FleetStreamHub
 from .gitclient import GitClient
 from .image_digests import ImageDigestResolver
@@ -112,6 +113,8 @@ class ControllerContext:
     stuck_env_loop: StuckEnvLoop
     upgrade_roll: UpgradeRollService
     repo_cleanup_service: RepoCleanupService
+    # 245 — the env file surface: an env's /work read straight off the share, never via the worker.
+    file_service: FileService
     tunnel_reservations: TunnelReservationService
     tunnel_reservation_loop: TunnelReservationLoop
     ssh_identity: SshHostIdentityService
@@ -431,6 +434,8 @@ def build_context(
         reconcile=reconciler.reconcile,
     )
 
+    file_service = FileService(config, metadata_store, store, storage)
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -455,6 +460,7 @@ def build_context(
         stuck_env_loop=stuck_env_loop,
         upgrade_roll=upgrade_roll,
         repo_cleanup_service=repo_cleanup_service,
+        file_service=file_service,
         tunnel_reservations=tunnel_reservations,
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,

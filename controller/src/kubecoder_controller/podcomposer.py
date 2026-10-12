@@ -279,6 +279,9 @@ SYSTEM_PERSISTENT_OVERLAY_DIRS = (
     ".vscode-remote-containers",
     ".vscode-cli-data",
 )
+# Where every container that sees the env's checkout mounts its per-env ``work/`` folder, and the
+# root under which each shared repo is overmounted (:func:`shared_repo_mount_path`).
+WORK_MOUNT_PATH = "/work"
 # The per-env folder level under which each catalog service's persistent data subfolder lives
 # (``<env-id>/sidecars/<subfolder>``); applied identically by the composer hostPath and storage.
 SIDECARS_SUBDIR = "sidecars"
@@ -507,6 +510,28 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
             )
         seen_dirname.add(overlay)
         seen_vol[vol] = f"{source} home overlay {overlay!r}"
+
+
+def normalized_shared_repos(
+    manifest: Manifest, clone_host: str
+) -> list[tuple[str, str, str, str | None]]:
+    """Each ``shared`` extra as ``(path, repo_slug, url, ref)`` (D122). ``repo_slug`` is the SINGLE
+    :func:`gitclient.repo_slug` derivation (m4), so the composed hostPath (via
+    ``layout.shared_repo_rel_path``) equals ``storage.shared_repo_dir`` for the same url and the
+    clone the pod mounts is exactly the one the controller populated. The pod's mounts and the file
+    surface's translation of an in-pod path (``pod_paths``) both read the set from here. Assumes the
+    urls already validated by :func:`validate_shared_repos`, so ``repo_slug`` never raises here."""
+    return [
+        (extra.path, repo_slug(extra.url, clone_host), extra.url, extra.ref)
+        for extra in manifest.repos
+        if extra.shared
+    ]
+
+
+def shared_repo_mount_path(path: str) -> str:
+    """Where a shared repo's manifest ``path`` is overmounted in every container that mounts
+    :data:`WORK_MOUNT_PATH`."""
+    return f"{WORK_MOUNT_PATH}/{path}"
 
 
 def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
@@ -1369,7 +1394,7 @@ class PodComposer:
         validate_home_overlays(manifest, self._config)
         # Reject an unrealizable shared-repo url/slug (unparseable url, unsafe slug, duplicate
         # slug/path) at the same compose seam (D122), so the restart path surfaces it as a 422 and
-        # the create path fails before ensure_env clones. Runs BEFORE _normalized_shared_repos is
+        # the create path fails before ensure_env clones. Runs BEFORE normalized_shared_repos is
         # read in _volumes/_dev_mounts, so neither ever sees an unparseable url.
         validate_shared_repos(manifest, self._config)
         init_containers = [self._service_sidecar(name) for name, _ in normalized_services(manifest)]
@@ -1668,7 +1693,7 @@ class PodComposer:
             # tool sidecar runs the VS Code tunnel that installs it.
             {"name": VSIX_VOLUME_NAME, "mountPath": VSIX_MOUNT_PATH, "readOnly": True},
             {"name": "env-config", "mountPath": "/etc/kubecoder"},
-            {"name": "work", "mountPath": "/work"},
+            {"name": "work", "mountPath": WORK_MOUNT_PATH},
             # The worker's private state dir at a FIXED literal (D099 / slice 044); writable, no
             # subPath. The dev container is the only container that gets it. The hostPath carrying
             # the env-specific path is the ``state`` volume in _volumes.
@@ -1732,21 +1757,6 @@ class PodComposer:
             }
         ]
 
-    def _normalized_shared_repos(
-        self, manifest: Manifest
-    ) -> list[tuple[str, str, str, str | None]]:
-        """Each ``shared`` extra as ``(mount_path, repo_slug, url, ref)`` (D122). ``repo_slug`` is
-        the SINGLE :func:`gitclient.repo_slug` derivation (m4), so the composed hostPath (via
-        ``layout.shared_repo_rel_path``) equals ``storage.shared_repo_dir`` for the same url and the
-        clone the pod mounts is exactly the one the controller populated. Assumes the urls already
-        validated — ``validate_shared_repos`` runs first in ``_pod`` — so ``repo_slug`` never raises
-        here on the compose paths."""
-        return [
-            (extra.path, repo_slug(extra.url, self._config.github.clone_host), extra.url, extra.ref)
-            for extra in manifest.repos
-            if extra.shared
-        ]
-
     def _shared_repo_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
         """Overmount each shared clone at ``/work/<path>`` (D122), over the per-env ``work``
         hostPath — the operator-chosen manifest ``path`` becomes visible as the project's ONE shared
@@ -1757,8 +1767,10 @@ class PodComposer:
         ``<host>/<slug>/repos/<repo-slug>``) is added by :meth:`_volumes`; the clone is populated
         before the pod starts (CT-06)."""
         return [
-            {"name": _shared_repo_volume(slug), "mountPath": f"/work/{path}"}
-            for path, slug, _url, _ref in self._normalized_shared_repos(manifest)
+            {"name": _shared_repo_volume(slug), "mountPath": shared_repo_mount_path(path)}
+            for path, slug, _url, _ref in normalized_shared_repos(
+                manifest, self._config.github.clone_host
+            )
         ]
 
     def _home_stack_mounts(
@@ -1945,7 +1957,9 @@ class PodComposer:
         # /work/<path> in every container that mounts /work (see _shared_repo_mounts), overmounting
         # the per-env work volume. The name is ``sharedrepo-<repo-slug>``. Same layout derivation as
         # storage.shared_repo_dir, so the mount source is exactly what the controller cloned (m4).
-        for _path, slug, _url, _ref in self._normalized_shared_repos(manifest):
+        for _path, slug, _url, _ref in normalized_shared_repos(
+            manifest, self._config.github.clone_host
+        ):
             volumes.append(
                 _host_path(
                     _shared_repo_volume(slug),
@@ -2092,7 +2106,7 @@ class PodComposer:
             "envFrom": [{"secretRef": {"name": samba.credential_secret}}],
             "volumeMounts": [
                 # /work read-write (no readOnly key) — the ONLY env data samba shares.
-                {"name": "work", "mountPath": "/work"},
+                {"name": "work", "mountPath": WORK_MOUNT_PATH},
                 # Each shared clone overmounted at /work/<path>, after the work mount it lands in.
                 *self._shared_repo_mounts(manifest),
                 # smb.conf + the make-users init script, subPath-mounted read-only from the single
@@ -2219,7 +2233,7 @@ class PodComposer:
             # what makes it readable: a sidecar carries neither pointer var (_tool_sidecar_env),
             # and the worker falls back to /etc/kubecoder for env.json and tool-activation.json.
             {"name": "env-config", "mountPath": "/etc/kubecoder"},
-            {"name": "work", "mountPath": "/work"},
+            {"name": "work", "mountPath": WORK_MOUNT_PATH},
             # The same per-pod emptyDir the dev container mounts writable — read-only here, so
             # the dev container's worker stays the sole writer of /run/kubecoder/env-name. No
             # subPath: the file must be able to be absent (no display name set → the worker

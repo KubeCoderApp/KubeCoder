@@ -138,6 +138,23 @@ class ProblemException(Exception):
         super().__init__(title)
 
 
+def unknown_env_problem(env_id: str, *, has_record: bool) -> ProblemException:
+    """The refusal for an env whose record did not read: ``not-found`` when no record is on the
+    share, and the retryable ``503 environment-unreadable`` when one is (``store.has_record``) and
+    its read faulted — answering "no such env" to that invites a client to bury a live env."""
+    if has_record:
+        return ProblemException(
+            503,
+            ProblemType.environment_unreadable,
+            f"environment {env_id!r} could not be read",
+            detail=(
+                "the environment is still there but the controller could not read its "
+                "record; try again — the controller log holds the fault"
+            ),
+        )
+    return ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
+
+
 async def problem_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ProblemException)
     return JSONResponse(

@@ -34,6 +34,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse, StreamingResponse
 
 from kubecoder_contracts import (
+    CONTENT_SHA256_HEADER,
     ENV_WAIT_OUTCOME_HEADER,
     CapacityView,
     CatalogPortView,
@@ -53,6 +54,8 @@ from kubecoder_contracts import (
     EnvironmentListResponse,
     EnvStatus,
     EnvWait,
+    FileFindResult,
+    FileListing,
     HeadlessCreateRequest,
     HeadlessSendRequest,
     ImageDrift,
@@ -105,8 +108,20 @@ from .errors import (
     problem_exception_handler,
     request_validation_exception_handler,
     unhandled_exception_handler,
+    unknown_env_problem,
 )
-from .podcomposer import CatalogUnavailable, SecretCatalog, required_catalog_keys
+from .file_service import (
+    FIND_DEFAULT_LIMIT,
+    FIND_MAX_LIMIT,
+    LIST_DEFAULT_LIMIT,
+    LIST_MAX_LIMIT,
+)
+from .podcomposer import (
+    WORK_MOUNT_PATH,
+    CatalogUnavailable,
+    SecretCatalog,
+    required_catalog_keys,
+)
 from .repos import GithubUnavailable
 
 logger = logging.getLogger(__name__)
@@ -133,17 +148,8 @@ async def _unprojectable_problem(context: ControllerContext, env_id: str) -> Pro
     invites a client to bury a live env, so it is a retryable ``503`` instead. Shared by the two
     ``read`` routes on the env resource — the single-env GET and its state stream, whose connect
     snapshot comes from the same ``store.get``."""
-    if await anyio.to_thread.run_sync(context.store.has_record, env_id):
-        return ProblemException(
-            503,
-            ProblemType.environment_unreadable,
-            f"environment {env_id!r} could not be read",
-            detail=(
-                "the environment is still there but the controller could not read its "
-                "record; try again — the controller log holds the fault"
-            ),
-        )
-    return ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
+    has_record = await anyio.to_thread.run_sync(context.store.has_record, env_id)
+    return unknown_env_problem(env_id, has_record=has_record)
 
 
 def create_app(context: ControllerContext) -> FastAPI:
@@ -490,6 +496,45 @@ def create_app(context: ControllerContext) -> FastAPI:
         )
         await context.rename_service.push(env_id, env.name)
         return env
+
+    # --- env files (slice 245): the env's /work straight off the share, never via the worker --
+    # Operator-only: a named client reads any env's files, the in-pod self-action token none. The
+    # service resolves the in-pod path and does every disk touch off the event loop.
+
+    @app.get("/environments/{env_id}/file", dependencies=operator_only)
+    async def read_file(env_id: str, path: str) -> Response:
+        content = await anyio.to_thread.run_sync(context.file_service.read, env_id, path)
+        return Response(
+            content=content.data,
+            media_type="application/octet-stream",
+            headers={CONTENT_SHA256_HEADER: content.sha256},
+        )
+
+    @app.get("/environments/{env_id}/files", response_model=FileListing, dependencies=operator_only)
+    async def list_files(
+        env_id: str,
+        path: str = WORK_MOUNT_PATH,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(LIST_DEFAULT_LIMIT, ge=1, le=LIST_MAX_LIMIT),
+    ) -> FileListing:
+        return await anyio.to_thread.run_sync(
+            context.file_service.list_directory, env_id, path, offset, limit
+        )
+
+    @app.get(
+        "/environments/{env_id}/files/find",
+        response_model=FileFindResult,
+        dependencies=operator_only,
+    )
+    async def find_files(
+        env_id: str,
+        pattern: str,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(FIND_DEFAULT_LIMIT, ge=1, le=FIND_MAX_LIMIT),
+    ) -> FileFindResult:
+        return await anyio.to_thread.run_sync(
+            context.file_service.find, env_id, pattern, offset, limit
+        )
 
     # --- code-tunnel (per-env proxy to the worker) -------------------------------------
 

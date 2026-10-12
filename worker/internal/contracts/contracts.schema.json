@@ -303,6 +303,10 @@
         "secret-catalog-unavailable",
         "capability-unavailable",
         "session-busy",
+        "file-too-large",
+        "path-outside-work",
+        "not-a-file",
+        "not-a-directory",
         "internal"
       ],
       "type": "string"

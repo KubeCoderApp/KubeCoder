@@ -30,6 +30,12 @@ class ProblemType(StrEnum):
     secret_catalog_unavailable = "secret-catalog-unavailable"
     capability_unavailable = "capability-unavailable"
     session_busy = "session-busy"
+    # The env file surface's refusals (slice 245): a file over the size cap, a path that is not
+    # under the env's `/work`, and a path naming the wrong kind of entry for the operation.
+    file_too_large = "file-too-large"
+    path_outside_work = "path-outside-work"
+    not_a_file = "not-a-file"
+    not_a_directory = "not-a-directory"
     internal = "internal"
 
 

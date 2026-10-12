@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import hashlib
 import json
 import logging
+import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,6 +21,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from kubecoder_contracts import (
+    CONTENT_SHA256_HEADER,
     Manifest,
     ProblemType,
     ProjectCommandResult,
@@ -3283,3 +3287,141 @@ def test_a_client_attaching_while_a_request_is_parked_is_handed_it(
         drive_sse(built.app, "/stream", headers=AUTH, on_open=lambda: _enroll(client, "desktop"))
     )
     assert json.loads(frames[0].partition(b"\ndata: ")[2])["name"] == "desktop"
+
+
+# --- env files (slice 245): the env's /work straight off the share ------------------------------
+
+FILES_ENV = "pvginkel-kubecoder-abc123"
+
+
+def _files_client(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> tuple[TestClient, Path]:
+    """An env with no pod at all — nothing the file routes answer goes through one — and its
+    ``work/`` folder on the share."""
+    write_env(metadata_store, FILES_ENV, "pvginkel/KubeCoder", manifest={"cwd": "KubeCoder"})
+    client, _context = _client_ctx(config, settings, metadata_store)
+    return client, metadata_store.env_dir(FILES_ENV) / "work"
+
+
+def test_file_read_returns_raw_bytes_and_their_hash_with_no_pod(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, work = _files_client(config, settings, metadata_store)
+    data = b"\x00\x01binary attachment\xff"
+    (work / "KubeCoder" / "attachment.bin").write_bytes(data)
+    resp = client.get(
+        f"/environments/{FILES_ENV}/file",
+        params={"path": "/work/KubeCoder/attachment.bin"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    assert resp.content == data
+    assert resp.headers["content-type"] == "application/octet-stream"
+    assert resp.headers[CONTENT_SHA256_HEADER] == hashlib.sha256(data).hexdigest()
+
+
+def test_file_read_of_a_running_env(client: TestClient, metadata_store: MetadataStore) -> None:
+    # The fixture's env has a Running pod; the read is the same disk read, not a worker call.
+    work = metadata_store.env_dir("pvginkel-da-abc") / "work"
+    (work / "DesignAssistant" / "notes.md").write_text("notes", encoding="utf-8")
+    resp = client.get(
+        "/environments/pvginkel-da-abc/file",
+        params={"path": "/work/DesignAssistant/notes.md"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200 and resp.content == b"notes"
+
+
+def test_file_list_and_find_answer_the_camel_case_shapes(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, work = _files_client(config, settings, metadata_store)
+    (work / "KubeCoder" / "docs").mkdir()
+    (work / "KubeCoder" / "README.md").write_text("x", encoding="utf-8")
+    listing = client.get(
+        f"/environments/{FILES_ENV}/files", params={"path": "/work/KubeCoder"}, headers=AUTH
+    )
+    assert listing.status_code == 200
+    assert listing.json() == {
+        "files": [
+            {"path": "/work/KubeCoder/.kubecoder/", "isDirectory": True},
+            {"path": "/work/KubeCoder/docs/", "isDirectory": True},
+            {"path": "/work/KubeCoder/README.md", "isDirectory": False},
+        ],
+        "totalCount": 3,
+        "limitHit": False,
+    }
+    # The path defaults to /work.
+    root = client.get(f"/environments/{FILES_ENV}/files", headers=AUTH)
+    assert root.json()["files"] == [{"path": "/work/KubeCoder/", "isDirectory": True}]
+    found = client.get(
+        f"/environments/{FILES_ENV}/files/find", params={"pattern": "**/*.md"}, headers=AUTH
+    )
+    assert found.status_code == 200
+    assert found.json() == {
+        "pattern": "**/*.md",
+        "files": ["/work/KubeCoder/README.md"],
+        "totalCount": 1,
+        "limitHit": False,
+        "skipped": 0,
+        "truncated": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "/files?limit=1001",
+        "/files?limit=0",
+        "/files?offset=-1",
+        "/files/find?pattern=/work/**&limit=201",
+        "/files/find",
+        "/file",
+    ],
+)
+def test_file_routes_validate_their_query(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, query: str
+) -> None:
+    client, _work = _files_client(config, settings, metadata_store)
+    resp = client.get(f"/environments/{FILES_ENV}{query}", headers=AUTH)
+    assert resp.status_code == 422
+    assert resp.json()["type"] == "validation-error"
+
+
+def test_file_routes_answer_their_refusals_as_problems(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, work = _files_client(config, settings, metadata_store)
+    over = work / "big.bin"
+    over.touch()
+    os.truncate(over, 16 * 1024 * 1024 + 1)
+    cases = [
+        ("/environments/pvginkel-ghost-000000/file", {"path": "/work/x"}, 404, "not-found"),
+        (f"/environments/{FILES_ENV}/file", {"path": "/work/nope"}, 404, "not-found"),
+        (f"/environments/{FILES_ENV}/file", {"path": "/etc/passwd"}, 403, "path-outside-work"),
+        (f"/environments/{FILES_ENV}/file", {"path": "/work/big.bin"}, 413, "file-too-large"),
+        (f"/environments/{FILES_ENV}/file", {"path": "/work/KubeCoder"}, 409, "not-a-file"),
+        (
+            f"/environments/{FILES_ENV}/files",
+            {"path": "/work/big.bin"},
+            409,
+            "not-a-directory",
+        ),
+        (
+            f"/environments/{FILES_ENV}/files/find",
+            {"pattern": "/work/[ab]"},
+            422,
+            "validation-error",
+        ),
+        (
+            f"/environments/{FILES_ENV}/files/find",
+            {"pattern": "/etc/*"},
+            403,
+            "path-outside-work",
+        ),
+    ]
+    for url, params, status, slug in cases:
+        resp = client.get(url, params=params, headers=AUTH)
+        assert (resp.status_code, resp.json()["type"]) == (status, slug), (url, params)
+        assert resp.headers["content-type"] == "application/problem+json"
