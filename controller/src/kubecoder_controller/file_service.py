@@ -136,10 +136,11 @@ class FileService:
                 raise PathNotFound(path)
             if resolved.kind is Kind.DIRECTORY:
                 raise _not_a_file(path)
-            # Non-blocking, so a FIFO answers the fstat below instead of hanging the open.
-            fd = view.open(resolved.path, os.O_RDONLY | os.O_NONBLOCK)
+            # O_PATH opens no file: a FIFO, a socket or a device node is typed by the fstat below
+            # without the open that would block on it or fail.
+            handle = view.open(resolved.path, os.O_PATH)
         try:
-            st = os.fstat(fd)
+            st = os.fstat(handle)
             if not stat.S_ISREG(st.st_mode):
                 raise ProblemException(
                     409,
@@ -149,6 +150,11 @@ class FileService:
                 )
             if st.st_size > MAX_FILE_BYTES:
                 raise _too_large(path)
+            # Opens the inode the fstat typed, whatever the path names by now.
+            fd = os.open(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_CLOEXEC)
+        finally:
+            os.close(handle)
+        try:
             chunks: list[bytes] = []
             size = 0
             # Read to EOF rather than to st_size: the file may grow under a running pod, and the cap

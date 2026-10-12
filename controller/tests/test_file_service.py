@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import socket
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
@@ -125,6 +126,21 @@ def test_read_refusals(service: FileService, work: Path) -> None:
     )
     _refused(lambda: service.read(ENV_ID, "/etc/passwd"), 403, ProblemType.path_outside_work)
     _refused(lambda: service.read(ENV_ID, "KubeCoder/notes.md"), 403, ProblemType.path_outside_work)
+
+
+def test_read_refuses_a_socket_as_not_a_file(
+    service: FileService, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (work / "KubeCoder").mkdir(parents=True, exist_ok=True)
+    # Bound by a relative name: the absolute path can outrun AF_UNIX's 108-byte limit.
+    monkeypatch.chdir(work / "KubeCoder")
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind("daemon.ipc")
+        _refused(
+            lambda: service.read(ENV_ID, "/work/KubeCoder/daemon.ipc"),
+            409,
+            ProblemType.not_a_file,
+        )
 
 
 @pytest.mark.parametrize(

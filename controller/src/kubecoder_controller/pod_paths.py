@@ -226,7 +226,7 @@ class PodView:
                 nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
                 os.close(fd)
                 fd = nxt
-            return os.open(parts[-1], flags | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            opened = os.open(parts[-1], flags | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
         except FileNotFoundError as exc:
             raise PathNotFound(str(path)) from exc
         except OSError as exc:
@@ -235,6 +235,11 @@ class PodView:
             raise
         finally:
             os.close(fd)
+        # O_PATH | O_NOFOLLOW opens a link itself instead of failing with ELOOP.
+        if flags & os.O_PATH and stat.S_ISLNK(os.fstat(opened).st_mode):
+            os.close(opened)
+            raise PathChanged(str(path))
+        return opened
 
     def entries(self, directory: PurePosixPath) -> dict[str, Kind]:
         """The entries the pod sees in the link-free directory ``directory``, each as its own kind

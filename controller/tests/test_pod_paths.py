@@ -437,11 +437,13 @@ def test_a_directory_swapped_for_a_link_after_the_check_fails_the_open(
         view.open(resolved.path, os.O_RDONLY)
 
 
+@pytest.mark.parametrize("flags", [os.O_RDONLY, os.O_PATH])
 def test_a_file_swapped_for_a_link_after_the_check_fails_the_open(
     aligned: ControllerConfig,
     storage: StorageManager,
     metadata_store: MetadataStore,
     tmp_path: Path,
+    flags: int,
 ) -> None:
     view = _view(aligned, storage, metadata_store)
     target = _write(_work(storage) / "KubeCoder" / "f.txt", "inside")
@@ -450,4 +452,4 @@ def test_a_file_swapped_for_a_link_after_the_check_fails_the_open(
     target.unlink()
     os.symlink(outside, target)
     with pytest.raises(PathChanged):
-        view.open(resolved.path, os.O_RDONLY)
+        view.open(resolved.path, flags)
