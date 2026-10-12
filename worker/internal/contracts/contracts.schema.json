@@ -198,6 +198,36 @@
       "title": "LogEvent",
       "type": "object"
     },
+    "MessageEvent": {
+      "additionalProperties": false,
+      "description": "One main-thread assistant message SSE event (slice 245) \u2014 the ``data:`` payload for\n``event: message``.\n\n``text`` is one assistant message's text whole \u2014 every text block it carries, never split\nacross frames; sub-agents' messages get no frame. ``final`` is true when that text is one of\nthe turn's results (the text the terminal ``ResultEvent.result`` joins), false otherwise; a\nturn can carry several ``final`` messages, and only the ``ResultEvent`` ends it. ``turn`` is\nthe number the turn's ``ResultEvent.turn`` carries. ``offset`` is the on-disk condensed-log\nbyte offset after the message's line \u2014 the same reconnect cursor as ``LogEvent.offset``. A\nflat contract model (not a union member); the SSE ``event:`` field names the type.",
+      "properties": {
+        "final": {
+          "title": "Final",
+          "type": "boolean"
+        },
+        "offset": {
+          "title": "Offset",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "turn": {
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text",
+        "final",
+        "turn",
+        "offset"
+      ],
+      "title": "MessageEvent",
+      "type": "object"
+    },
     "NotificationKind": {
       "description": "Closed discriminator for the SSE notification forward.\n\nstatus-changed is fired whenever any part of the worker /status document \u2014 setup,\nsession, or tunnel \u2014 changes (not only advisory setup).",
       "enum": [

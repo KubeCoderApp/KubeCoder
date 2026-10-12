@@ -58,6 +58,7 @@ from kubecoder_contracts import (
     ManifestPort,
     ManifestTool,
     McpToolDefinition,
+    MessageEvent,
     NotificationKind,
     NudgeExclusion,
     PendingClientEnrollment,
@@ -3286,6 +3287,33 @@ def test_log_event_round_trips() -> None:
     wire = event.model_dump(by_alias=True)
     assert wire == {"line": "assistant produced output", "offset": 1024}
     assert LogEvent.model_validate(wire) == event
+
+
+def test_message_event_round_trips() -> None:
+    # slice 245: one assistant message's whole text, its final flag, its turn and the post-line
+    # offset (the reconnect cursor) round-trip under their own wire names.
+    text = "First line.\n\nSecond block."
+    event = MessageEvent(text=text, final=True, turn=4, offset=2048)
+    wire = event.model_dump(by_alias=True)
+    assert wire == {"text": text, "final": True, "turn": 4, "offset": 2048}
+    assert MessageEvent.model_validate(wire) == event
+
+
+def test_message_event_final_false_stays_on_the_wire() -> None:
+    # slice 245: `final` false is a value, not an absence — it is serialized.
+    wire = MessageEvent(text="Running the suite.", final=False, turn=1, offset=10).model_dump(
+        by_alias=True, exclude_defaults=True
+    )
+    assert wire["final"] is False
+
+
+@pytest.mark.parametrize("missing", ["text", "final", "turn", "offset"])
+def test_message_event_every_field_is_required(missing: str) -> None:
+    # slice 245: a frame without any one of its four fields is rejected.
+    wire = {"text": "Done.", "final": True, "turn": 2, "offset": 99}
+    del wire[missing]
+    with pytest.raises(ValidationError):
+        MessageEvent.model_validate(wire)
 
 
 def test_result_event_round_trips_camel_case() -> None:

@@ -58,6 +58,7 @@ from kubecoder_contracts import (
     InstructionSection,
     ListResponse,
     LogEvent,
+    MessageEvent,
     NotificationKind,
     NudgeExclusion,
     Port,
@@ -130,6 +131,7 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     LogEvent,
+    MessageEvent,
     ResultEvent,
     SessionLogResponse,
     AgentNotificationForward,
@@ -485,6 +487,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     "HeadlessSendRequest": HeadlessSendRequest(message="run the test suite"),
     # Both required fields non-zero (slice 075): a plain-ASCII condensed line + a non-zero offset.
     "LogEvent": LogEvent(line="assistant produced output", offset=1024),
+    # Every field required and non-zero (slice 245): a plain-ASCII message, `final` true, a
+    # non-zero turn and offset.
+    "MessageEvent": MessageEvent(text="All tests passed.", final=True, turn=3, offset=2048),
     # EVERY field non-zero (slice 075): the required `turn` plus each optional (result/isError/
     # interrupted) set — a non-empty result string and true flags — so no `*T,omitempty` drops.
     "ResultEvent": ResultEvent(
@@ -639,6 +644,9 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "HeadlessSendRequest": HeadlessSendRequest(message="run the test suite"),
     # Both fields required (slice 075) → the minimal build equals the required-only build.
     "LogEvent": LogEvent(line="assistant produced output", offset=1024),
+    # Every field required (slice 245) → the minimal build carries them all; `final` false, the
+    # value a minimal fixture is free to hold.
+    "MessageEvent": MessageEvent(text="Running the suite now.", final=False, turn=3, offset=2048),
     # Required-only (slice 075): `turn`; result/isError/interrupted absent (nil) → omitted.
     "ResultEvent": ResultEvent(turn=3),
     # `lines` defaults to [] → the minimal build omits it, yielding the empty object {} (slice 075).

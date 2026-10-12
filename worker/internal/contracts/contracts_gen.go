@@ -204,6 +204,38 @@ type LogEvent struct {
 	Offset int `json:"offset"`
 }
 
+// One main-thread assistant message SSE event (slice 245) — the “data:“ payload
+// for
+// “event: message“.
+//
+// “text“ is one assistant message's text whole — every text block it carries,
+// never split
+// across frames; sub-agents' messages get no frame. “final“ is true when that
+// text is one of
+// the turn's results (the text the terminal “ResultEvent.result“ joins), false
+// otherwise; a
+// turn can carry several “final“ messages, and only the “ResultEvent“ ends it.
+// “turn“ is
+// the number the turn's “ResultEvent.turn“ carries. “offset“ is the on-disk
+// condensed-log
+// byte offset after the message's line — the same reconnect cursor as
+// “LogEvent.offset“. A
+// flat contract model (not a union member); the SSE “event:“ field names the
+// type.
+type MessageEvent struct {
+	// Final corresponds to the JSON schema field "final".
+	Final bool `json:"final"`
+
+	// Offset corresponds to the JSON schema field "offset".
+	Offset int `json:"offset"`
+
+	// Text corresponds to the JSON schema field "text".
+	Text string `json:"text"`
+
+	// Turn corresponds to the JSON schema field "turn".
+	Turn int `json:"turn"`
+}
+
 type NotificationKind string
 
 const NotificationKindNotification NotificationKind = "notification"

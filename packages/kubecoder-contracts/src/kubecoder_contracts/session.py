@@ -25,10 +25,11 @@ unified list and the cross-kind status snapshot now carry a **required** ``mode`
 discriminator (``SessionMode`` — ``interactive | headless``); the queue-less headless
 engine reports a ``HeadlessStatus`` status machine
 (``starting | idle | busy | interrupting | ended | error``). The SSE response stream frames
-two **flat** event payloads (not a discriminated union — the type is named by the SSE
+three **flat** event payloads (not a discriminated union — the type is named by the SSE
 ``event:`` field, mirroring the ``AgentNotificationForward`` flat-projectable precedent):
-``LogEvent`` per condensed line (with the on-disk byte ``offset`` reconnect cursor), then a
-terminal ``ResultEvent`` carrying the monotonic ``turn``. ``StatusSnapshot`` is the one flat
+``LogEvent`` per condensed line and ``MessageEvent`` per main-thread assistant message (slice
+245), each with the on-disk byte ``offset`` reconnect cursor, then a terminal ``ResultEvent``
+carrying the monotonic ``turn``. ``StatusSnapshot`` is the one flat
 cross-kind status shape returned by create-headless and the unified get-status;
 ``SessionLogResponse`` is the condensed-lines-only head/tail read. The two input bodies
 (``HeadlessCreateRequest`` / ``HeadlessSendRequest``) are parsed, never emitted. See
@@ -342,6 +343,25 @@ class LogEvent(CamelModel):
 
     line: str
     offset: int  # the on-disk condensed-log byte offset AFTER this line (the reconnect cursor)
+
+
+class MessageEvent(CamelModel):
+    """One main-thread assistant message SSE event (slice 245) — the ``data:`` payload for
+    ``event: message``.
+
+    ``text`` is one assistant message's text whole — every text block it carries, never split
+    across frames; sub-agents' messages get no frame. ``final`` is true when that text is one of
+    the turn's results (the text the terminal ``ResultEvent.result`` joins), false otherwise; a
+    turn can carry several ``final`` messages, and only the ``ResultEvent`` ends it. ``turn`` is
+    the number the turn's ``ResultEvent.turn`` carries. ``offset`` is the on-disk condensed-log
+    byte offset after the message's line — the same reconnect cursor as ``LogEvent.offset``. A
+    flat contract model (not a union member); the SSE ``event:`` field names the type.
+    """
+
+    text: str
+    final: bool
+    turn: int  # equals the turn's ResultEvent.turn
+    offset: int  # the on-disk condensed-log byte offset AFTER this message's line
 
 
 class ResultEvent(CamelModel):

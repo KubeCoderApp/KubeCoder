@@ -68,6 +68,7 @@ var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"HeadlessCreateRequest": roundTrip[HeadlessCreateRequest],
 	"HeadlessSendRequest":   roundTrip[HeadlessSendRequest],
 	"LogEvent":              roundTrip[LogEvent],
+	"MessageEvent":          roundTrip[MessageEvent],
 	"ResultEvent":           roundTrip[ResultEvent],
 	"SessionLogResponse":    roundTrip[SessionLogResponse],
 
