@@ -77,7 +77,12 @@ packages: []
 
 setup: []
 
-ports: []
+# The Steward timeline mockup (KubeCoderSpecs handovers/project-manager/mockup/), served with
+# `python3 -m http.server 8080` from that folder. Temporary: it goes when the mockup moves to
+# pvginkel/Steward.
+ports:
+  - name: mockup
+    port: 8080
 
 preamble:
   instructions: |
