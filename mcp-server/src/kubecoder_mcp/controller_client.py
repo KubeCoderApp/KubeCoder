@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import httpx
 
 from kubecoder_contracts import (
+    CONTENT_SHA256_HEADER,
     ENV_WAIT_OUTCOME_HEADER,
     CreateEnvironmentRequest,
     CreatePromptRunRequest,
@@ -31,6 +32,8 @@ from kubecoder_contracts import (
     EnvStatus,
     EnvWait,
     EnvWaitOutcome,
+    FileFindResult,
+    FileListing,
     HeadlessCreateRequest,
     HeadlessSendRequest,
     ListResponse,
@@ -102,6 +105,14 @@ class ControllerError(Exception):
 
 
 @dataclass(frozen=True)
+class FileBytes:
+    """A file read's answer: the raw bytes and ①'s ``KubeCoder-Content-Sha256`` of them."""
+
+    content: bytes
+    sha256: str
+
+
+@dataclass(frozen=True)
 class EnvOpReply:
     """A create / start / reset / restart's answer: ①'s ``Environment`` and, on a call that held a
     ``wait``, its ``KubeCoder-Wait`` header — ``None`` on a call that did not wait, which ① answers
@@ -121,7 +132,13 @@ class ControllerClient:
         return {"Authorization": f"Bearer {self._token}"} if self._token else {}
 
     async def _request(
-        self, method: str, path: str, *, params: dict | None = None, json: dict | None = None
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json: dict | None = None,
+        content: bytes | None = None,
     ) -> httpx.Response:
         try:
             resp = await self._client.request(
@@ -129,6 +146,7 @@ class ControllerClient:
                 f"{self._base}{path}",
                 params=params,
                 json=json,
+                content=content,
                 headers=self._headers(),
             )
         except httpx.RequestError as exc:
@@ -303,6 +321,48 @@ class ControllerClient:
         )
         resp = await self._request("POST", f"/environments/{env_id}/projects/{verb}", json=body)
         return ProjectCommandResult.model_validate(resp.json())
+
+    # --- files -------------------------------------------------------------------------
+
+    async def read_file(self, env_id: str, path: str) -> FileBytes:
+        """The raw bytes of the file at the in-pod ``path`` and their SHA-256, read off the share
+        whether or not the env runs; a file over ①'s 16 MiB cap is a ``413 file-too-large``."""
+        resp = await self._request("GET", f"/environments/{env_id}/file", params={"path": path})
+        return FileBytes(resp.content, resp.headers[CONTENT_SHA256_HEADER])
+
+    async def write_file(
+        self, env_id: str, path: str, content: bytes, expected_sha256: str | None
+    ) -> str:
+        """Write ``content`` as the whole file at ``path``, creating it and its missing parents,
+        and return the SHA-256 ① reports for the bytes written. With ``expected_sha256`` the file
+        must exist and hold exactly those bytes, else a ``409 conflict`` and nothing is written."""
+        params = {"path": path}
+        if expected_sha256 is not None:
+            params["expectedSha256"] = expected_sha256
+        resp = await self._request(
+            "PUT", f"/environments/{env_id}/file", params=params, content=content
+        )
+        return resp.headers[CONTENT_SHA256_HEADER]
+
+    async def delete_file(self, env_id: str, path: str) -> None:
+        """Delete the one file at ``path``. Unlike an env's delete, nothing there (404) raises."""
+        await self._request("DELETE", f"/environments/{env_id}/file", params={"path": path})
+
+    async def list_files(self, env_id: str, path: str, offset: int, limit: int) -> FileListing:
+        """One page of the directory at ``path``, directories first. ``limit`` arrives clamped by
+        the tool layer: ① refuses one over its maximum."""
+        params = {"path": path, "offset": offset, "limit": limit}
+        resp = await self._request("GET", f"/environments/{env_id}/files", params=params)
+        return FileListing.model_validate(resp.json())
+
+    async def find_files(
+        self, env_id: str, pattern: str, offset: int, limit: int
+    ) -> FileFindResult:
+        """One page of the files whose absolute in-pod path matches the glob ``pattern``.
+        ``limit`` arrives clamped by the tool layer: ① refuses one over its maximum."""
+        params = {"pattern": pattern, "offset": offset, "limit": limit}
+        resp = await self._request("GET", f"/environments/{env_id}/files/find", params=params)
+        return FileFindResult.model_validate(resp.json())
 
     # --- timers ------------------------------------------------------------------------
 

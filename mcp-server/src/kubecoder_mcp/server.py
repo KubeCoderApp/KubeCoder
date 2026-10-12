@@ -3,7 +3,7 @@
 The transport is the Python ``mcp`` SDK's Streamable-HTTP server (the first Python MCP dependency in
 the repo; the north-facing mirror of the worker's Go Streamable-HTTP transport). Tool families
 register onto one :class:`~mcp.server.fastmcp.FastMCP` via ``register_*_tools(mcp, context)`` — the
-environment, project, session and timer families — with no transport rework.
+environment, project, session, timer and file families — with no transport rework.
 
 Transport shape (deliberate, documented in ``docs/transport.md``):
 
@@ -52,6 +52,7 @@ from .health import HEALTH_PATHS, register_health_routes
 from .in_flight import InFlightCalls
 from .token_verifier import InboundTokenVerifier, build_jwks_http_client
 from .tools.environment import register_env_tools
+from .tools.file import register_file_tools
 from .tools.project import register_project_tools
 from .tools.session import register_session_tools
 from .tools.timer import register_timer_tools
@@ -130,6 +131,7 @@ def build_server(
     register_project_tools(mcp, context)
     register_session_tools(mcp, context)
     register_timer_tools(mcp, context)
+    register_file_tools(mcp, context)
     register_public_routes(mcp)
     register_health_routes(mcp)
     return mcp

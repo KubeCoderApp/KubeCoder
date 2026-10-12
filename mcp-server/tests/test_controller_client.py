@@ -10,7 +10,13 @@ import json
 
 import httpx
 
-from kubecoder_contracts import ENV_WAIT_OUTCOME_HEADER, EnvStatus, EnvWait, EnvWaitOutcome
+from kubecoder_contracts import (
+    CONTENT_SHA256_HEADER,
+    ENV_WAIT_OUTCOME_HEADER,
+    EnvStatus,
+    EnvWait,
+    EnvWaitOutcome,
+)
 from kubecoder_mcp.controller_client import ControllerError
 
 from .conftest import env_json, make_client
@@ -307,6 +313,112 @@ def test_run_project_command_env_not_running_raises() -> None:
     except ControllerError as exc:
         assert exc.status == 409
         assert exc.problem.type == "env-not-running"
+
+
+def _recording(response: httpx.Response, seen: list[httpx.Request]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return response
+
+    return handler
+
+
+def test_read_file_gets_the_path_and_returns_bytes_and_their_hash() -> None:
+    seen: list[httpx.Request] = []
+    response = httpx.Response(
+        200,
+        content=b"\x00\x01raw",
+        headers={"content-type": "application/octet-stream", CONTENT_SHA256_HEADER: "ab" * 32},
+    )
+
+    read = asyncio.run(make_client(_recording(response, seen)).read_file("e-1", "/work/a b.bin"))
+
+    [request] = seen
+    assert request.method == "GET"
+    assert request.url.path == "/environments/e-1/file"
+    assert dict(request.url.params) == {"path": "/work/a b.bin"}
+    assert request.headers["authorization"] == "Bearer api-token"
+    assert (read.content, read.sha256) == (b"\x00\x01raw", "ab" * 32)
+
+
+def test_write_file_puts_the_raw_body_and_returns_the_written_hash() -> None:
+    seen: list[httpx.Request] = []
+    response = httpx.Response(204, headers={CONTENT_SHA256_HEADER: "cd" * 32})
+    client = make_client(_recording(response, seen))
+
+    unguarded = asyncio.run(client.write_file("e-1", "/work/a", b"new\n", None))
+    guarded = asyncio.run(client.write_file("e-1", "/work/a", b"", "ef" * 32))
+
+    assert (unguarded, guarded) == ("cd" * 32, "cd" * 32)
+    assert [request.method for request in seen] == ["PUT", "PUT"]
+    assert {request.url.path for request in seen} == {"/environments/e-1/file"}
+    assert dict(seen[0].url.params) == {"path": "/work/a"}
+    assert seen[0].content == b"new\n"
+    assert dict(seen[1].url.params) == {"path": "/work/a", "expectedSha256": "ef" * 32}
+    assert seen[1].content == b""
+    assert seen[0].headers["authorization"] == "Bearer api-token"
+
+
+def test_delete_file_deletes_the_path_and_a_404_raises() -> None:
+    seen: list[httpx.Request] = []
+    asyncio.run(make_client(_recording(httpx.Response(204), seen)).delete_file("e-1", "/work/old"))
+
+    [request] = seen
+    assert request.method == "DELETE"
+    assert request.url.path == "/environments/e-1/file"
+    assert dict(request.url.params) == {"path": "/work/old"}
+
+    missing = httpx.Response(
+        404,
+        json={"type": "not-found", "title": "Not found", "status": 404},
+        headers={"content-type": "application/problem+json"},
+    )
+    try:
+        asyncio.run(make_client(lambda _request: missing).delete_file("e-1", "/work/gone"))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert (exc.status, exc.problem.type) == (404, "not-found")
+
+
+def test_list_files_gets_the_page_and_parses_the_listing() -> None:
+    seen: list[httpx.Request] = []
+    body = {
+        "files": [{"path": "/work/a/", "isDirectory": True}],
+        "totalCount": 3,
+        "limitHit": True,
+    }
+    client = make_client(_recording(httpx.Response(200, json=body), seen))
+
+    listing = asyncio.run(client.list_files("e-1", "/work", 2, 1))
+
+    [request] = seen
+    assert request.method == "GET"
+    assert request.url.path == "/environments/e-1/files"
+    assert dict(request.url.params) == {"path": "/work", "offset": "2", "limit": "1"}
+    assert [(entry.path, entry.is_directory) for entry in listing.files] == [("/work/a/", True)]
+    assert (listing.total_count, listing.limit_hit) == (3, True)
+
+
+def test_find_files_gets_the_pattern_and_parses_the_result() -> None:
+    seen: list[httpx.Request] = []
+    body = {
+        "pattern": "**/*.md",
+        "files": ["/work/a.md"],
+        "totalCount": 1,
+        "limitHit": False,
+        "skipped": 2,
+        "truncated": True,
+    }
+    client = make_client(_recording(httpx.Response(200, json=body), seen))
+
+    found = asyncio.run(client.find_files("e-1", "**/*.md", 0, 50))
+
+    [request] = seen
+    assert request.method == "GET"
+    assert request.url.path == "/environments/e-1/files/find"
+    assert dict(request.url.params) == {"pattern": "**/*.md", "offset": "0", "limit": "50"}
+    assert found.files == ["/work/a.md"]
+    assert (found.skipped, found.truncated) == (2, True)
 
 
 def test_problem_json_maps_to_controller_error() -> None:

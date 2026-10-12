@@ -42,6 +42,7 @@ from .conftest import (
     tool_error_text,
 )
 from .test_env_tools import EXPECTED_ENV_TOOLS
+from .test_file_tools import EXPECTED_FILE_TOOLS
 from .test_project_tools import EXPECTED_PROJECT_TOOLS
 from .test_timer_tools import EXPECTED_TIMER_TOOLS
 
@@ -208,7 +209,7 @@ def _response_context(sse_bytes: bytes, stream_seen: list, *, snap: dict | None 
 # --- registration + polling-only -------------------------------------------------------
 
 
-def test_registers_the_full_tool_surface() -> None:  # env + project + session + timer, layered
+def test_registers_the_full_tool_surface() -> None:  # env + project + session + timer + file
     context = make_context(lambda request: httpx.Response(200, json=env_json()))
     names = set(list_tool_names(context))
     assert names == (
@@ -216,8 +217,9 @@ def test_registers_the_full_tool_surface() -> None:  # env + project + session +
         | set(EXPECTED_PROJECT_TOOLS)
         | set(EXPECTED_SESSION_TOOLS)
         | set(EXPECTED_TIMER_TOOLS)
+        | set(EXPECTED_FILE_TOOLS)
     )
-    assert len(names) == 32
+    assert len(names) == 37
 
 
 def test_polling_only_no_notification_tool() -> None:  # CT-18
