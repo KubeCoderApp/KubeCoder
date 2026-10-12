@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 from typing import Annotated, Any
 
 import pytest
@@ -1112,6 +1113,33 @@ def test_file_routes_admit_every_named_client(
     )
     for named in (BOT, MCP):
         assert client.get(f"/environments/{ENV_ID}{route}", headers=named).status_code == 200
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE"])
+def test_file_writes_and_deletes_admit_every_named_client_and_refuse_the_self_action_token(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: None)  # the home uid needs root
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    client = TestClient(create_app(context))
+    url = f"/environments/{ENV_ID}/file?path=/work/DesignAssistant/notes.md"
+    for principal, status in ((_bearer(_env_token(ENV_ID)), 403), ({}, 401)):
+        if method == "DELETE":
+            client.put(url, content=b"x", headers=BOT)
+        resp = client.request(method, url, content=b"x", headers=principal)
+        assert resp.status_code == status
+    for named in (BOT, MCP):
+        if method == "DELETE":
+            client.put(url, content=b"x", headers=BOT)
+        assert client.request(method, url, content=b"x", headers=named).status_code == 204
 
 
 @pytest.mark.parametrize("route", _FILE_ROUTES)

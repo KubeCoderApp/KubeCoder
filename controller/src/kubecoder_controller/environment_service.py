@@ -41,6 +41,7 @@ import logging
 import secrets
 from collections.abc import Callable
 from concurrent.futures import Executor
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -922,6 +923,12 @@ class EnvironmentService:
         own call scheduled, and on ``restart`` that pre-bring-up state reads ``running`` with
         ``setupRunning`` false — both predicates, before the new pod exists."""
         return not self._gate.quiescent(env_id)
+
+    def hold_tree(self, env_id: str) -> AbstractContextManager[None]:
+        """Hold ``env_id``'s tree for one file write or delete (``EnvGate.file_op``): refused with
+        ``TreeBusy`` while a bring-up or teardown is outstanding, and holding off any scheduled
+        meanwhile until it exits. The env file surface's only handle on the gate."""
+        return self._gate.file_op(env_id)
 
     def job_in_flight(self, env_id: str) -> JobKind | None:
         """The kind of the async job (bring-up | teardown) currently running for ``env_id``, or

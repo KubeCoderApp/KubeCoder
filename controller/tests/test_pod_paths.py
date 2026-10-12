@@ -5,6 +5,7 @@ no-follow open that holds when a running pod swaps the tree under a call."""
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -17,6 +18,7 @@ from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.pod_paths import (
     Kind,
     LinkLoop,
+    NotADirectory,
     OutsideWork,
     PathChanged,
     PathNotFound,
@@ -453,3 +455,76 @@ def test_a_file_swapped_for_a_link_after_the_check_fails_the_open(
     os.symlink(outside, target)
     with pytest.raises(PathChanged):
         view.open(resolved.path, flags)
+
+
+# --- what a write creates ---------------------------------------------------------------------
+
+
+def test_absent_dirs_are_the_deepest_mounts_missing_components_outermost_first(
+    aligned: ControllerConfig, storage: StorageManager, metadata_store: MetadataStore
+) -> None:
+    view = _view(aligned, storage, metadata_store)
+    (_work(storage) / "KubeCoder" / "docs").mkdir()
+    assert view.absent_dirs(PurePosixPath("/work/KubeCoder/docs")) == []
+    assert view.absent_dirs(PurePosixPath("/work/KubeCoder/docs/a/b")) == [
+        PurePosixPath("/work/KubeCoder/docs/a"),
+        PurePosixPath("/work/KubeCoder/docs/a/b"),
+    ]
+    # The inner shared clone is not on the share: its mount's own root is among them, and the
+    # outer mount's directories above it are not.
+    _clone(storage, SPECS_URL)
+    assert view.absent_dirs(PurePosixPath("/work/KubeCoderSpecs/inner/x")) == [
+        PurePosixPath("/work/KubeCoderSpecs/inner"),
+        PurePosixPath("/work/KubeCoderSpecs/inner/x"),
+    ]
+
+
+def test_absent_dirs_refuse_a_component_that_is_not_a_directory(
+    aligned: ControllerConfig, storage: StorageManager, metadata_store: MetadataStore
+) -> None:
+    view = _view(aligned, storage, metadata_store)
+    (_work(storage) / "KubeCoder" / "notes.md").write_text("x", encoding="utf-8")
+    os.symlink("notes.md", _work(storage) / "KubeCoder" / "link")
+    with pytest.raises(NotADirectory, match="/work/KubeCoder/notes.md"):
+        view.absent_dirs(PurePosixPath("/work/KubeCoder/notes.md/a"))
+    with pytest.raises(PathChanged):
+        view.absent_dirs(PurePosixPath("/work/KubeCoder/link/a"))
+
+
+def test_make_dirs_creates_what_is_missing_with_its_mode_and_owner(
+    aligned: ControllerConfig,
+    storage: StorageManager,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    view = _view(aligned, storage, metadata_store)
+    owners: dict[int, tuple[int, int]] = {}
+    monkeypatch.setattr(
+        os, "fchown", lambda fd, uid, gid: owners.update({os.fstat(fd).st_ino: (uid, gid)})
+    )
+    fd = view.make_dirs(PurePosixPath("/work/KubeCoder/a/b"), mode=0o750, owner=4242)
+    try:
+        created = [_work(storage) / "KubeCoder" / "a", _work(storage) / "KubeCoder" / "a" / "b"]
+        assert os.fstat(fd).st_ino == created[-1].stat().st_ino
+    finally:
+        os.close(fd)
+    assert [stat.S_IMODE(p.stat().st_mode) for p in created] == [0o750, 0o750]
+    assert owners == {p.stat().st_ino: (4242, 4242) for p in created}
+
+
+def test_make_dirs_never_creates_a_mount_root_and_never_follows_a_link(
+    aligned: ControllerConfig,
+    storage: StorageManager,
+    metadata_store: MetadataStore,
+    tmp_path: Path,
+) -> None:
+    view = _view(aligned, storage, metadata_store)
+    with pytest.raises(PathNotFound):
+        view.make_dirs(PurePosixPath("/work/KubeCoderSpecs/a"), mode=0o755, owner=os.getuid())
+    assert not storage.shared_repo_dir(ENV_ID, repo_slug(SPECS_URL, "github.com")).exists()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.symlink(outside, _work(storage) / "KubeCoder" / "escape")
+    with pytest.raises(PathChanged):
+        view.make_dirs(PurePosixPath("/work/KubeCoder/escape/a"), mode=0o755, owner=os.getuid())
+    assert list(outside.iterdir()) == []

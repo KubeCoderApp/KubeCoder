@@ -3369,6 +3369,133 @@ def test_file_list_and_find_answer_the_camel_case_shapes(
     }
 
 
+def test_file_write_and_delete_round_trip_with_no_pod(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: None)  # the home uid needs root
+    client, work = _files_client(config, settings, metadata_store)
+    url = f"/environments/{FILES_ENV}/file"
+    params = {"path": "/work/KubeCoder/docs/decision.md"}
+    created = client.put(url, params=params, content=b"the asks", headers=AUTH)
+    assert created.status_code == 204 and created.content == b""
+    asks = created.headers[CONTENT_SHA256_HEADER]
+    assert asks == hashlib.sha256(b"the asks").hexdigest()
+    read = client.get(url, params=params, headers=AUTH)
+    assert read.content == b"the asks" and read.headers[CONTENT_SHA256_HEADER] == asks
+    # The read's hash guards the overwrite; once the file moved on it is a conflict.
+    answered = client.put(
+        url, params={**params, "expectedSha256": asks}, content=b"the answers", headers=AUTH
+    )
+    assert answered.status_code == 204
+    assert answered.headers[CONTENT_SHA256_HEADER] == hashlib.sha256(b"the answers").hexdigest()
+    stale = client.put(url, params={**params, "expectedSha256": asks}, content=b"x", headers=AUTH)
+    assert (stale.status_code, stale.json()["type"]) == (409, "conflict")
+    assert (work / "KubeCoder" / "docs" / "decision.md").read_bytes() == b"the answers"
+    deleted = client.delete(url, params=params, headers=AUTH)
+    assert deleted.status_code == 204 and deleted.content == b""
+    assert client.get(url, params=params, headers=AUTH).status_code == 404
+
+
+def test_file_write_refuses_a_body_over_the_cap_before_writing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, work = _files_client(config, settings, metadata_store)
+    resp = client.put(
+        f"/environments/{FILES_ENV}/file",
+        params={"path": "/work/KubeCoder/big/attachment.bin"},
+        content=b"x" * (16 * 1024 * 1024 + 1),
+        headers=AUTH,
+    )
+    assert (resp.status_code, resp.json()["type"]) == (413, "file-too-large")
+    assert resp.json()["maxBytes"] == 16 * 1024 * 1024
+    assert not (work / "KubeCoder" / "big").exists()
+
+
+@pytest.mark.parametrize(
+    ("method", "query"),
+    [
+        ("PUT", "/file"),
+        ("PUT", "/file?path=/work/x&expectedSha256=ABC"),
+        ("PUT", "/file?path=/work/x&expectedSha256=" + "A" * 64),
+        ("DELETE", "/file"),
+    ],
+)
+def test_file_write_and_delete_validate_their_query(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    method: str,
+    query: str,
+) -> None:
+    client, _work = _files_client(config, settings, metadata_store)
+    resp = client.request(method, f"/environments/{FILES_ENV}{query}", content=b"x", headers=AUTH)
+    assert (resp.status_code, resp.json()["type"]) == (422, "validation-error")
+
+
+def test_file_write_and_delete_answer_their_refusals_as_problems(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, _work = _files_client(config, settings, metadata_store)
+    url = f"/environments/{FILES_ENV}/file"
+    cases = [
+        ("PUT", "/etc/passwd", 403, "path-outside-work"),
+        ("PUT", "/work/KubeCoder", 409, "not-a-file"),
+        ("DELETE", "/work/KubeCoder", 409, "not-a-file"),
+        ("DELETE", "/work/KubeCoder/nope.md", 404, "not-found"),
+        ("DELETE", "/work/../metadata.json", 403, "path-outside-work"),
+    ]
+    for method, path, status, slug in cases:
+        resp = client.request(method, url, params={"path": path}, content=b"x", headers=AUTH)
+        assert (resp.status_code, resp.json()["type"]) == (status, slug), (method, path)
+    ghost = client.put(
+        "/environments/pvginkel-ghost-000000/file", params={"path": "/work/x"}, headers=AUTH
+    )
+    assert (ghost.status_code, ghost.json()["type"]) == (404, "not-found")
+
+
+def test_file_writes_and_deletes_stay_out_of_the_controllers_own_work_on_the_tree(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A start queues its bring-up and a delete its teardown: neither may overlap a write or a
+    # delete, and reads go on throughout.
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: None)
+    write_env(
+        metadata_store,
+        FILES_ENV,
+        "pvginkel/KubeCoder",
+        op=EnvOp.stop,
+        manifest={"cwd": "KubeCoder"},
+    )
+    executor = DeferredExecutor()
+    context = make_context(config, settings, metadata_store, executor=executor)
+    client = TestClient(create_app(context))
+    work = metadata_store.env_dir(FILES_ENV) / "work"
+    (work / "KubeCoder" / "notes.md").write_text("notes", encoding="utf-8")
+    url = f"/environments/{FILES_ENV}/file"
+    notes = {"path": "/work/KubeCoder/notes.md"}
+
+    def refused(title: str) -> None:
+        for method in ("PUT", "DELETE"):
+            resp = client.request(method, url, params=notes, content=b"x", headers=AUTH)
+            assert (resp.status_code, resp.json()["type"]) == (409, "conflict"), method
+            assert title in resp.json()["title"]
+        assert client.get(url, params=notes, headers=AUTH).content == b"notes"
+
+    assert client.post(f"/environments/{FILES_ENV}/start", headers=AUTH).status_code == 202
+    refused("building or removing")
+    executor.run_pending()
+    assert client.put(url, params=notes, content=b"notes", headers=AUTH).status_code == 204
+
+    assert client.delete(f"/environments/{FILES_ENV}", headers=AUTH).status_code == 202
+    refused("building or removing")
+
+
 @pytest.mark.parametrize(
     "query",
     [

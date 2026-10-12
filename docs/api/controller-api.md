@@ -776,6 +776,12 @@ content search: the path glob below is the only search.
   directory or file the pod swaps for a link during the call fails it with a `409 conflict` (retry
   it) rather than carrying it outside.
 
+**Writes and deletes stay out of the controller's own work on the tree.** While a bring-up — a
+create, start, reset or restart — is pending or under way, or once a delete has been accepted (the
+env reads `deleting` until it is gone), a write or a delete is a `409 conflict` saying so: retry
+once the env has settled. A bring-up or teardown scheduled while a write or delete is under way
+does not touch the tree until that call has finished. Reads are unaffected.
+
 Every route below also answers `404 not-found` for an unknown env or for nothing at the path,
 `503 environment-unreadable` exactly as `GET /environments/{envId}`, `403 path-outside-work` and
 those `409 conflict`s.
@@ -786,6 +792,33 @@ those `409 conflict`s.
 - `409 not-a-file` — the path is a directory, or not a regular file (a FIFO, a socket).
 - `413 file-too-large` — the file is over 16 MiB (16,777,216 bytes), when opened or while being read;
   the extension member `maxBytes` carries the cap.
+- `422 validation-error` — `path` missing.
+
+### `PUT /environments/{envId}/file?path=<path>&expectedSha256=<hash>` — write a file
+The body is the file's whole new content as raw bytes, whatever its content type. Overwrites the
+file, or creates it with any missing parent directories. `204`, with the header
+**`KubeCoder-Content-Sha256`**: the lowercase hex SHA-256 of the bytes written. The replace is a
+same-directory rename, so a reader — the pod, another call — sees the old bytes or the new, never a
+partial file. A link is written through to its resolved target and stays in place. An overwrite
+keeps the file's mode; a created file is `0644` and every directory the write creates `0755`. The
+file and those directories are owned by the env's home uid, as the pod runs.
+
+`expectedSha256` is optional: the hash a read returned. With it, the file must exist and hold
+exactly those bytes, or nothing is written. Every refusal leaves the tree as it was — no temporary
+file, no created directory.
+- `409 not-a-file` — the path is a directory, or not a regular file.
+- `409 not-a-directory` — a component the path needs as a directory is something else.
+- `409 conflict` — the file does not match `expectedSha256`, or there is no file to match. Also
+  a write that would create the checkout folder of a repo the env declares — its own repo, a
+  per-env or a shared repo — before it is cloned: the env's next bring-up clones into that folder,
+  and the clone fails on one that is not empty.
+- `413 file-too-large` — the body is over 16 MiB (16,777,216 bytes); `maxBytes` carries the cap.
+- `422 validation-error` — `path` missing, or `expectedSha256` not 64 lowercase hex digits.
+
+### `DELETE /environments/{envId}/file?path=<path>` — delete a file
+`204`. Removes one file; a link is removed itself, never its target.
+- `409 not-a-file` — the path is a directory, a shared mount point and `/work` itself included:
+  nothing is ever removed recursively.
 - `422 validation-error` — `path` missing.
 
 ### `GET /environments/{envId}/files?path=<path>&offset=0&limit=100` — list a directory
@@ -1991,13 +2024,13 @@ startup until the chart delivered the value.
 |---|---|
 | `200` | read; idempotent no-op; a file read, a directory listing and a file find; tunnel state; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
 | `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a timer's run now; a headless turn send, passed through with no body. A `wait=ready\|settled` call answers under the same rule, over the snapshot the wait ended on — so a satisfied wait on `/start` is the `200`, and an **expired** one is still the route's own code carrying the current state, never a timeout status |
-| `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied; a timer deleted |
+| `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied; a timer deleted; a file written or deleted |
 | `307` | the three open redirects: `tunnel/open` and `ssh/open` → the worker's raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
 | `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, a timer create that breaks a rule of [`POST /timers`](#post-timers--create), a find pattern using glob syntax the find does not support, or a manifest on restart that is present-but-invalid **or absent from the checkout** (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value, `secretFiles` key or catalog-declared service key the catalog does not hold, the `github` level's own catalog key when the manifest asks for that level, and a `capabilities` grant name the deployment's `kubeconfigs` do not declare). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
 | `401`/`403` | bad/wrong-surface token; a self-action token for another env; `namespace-not-whitelisted`; on the file routes, `path-outside-work` — a path, a link or a find pattern that leaves `/work` |
 | `404` | unknown env (`not-found`) — the worker-proxied gate's first term, and restart's. On the env resource's three `read` routes — `GET /environments/{envId}`, its `/state` stream and its `/image-drift` — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. The file routes answer `404` for an unknown env under the same rule as `GET /environments/{envId}`, and for nothing at the path. Also: a revoke naming no store record, an approve/deny of an enrollment request that is no longer pending, an unknown timer, and on the env-scoped timer routes an environment with no record or a timer of another project |
-| `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename to a name already in use is the distinct `name-conflict` slug; a headless turn sent while one is in flight is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full; a timer create, delete or run now while the timer store's file is present and this process read no timer list from it; a timer run now while its run is in flight; on the file routes, the distinct `not-a-file` (a directory or a non-regular file where a file is read) and `not-a-directory` (a listing of a non-directory) slugs, and `conflict` for an env whose manifest is present but invalid, a link loop, or a path the pod changed during the call |
-| `413` | `file-too-large` — a file route's file over 16 MiB |
+| `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename to a name already in use is the distinct `name-conflict` slug; a headless turn sent while one is in flight is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full; a timer create, delete or run now while the timer store's file is present and this process read no timer list from it; a timer run now while its run is in flight; on the file routes, the distinct `not-a-file` (a directory or a non-regular file where a file is read, written or deleted) and `not-a-directory` (a listing of a non-directory, or a write through a component that is not a directory) slugs, and `conflict` for an env whose manifest is present but invalid, a link loop, a path the pod changed during the call, a write whose expected hash does not match, a write that would create a declared repo's checkout before it is cloned, or a write or delete while a bring-up or teardown of the env is outstanding or the env is being deleted |
+| `413` | `file-too-large` — a file read or a written body over 16 MiB |
 | `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, sessions incl. headless, the project run): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
 | `503` | an upstream dependency the controller needs is not usable: on `restart`, the ESO-materialised secret catalog cannot be read (or omits a catalog key the deployment declares for itself: a `controllerConfig.kubeconfigs` entry's, or a value of the deployment-wide `controllerConfig.secrets` map) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}`, its `/state` stream, its `/image-drift` and the file routes answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
 | `500` | `internal` — including any worker-origin failure the session, project and code-tunnel families do not map to a code above, and a malformed `.kubecoder/project.yaml` in a repo the project list walks |

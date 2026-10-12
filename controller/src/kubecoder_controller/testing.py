@@ -1315,7 +1315,7 @@ def make_context(
         stuck_env_loop=stuck_env_loop,
         upgrade_roll=upgrade_roll,
         repo_cleanup_service=repo_cleanup_service,
-        file_service=FileService(config, metadata_store, store, storage),
+        file_service=FileService(config, metadata_store, store, storage, env_service.hold_tree),
         tunnel_reservations=tunnel_reservations,
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,

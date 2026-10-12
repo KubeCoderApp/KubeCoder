@@ -9,7 +9,9 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from kubecoder_controller.env_gate import EnvGate, JobKind, SafePoint
+import pytest
+
+from kubecoder_controller.env_gate import EnvGate, JobKind, SafePoint, TreeBusy
 
 ENV = "env-aaa111"
 
@@ -201,3 +203,67 @@ def test_discard_during_job_is_benign() -> None:
     with gate.job(ENV, JobKind.bringup) as gen:
         assert gen == 0
     assert gate.in_flight(ENV) is None
+
+
+# --- slice 245: the file surface's hold on the env's tree -----------------------------------------
+
+
+def test_a_file_op_is_refused_while_a_job_is_queued_or_running() -> None:
+    gate = EnvGate()
+    gate.submitted(ENV)  # queued: the slot is not taken yet, the job is outstanding all the same
+    with pytest.raises(TreeBusy), gate.file_op(ENV):
+        pass
+    with gate.job(ENV, JobKind.teardown):
+        with pytest.raises(TreeBusy), gate.file_op(ENV):
+            pass
+    with gate.file_op(ENV):  # settled: admitted
+        pass
+    gate.submitted("env-bbb222")
+    with gate.file_op(ENV):  # strictly per env
+        pass
+
+
+def test_file_ops_run_concurrently_and_leave_the_slot_free() -> None:
+    gate = EnvGate()
+    with gate.file_op(ENV), gate.file_op(ENV):
+        assert gate.in_flight(ENV) is None
+        assert gate.quiescent(ENV) is True
+    gate.submitted(ENV)
+    with gate.job(ENV, JobKind.bringup):  # nothing left to wait for
+        assert gate.in_flight(ENV) == JobKind.bringup
+
+
+def test_a_job_scheduled_during_a_file_op_waits_for_it_to_finish() -> None:
+    # The job is submitted and its pool thread takes the slot while the file op holds the tree: it
+    # does not enter its body — touching the tree — until the file op exits, and no further file op
+    # is admitted meanwhile.
+    gate = EnvGate()
+    release = threading.Event()
+    holding = threading.Event()
+    order: list[str] = []
+
+    def file_op() -> None:
+        with gate.file_op(ENV):
+            holding.set()
+            release.wait(timeout=5)
+            order.append("file-op-exit")
+
+    def bring_up() -> None:
+        with gate.job(ENV, JobKind.bringup):
+            order.append("job-enter")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        held = pool.submit(file_op)
+        assert holding.wait(timeout=5)
+        gate.submitted(ENV)
+        job = pool.submit(bring_up)
+        with pytest.raises(TreeBusy), gate.file_op(ENV):
+            pass
+        assert not job.done()
+        assert order == []
+        release.set()
+        held.result(timeout=5)
+        job.result(timeout=5)
+
+    assert order == ["file-op-exit", "job-enter"]
+    assert gate.quiescent(ENV) is True

@@ -113,7 +113,7 @@ class ControllerContext:
     stuck_env_loop: StuckEnvLoop
     upgrade_roll: UpgradeRollService
     repo_cleanup_service: RepoCleanupService
-    # 245 — the env file surface: an env's /work read straight off the share, never via the worker.
+    # 245 — the env file surface: an env's /work straight off the share, never via the worker.
     file_service: FileService
     tunnel_reservations: TunnelReservationService
     tunnel_reservation_loop: TunnelReservationLoop
@@ -434,7 +434,7 @@ def build_context(
         reconcile=reconciler.reconcile,
     )
 
-    file_service = FileService(config, metadata_store, store, storage)
+    file_service = FileService(config, metadata_store, store, storage, env_service.hold_tree)
 
     return ControllerContext(
         settings=settings,

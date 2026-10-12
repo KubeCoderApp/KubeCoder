@@ -21,7 +21,7 @@ the link's own pod directory, and a resolution that leaves ``/work`` is refused 
 link-free pod path. :meth:`PodView.open` then walks that path down from its mount's root one
 component at a time with ``O_NOFOLLOW``, so a link a running pod swaps in after the check fails the
 call (:class:`PathChanged`) rather than carrying it outside: the controller runs as root over the
-whole share.
+whole share. :meth:`PodView.make_dirs` walks the same way while creating what a write needs.
 """
 
 from __future__ import annotations
@@ -75,6 +75,10 @@ class LinkLoop(Exception):
 class PathChanged(Exception):
     """The tree changed between the resolution and the open: a component resolved as a directory
     or as no link is now a link or not a directory. Retrying resolves the new tree."""
+
+
+class NotADirectory(Exception):
+    """A component a write needs as a directory is present but is not one."""
 
 
 class SharedReposUnknown(Exception):
@@ -240,6 +244,61 @@ class PodView:
             os.close(opened)
             raise PathChanged(str(path))
         return opened
+
+    def absent_dirs(self, directory: PurePosixPath) -> list[PurePosixPath]:
+        """The directories of the link-free pod path ``directory`` its mount does not hold on the
+        share, outermost first — the mount's own root among them when the share lacks it: what a
+        write into ``directory`` creates. Raises :class:`NotADirectory` for a component present
+        as something else, :class:`PathChanged` for one that is now a link."""
+        mount = self._mount_of(directory)
+        chain = [mount.pod]
+        for part in directory.relative_to(mount.pod).parts:
+            chain.append(chain[-1] / part)
+        for index, pod in enumerate(chain):
+            try:
+                st = os.lstat(self.host_path(pod))
+            except FileNotFoundError:
+                return chain[index:]
+            if stat.S_ISLNK(st.st_mode):
+                raise PathChanged(str(directory))
+            if not stat.S_ISDIR(st.st_mode):
+                raise NotADirectory(str(pod))
+        return []
+
+    def make_dirs(self, directory: PurePosixPath, *, mode: int, owner: int) -> int:
+        """Open the link-free pod directory ``directory`` beneath its mount's root, creating each
+        component the share lacks — with ``mode``, owned ``owner:owner`` — and return its
+        descriptor. Walks as :meth:`open` does, never following a link: a link or non-directory met
+        on the way, or a component removed under the walk, is :class:`PathChanged`. The mount's
+        root is never created (:class:`PathNotFound`)."""
+        mount = self._mount_of(directory)
+        try:
+            fd = os.open(mount.host, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except FileNotFoundError as exc:
+            raise PathNotFound(str(directory)) from exc
+        try:
+            for part in directory.relative_to(mount.pod).parts:
+                created = False
+                try:
+                    nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                except FileNotFoundError:
+                    try:
+                        os.mkdir(part, mode, dir_fd=fd)
+                        created = True
+                    except FileExistsError:
+                        pass
+                    nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = nxt
+                if created:
+                    os.fchown(fd, owner, owner)
+                    os.fchmod(fd, mode)
+        except OSError as exc:
+            os.close(fd)
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENOENT):
+                raise PathChanged(str(directory)) from exc
+            raise
+        return fd
 
     def entries(self, directory: PurePosixPath) -> dict[str, Kind]:
         """The entries the pod sees in the link-free directory ``directory``, each as its own kind

@@ -29,7 +29,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 import anyio.to_thread
-from fastapi import Depends, FastAPI, Query, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse, StreamingResponse
 
@@ -115,6 +115,7 @@ from .file_service import (
     FIND_MAX_LIMIT,
     LIST_DEFAULT_LIMIT,
     LIST_MAX_LIMIT,
+    MAX_FILE_BYTES,
 )
 from .podcomposer import (
     WORK_MOUNT_PATH,
@@ -498,8 +499,8 @@ def create_app(context: ControllerContext) -> FastAPI:
         return env
 
     # --- env files (slice 245): the env's /work straight off the share, never via the worker --
-    # Operator-only: a named client reads any env's files, the in-pod self-action token none. The
-    # service resolves the in-pod path and does every disk touch off the event loop.
+    # Operator-only: a named client reads and writes any env's files, the in-pod self-action token
+    # none. The service resolves the in-pod path and does every disk touch off the event loop.
 
     @app.get("/environments/{env_id}/file", dependencies=operator_only)
     async def read_file(env_id: str, path: str) -> Response:
@@ -509,6 +510,29 @@ def create_app(context: ControllerContext) -> FastAPI:
             media_type="application/octet-stream",
             headers={CONTENT_SHA256_HEADER: content.sha256},
         )
+
+    @app.put("/environments/{env_id}/file", status_code=204, dependencies=operator_only)
+    async def write_file(
+        env_id: str,
+        path: str,
+        request: Request,
+        expected_sha256: str | None = Query(None, alias="expectedSha256", pattern="^[0-9a-f]{64}$"),
+    ) -> Response:
+        # Reads one chunk past the cap at most: the service refuses the body as too large.
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_FILE_BYTES:
+                break
+        sha256 = await anyio.to_thread.run_sync(
+            context.file_service.write, env_id, path, bytes(body), expected_sha256
+        )
+        return Response(status_code=204, headers={CONTENT_SHA256_HEADER: sha256})
+
+    @app.delete("/environments/{env_id}/file", status_code=204, dependencies=operator_only)
+    async def delete_file(env_id: str, path: str) -> Response:
+        await anyio.to_thread.run_sync(context.file_service.delete, env_id, path)
+        return Response(status_code=204)
 
     @app.get("/environments/{env_id}/files", response_model=FileListing, dependencies=operator_only)
     async def list_files(

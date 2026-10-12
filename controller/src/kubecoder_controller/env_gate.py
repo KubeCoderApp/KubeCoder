@@ -24,10 +24,14 @@ between the two halves (Option D of ``design_lifecycle_serialization.md``):
   bring-up its own call scheduled. The last drop fires ``on_settled`` — the waiter's wake, since
   a job whose final projection published *while it still held the slot* would otherwise leave a
   satisfied predicate unanswered until the caller's budget expired.
+- a per-env **file-op count** (slice 245) — the env file surface's writes and deletes on the env's
+  tree in progress. :meth:`file_op` admits one only while no job is outstanding, and a job that
+  takes the slot waits for the count to drain before it runs, so the controller's own work on
+  the tree (a bring-up's clones, a reset's wipe, a teardown's removal) never overlaps a file op.
 
 The gate is **in-memory and private to** ``EnvironmentService`` (not a DI'd singleton). The
-stuck-env pass is handed only the read-only :meth:`in_flight` query. Entries are created lazily
-and pruned on a successful teardown (:meth:`discard`).
+stuck-env pass is handed only the read-only :meth:`in_flight` query, the file surface only
+:meth:`file_op`. Entries are created lazily and pruned on a successful teardown (:meth:`discard`).
 
 **Registry-lock scope (implementation pitfall).** ``_registry_lock`` guards only the dict
 operations (find-or-create, prune). Each method takes it, looks up (or lazily creates) the
@@ -55,6 +59,11 @@ class JobKind(StrEnum):
     teardown = "teardown"
 
 
+class TreeBusy(Exception):
+    """A file op refused: a bring-up or a teardown is outstanding for the env — queued or
+    running — so the controller is building or removing its tree."""
+
+
 class SafePoint(StrEnum):
     """The three points at which a bring-up re-checks its captured generation (§5.3)."""
 
@@ -78,6 +87,13 @@ class _EnvEntry:
     # to a decision taken across a network call; this answers "did one run since I looked", which is
     # the fact such a decision actually needs. See :meth:`EnvGate.job_epoch`.
     job_epoch: int = 0
+    # File ops on the env's tree in progress (:meth:`EnvGate.file_op`), and the condition a job
+    # waits on, over ``lock``, for them to drain.
+    file_ops: int = 0
+    drained: threading.Condition = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.drained = threading.Condition(self.lock)
 
 
 class EnvGate:
@@ -148,13 +164,16 @@ class EnvGate:
     @contextmanager
     def job(self, env_id: str, kind: JobKind) -> Iterator[int]:
         """Hold the env's job slot for the duration of an async job (blocks until any prior job for
-        the same env releases it — I2). Records ``in_flight`` while held; ``yield``s the current
+        the same env releases it — I2), then until every :meth:`file_op` admitted before the job
+        was submitted has finished. Records ``in_flight`` while held; ``yield``s the current
         generation. The entry is captured locally on acquire, so a concurrent :meth:`discard`
         (prune on a successful teardown) is benign."""
         entry = self._entry(env_id)
         entry.slot.acquire()
         try:
             with entry.lock:
+                while entry.file_ops:
+                    entry.drained.wait()
                 entry.in_flight = (kind, entry.generation)
                 # The epoch advances on ACQUIRE, so "the epoch is unchanged" means no job has even
                 # begun since it was read — which is what an out-of-lock reader needs to know.
@@ -169,6 +188,25 @@ class EnvGate:
             entry.slot.release()
             if settled and self._on_settled is not None:
                 self._on_settled(env_id)
+
+    @contextmanager
+    def file_op(self, env_id: str) -> Iterator[None]:
+        """Hold the env's tree for one file write or delete. Raises :class:`TreeBusy` on entry when
+        a job is outstanding for the env; once admitted, every job submitted meanwhile waits in
+        :meth:`job` until this exits. Never touches the slot, so file ops run concurrently with one
+        another and with stop/kill."""
+        entry = self._entry(env_id)
+        with entry.lock:
+            if entry.outstanding:
+                raise TreeBusy(env_id)
+            entry.file_ops += 1
+        try:
+            yield
+        finally:
+            with entry.lock:
+                entry.file_ops -= 1
+                if not entry.file_ops:
+                    entry.drained.notify_all()
 
     def in_flight(self, env_id: str) -> JobKind | None:
         """The kind of the job currently holding the env's slot, or ``None``. Read-only — the
