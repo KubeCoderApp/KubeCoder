@@ -1408,6 +1408,25 @@ def test_get_session_response_a_result_without_text_after_messages_adds_nothing(
     }
 
 
+def test_get_session_response_reads_a_message_whose_text_holds_a_unicode_line_break() -> None:
+    # The worker's json.Marshal writes U+0085 (NEL) raw; SSE ends a line at CR or LF only, so the
+    # frame is one line and every turn's frames still parse.
+    stream_seen: list = []
+    body = "".join(
+        f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        for event, data in [
+            message("Quoted the file: caf\u00e9\u0085 done.", turn=1, offset=40, final=True),
+            message("Read it\u0085again.", turn=2, offset=90, final=True),
+            ("result", {"turn": 2, "result": "Read it\u0085again."}),
+        ]
+    ).encode()
+    context = _response_context(body, stream_seen, snap=snapshot_json(status="idle", turn=2))
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent == {"turn": 2, "state": "done", "text": "Read it\u0085again."}
+
+
 def test_get_session_response_describes_what_text_holds() -> None:  # D265
     async def _run() -> str:
         async with mcp_session(make_context(_route([], {}))) as session:

@@ -567,25 +567,33 @@ class ControllerClient:
         """Parse the worker's SSE frames to a single outcome: the ``message`` frames, and the
         terminal :class:`ResultEvent` — none on a non-terminal ``incomplete`` frame or a stream
         that ends with no terminal frame. A ``message`` frame does not end the read. ``log``
-        frames are skipped and ``: keepalive`` comment lines ignored."""
+        frames are skipped and ``: keepalive`` comment lines ignored.
+
+        Lines split on LF alone: the worker's JSON writes U+0085 raw, which ``aiter_lines``
+        (``str.splitlines`` semantics) would take for a line end."""
         messages: list[MessageEvent] = []
         event_type: str | None = None
         data = ""
-        async for line in resp.aiter_lines():
-            if line == "":  # blank line terminates one SSE frame — dispatch it
-                if event_type == "result":
-                    return ResponseRead(tuple(messages), ResultEvent.model_validate_json(data))
-                if event_type == "incomplete":
-                    return ResponseRead(tuple(messages), None)
-                if event_type == "message":
-                    messages.append(MessageEvent.model_validate_json(data))
-                event_type = None
-                data = ""
-                continue
-            if line.startswith(":"):
-                continue  # an SSE comment (the `: keepalive` heartbeat)
-            if line.startswith("event:"):
-                event_type = line[len("event:") :].strip()
-            elif line.startswith("data:"):
-                data = line[len("data:") :].removeprefix(" ")
+        pending = b""
+        async for chunk in resp.aiter_bytes():
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for raw in lines:
+                line = raw.decode("utf-8").removesuffix("\r")
+                if line == "":  # blank line terminates one SSE frame — dispatch it
+                    if event_type == "result":
+                        return ResponseRead(tuple(messages), ResultEvent.model_validate_json(data))
+                    if event_type == "incomplete":
+                        return ResponseRead(tuple(messages), None)
+                    if event_type == "message":
+                        messages.append(MessageEvent.model_validate_json(data))
+                    event_type = None
+                    data = ""
+                    continue
+                if line.startswith(":"):
+                    continue  # an SSE comment (the `: keepalive` heartbeat)
+                if line.startswith("event:"):
+                    event_type = line[len("event:") :].strip()
+                elif line.startswith("data:"):
+                    data = line[len("data:") :].removeprefix(" ")
         return ResponseRead(tuple(messages), None)
