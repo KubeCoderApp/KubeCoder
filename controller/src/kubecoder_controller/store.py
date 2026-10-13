@@ -90,6 +90,7 @@ from .manifest_reader import (
     repo_dir_name,
 )
 from .metadata import EnvMetadata, MetadataStore
+from .podcomposer import WORK_MOUNT_PATH, shared_repo_mount_path
 from .status import derive_status
 
 logger = logging.getLogger(__name__)
@@ -814,13 +815,20 @@ def _declared_repos(repo: str, manifest: Manifest | None, clone_host: str) -> li
     alone. ``dir`` is the in-pod path the pod composer checks each one out or mounts it at."""
     primary = DeclaredRepo(
         url=github_repo_url(repo, clone_host),
-        dir=f"/work/{repo_dir_name(repo)}",
+        dir=f"{WORK_MOUNT_PATH}/{repo_dir_name(repo)}",
         shared=False,
         ref=manifest.ref if manifest else None,
     )
     extras = manifest.repos if manifest else []
     return [primary] + [
-        DeclaredRepo(url=extra.url, dir=f"/work/{extra.path}", shared=extra.shared, ref=extra.ref)
+        DeclaredRepo(
+            url=extra.url,
+            dir=shared_repo_mount_path(extra.path)
+            if extra.shared
+            else f"{WORK_MOUNT_PATH}/{extra.path}",
+            shared=extra.shared,
+            ref=extra.ref,
+        )
         for extra in extras
     ]
 
