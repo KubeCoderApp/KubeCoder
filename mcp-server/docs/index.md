@@ -20,7 +20,8 @@ doc — read the entry for the area you are changing.
 
 - [tool-surface.md](tool-surface.md) — how a tool is declared: schemas derived from the contracts
   models or the adapter's own reply models and never re-declared, docstrings as the model-facing
-  interface, the four families and the equality test pinning every name, the explicit-target rule
+  interface, the five families and the equality test pinning every name, the file family's
+  gitblit vocabulary, the explicit-target rule
   (D153: an `env`, or a `repo` or timer id for the timer family), and the reply-shape rule (D265) —
   gets carry everything, lists carry headlines beside `unprojectable` (D248), operations report
   their own result — with every tool's reply, `wait_ended` and the blanked setup-output tails among

@@ -175,7 +175,8 @@ the root [`docs/`](../../docs/index.md).
   queue-less status machine, the one conversation id a session is bound to, how a turn is counted
   terminal and the single bounded wait behind that, the one nudge a task the model left running
   gets, the whole-turn reply a resolution buffers and the nudge exchange it leaves out, the
-  replayable on-disk log with its offset stream, the idle reaper, pod-restart non-survival and the
+  replayable on-disk log with its offset stream, the message line that carries each main-thread
+  assistant message whole and when it is settled final or not, the idle reaper, pod-restart non-survival and the
   boot sweep (D149/D150), and why a headless turn refuses inbound peer messages unless the create
   opted in (D241).
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /

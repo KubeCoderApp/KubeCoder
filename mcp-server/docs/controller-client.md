@@ -17,14 +17,18 @@ list route's envelope is returned as the envelope, never unwrapped to its items:
 remodelling on the way in, and shaping a reply is the tool's job ([tool surface](tool-surface.md)).
 Create, start, reset and restart return `EnvOpReply` — ①'s `Environment` beside the
 `KubeCoder-Wait` value a held call answers with, `None` on a call that did not wait. A held reply
-without the header raises; nothing reads a default in its place.
+without the header raises; nothing reads a default in its place. The file routes answer outside a
+model too: `read_file` returns `FileBytes`, the raw body beside its `KubeCoder-Content-Sha256`
+header, and `write_file` that header's hash of the bytes written; `list_files` and `find_files`
+return ①'s `FileListing` and `FileFindResult`.
 
 Request bodies are built the same way, from the contracts request models via
 `model_dump(by_alias=True)`, never hand-written dicts. A body is omitted entirely rather than sent
 with nulls when the ① call takes no arguments — `start_session` dumps its request model and sends the
 result only if some field survived, so a start with neither a `cwd` nor a first instruction carries
 no body, and the bodyless POSTs (`stop`, `kill`, `start`, `reset`, `repos/cleanup`, `interrupt`) send
-none at all.
+none at all. `write_file` is the one raw body: the file's bytes, sent as `PUT` content with the path
+and the optional `expectedSha256` as query parameters.
 
 ## Every failure becomes one exception type
 
@@ -41,21 +45,28 @@ stable `type` slug to the caller ([error mapping](error-mapping.md)). Three path
   therefore surfaces as a clean refusal rather than an `httpx` traceback.
 
 One status is swallowed: `delete_environment` treats **404 as success** and returns `None`, because
-an environment that is already gone satisfies the request.
+an environment that is already gone satisfies the request. `delete_file` does not: a file that is not
+there is a `not-found` the caller hears about.
 
 ## The response stream
 
 `stream_session_response` is the one method that does not buffer. It opens the ① headless response
 SSE with `client.stream(...)`, checks the status before reading any frame (a non-200 is read and
-raised as an ordinary `ControllerError`, exactly like the buffered methods), then walks
-`aiter_lines()` to a single outcome:
+raised as an ordinary `ControllerError`, exactly like the buffered methods), then walks the frames
+to a `ResponseRead(messages, result)`:
 
-- `event: result` → the terminal `ResultEvent`, returned.
-- `event: incomplete` → `None` — the bounded wait expired with the turn still running.
-- a stream that ends with no terminal frame → `None`.
+- `event: message` frames are **collected**, in stream order, as `MessageEvent`s; a message never
+  ends the read.
+- `event: result` → the terminal `ResultEvent`, returned beside the messages read.
+- `event: incomplete` → result `None` — the bounded wait expired with the turn still running.
+- a stream that ends with no terminal frame → result `None`, the messages kept.
 - `event: log` frames are **skipped**; `get_session_log` is the forensic path, so the streaming
   consumer does not accumulate them.
 - `: keepalive` comment lines are ignored — they exist only to hold the stream open.
+
+It splits the byte stream into lines on LF itself rather than through `httpx`'s `aiter_lines()`:
+the worker's JSON writes U+0085 raw, and `aiter_lines()` takes that for a line end, which would cut a
+frame in two.
 
 It must ride the dedicated streaming client. [Timeouts](http-timeouts.md) explains why.
 
@@ -63,7 +74,7 @@ It must ride the dedicated streaming client. [Timeouts](http-timeouts.md) explai
 
 The bot has a file of the same name and shape. They are deliberately **separate**: the adapter must
 not import `kubecoder_bot` ([adapter shape](adapter-shape.md)), and its client carries nine session
-methods, two project methods and five timer-family methods (list, get, create, the run log's read
-and `run_prompt`) the bot has no use for.
+methods, two project methods, five file methods and five timer-family methods (list, get, create,
+the run log's read and `run_prompt`) the bot has no use for.
 When ① changes in a way both consumers see, both files change; that duplication is the price of two
 independently evolving north clients, and it is smaller than a shared package neither owns.

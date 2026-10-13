@@ -44,7 +44,7 @@ the implementing phase's own branch
   `Environment` resource, the environment routes and the opt-in `wait` that holds five of them open
   until the environment is there, the fleet state stream, the worker-proxied
   families behind one gate (code-tunnel, SSH transport, sessions, project runs), the project list
-  the controller answers itself, repo discovery,
+  and an environment's files under `/work`, both answered off the share, repo discovery,
   profiles and capacity, the named-client credential lifecycle, the per-project timers with their
   record and reasons and a run's log, prompt runs and the webhook their outcome is delivered to, the
   catalog, the logs redirect, and the status-code summary.

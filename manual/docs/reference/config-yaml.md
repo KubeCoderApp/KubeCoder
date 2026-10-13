@@ -326,7 +326,8 @@ at pod start ([where it goes](../behavior/persistence.md#work-your-checkouts)).
 fleet** rather than only the environment it is running in: KubeCoder's own MCP tools are registered
 in every Claude session the environment launches, and through them the agent can list, create,
 start, stop and delete *other* environments, run their projects' build/test/lint commands, hold
-sessions inside them, and manage every project's [timers](../behavior/timers.md).
+sessions inside them, read and write the files in their `/work`, and manage every project's
+[timers](../behavior/timers.md).
 
 Turn it on for an environment whose job is operating KubeCoder itself, and leave it off everywhere
 else. It is not a sandbox: another environment is someone else's workspace, and the agent is told so

@@ -52,8 +52,8 @@ applicationComponents:
     label: KubeCoder MCP Adapter
     summary: >-
       North-facing MCP adapter (D151) — the bot's twin. A second north client of
-      the controller API that exposes environment, project and Claude-session
-      tools to an autonomous MCP client; holds no business logic, never dials
+      the controller API that exposes environment, project, Claude-session, timer
+      and file tools to an autonomous MCP client; holds no business logic, never dials
       the worker.
     introduced: 2026-07-11
     lifecycle: active
@@ -141,8 +141,8 @@ applicationServices:
     label: KubeCoder MCP API
     summary: >-
       The north MCP adapter's Streamable-HTTP MCP surface (path /mcp, port 8080)
-      exposing environment, project and Claude-session tools to an autonomous MCP
-      client — including the Claude in an env pod granted the fleetAdmin
+      exposing environment, project, Claude-session, timer and file tools to an
+      autonomous MCP client — including the Claude in an env pod granted the fleetAdmin
       capability, which holds the adapter's static bearer (D258).
       Cluster-internal by default; where the chart's service.mcpPublic is
       set — as prd sets it — a second Service publishes the same pod on the

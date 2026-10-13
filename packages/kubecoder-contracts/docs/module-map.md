@@ -20,7 +20,9 @@ module rather than being filed under whichever surface came first.
   `running` (a wait for a slot included), success, failure and forced-stop records, the two create
   requests, and the `TimerLog` read of a record's run log), the prompt runs
   (`CreatePromptRunRequest`, the `PromptRunAccepted` answer, and the `PromptRunOutcome` body a run's
-  webhook is delivered), and the fleet stream's five non-`Environment` frame payloads —
+  webhook is delivered), the env file routes (`FileEntry`, the `FileListing` page and the
+  `FileFindResult` page, and `CONTENT_SHA256_HEADER`, the name of the header a read's and a write's
+  content hash rides), and the fleet stream's five non-`Environment` frame payloads —
   `EnvironmentGone` (`{envId}`), `EnvironmentSessions` (`{envId, sessions}`), `AgentNotification`
   (`{envId, message}`), `PendingClientEnrollment` and `TimerGone` (`{timerId}`), each carrying the
   fact and nothing a client already holds.
@@ -36,8 +38,9 @@ module rather than being filed under whichever surface came first.
   worker-owned persisted registry (`runtime-state.json`). It carries both session kinds: the
   tmux-backed **interactive** sessions and the queue-less **headless** drive surface (create / send /
   response stream / log / status), unified by the required `SessionMode` discriminator on
-  `SessionView` and `StatusSnapshot`. The SSE response stream frames two **flat** payloads —
-  `LogEvent` and the terminal `ResultEvent` — named by the SSE `event:` field rather than by a union
+  `SessionView` and `StatusSnapshot`. The SSE response stream frames three **flat** payloads —
+  `LogEvent`, `MessageEvent` (one assistant message whole, with its `final` flag) and the terminal
+  `ResultEvent` — named by the SSE `event:` field rather than by a union
   tag, the same reason `notifications.py` is flat.
 - **`project_command.py`** — the env's project list, which the controller answers on ① itself, and
   the remote project-command pair (D152) that runs `kc project <verb>` in the env pod, proxied on ①.

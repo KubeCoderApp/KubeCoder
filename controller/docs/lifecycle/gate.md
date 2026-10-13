@@ -5,14 +5,16 @@ The ordering primitive between the two halves of every mutating lifecycle op (D1
 async bring-up/teardown half on a shared `ThreadPoolExecutor`. Nothing keys the pool work to an
 env-id, so two jobs for one env can land on two pool threads and race the synchronous half. `EnvGate`
 (`env_gate.py`) is a small in-memory per-env-id registry, **owned by and private to**
-`EnvironmentService` rather than a DI'd singleton, combining three primitives:
+`EnvironmentService` rather than a DI'd singleton, combining five primitives:
 
 - a per-env **generation** counter — cooperative cancellation;
 - a short per-env **critical-section lock** — makes the in-memory generation compare/bump atomic;
 - a single per-env **job slot** — a mutex held for a whole async job, so at most one bring-up **or**
   teardown runs per env;
 - a per-env **outstanding-job count** — bumped at submit on the API thread, dropped when the job
-  releases the slot, so an env with nothing queued *and* nothing running reads **quiescent**.
+  releases the slot, so an env with nothing queued *and* nothing running reads **quiescent**;
+- a per-env **file-op count** — the [env file routes'](../surfaces/env-files.md) writes and deletes
+  in progress on the env's tree.
 
 A registry lock guards only the dict find-or-create and prune. Every method takes it, looks the entry
 up into a **local variable**, releases it, then works on that entry's own lock and slot — so one
@@ -47,6 +49,17 @@ running pod without a `metadata.json`. **stop/kill never touch the slot**: they 
 lock (a fast in-memory bump, one metadata write, one pod delete), so they never wait on the pool.
 That is what keeps the force-**kill** escape hatch instant (D111) even against a slow in-flight
 bring-up. The entry is pruned on a successful teardown (`discard`).
+
+## File ops: the tree held against the controller's own work
+
+A write or a delete through the env file routes holds the env's tree for its duration
+(`EnvGate.file_op`, reached only through `EnvironmentService.hold_tree`). It is admitted only while
+no job is outstanding — queued or running — and otherwise refused with `TreeBusy`, which the file
+service answers as a `409 conflict`; admitted, it bumps the file-op count. A job that takes the slot
+then waits, on a condition over the entry's short lock, until the count is back to zero before it
+records itself in flight. So a bring-up's clones, a reset's wipe and a teardown's removal never
+overlap a file op, in either order. A file op never touches the slot: file ops run concurrently with
+one another and with stop/kill. Reads take no hold at all.
 
 ## Lock ordering: the gate's short lock is a leaf
 

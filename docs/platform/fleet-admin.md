@@ -172,10 +172,12 @@ with, it does.
   prefix, is refused by the adapter before the ① call, as `kc session create-headless` refuses it in
   the pod. The reply carries the handle with the agent and model passed — null for one left to
   Claude's own configuration in that environment.
-- **A turn's reply carries every text that turn produced**, joined in order, so a close-out written
-  before the turn backgrounded a wait is not hidden behind a later, shorter result. The worker's own
-  exchange with the session — its nudge about background tasks left running — stays out of it
-  ([headless-engine.md](../../worker/docs/sessions/headless-engine.md)).
+- **A turn's reply carries every message that turn wrote**, intermediate and final alike, in order
+  and separated by `---` lines, so a close-out written before the turn backgrounded a wait is not
+  hidden behind a later, shorter result; a `running` reply carries the messages so far
+  ([session-tools.md](../../mcp-server/docs/session-tools.md#getting-the-answer-back)). The
+  worker's own exchange with the session — its nudge about background tasks left running — stays
+  out of it ([headless-engine.md](../../worker/docs/sessions/headless-engine.md)).
 
 ### When an environment restarts under a session being driven
 

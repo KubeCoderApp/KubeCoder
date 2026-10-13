@@ -59,7 +59,8 @@ parked enrollment requests, process state); the timers `timers.py` (`TimerServic
 `timer_store.py` (the timer store on the share); the prompt runs `standalone_runs.py`
 (`StandaloneRunService`) over `standalone_run_store.py` (their in-flight files on the share), and
 `prompt_run.py` (`PromptRunner`), the one run both they and the timers go through;
-the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
+the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the env files `file_service.py`
+(`FileService`) over `pod_paths.py` (an env's `/work` as its pod sees it, on the share); the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
 `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,
@@ -79,7 +80,8 @@ Kubernetes objects the environment service applies.
 its cache ConfigMap, D274). Beside them sit the pure
 derivations that carry no I/O and are shared across services: `status.py` (the op × pod truth
 table), `layout.py` (the single on-disk env-layout derivation, D122),
-`naming.py` (env-id generation and every derived object name), `constants.py` (the labels stamped on
+`naming.py` (env-id generation and every derived object name), `path_glob.py` (the env file find's
+glob automaton), `constants.py` (the labels stamped on
 every per-env object, D046), and `quantity.py` (Kubernetes memory arithmetic).
 
 That last group is where a reinvented helper is most likely to appear. A path under the ZFS root, an

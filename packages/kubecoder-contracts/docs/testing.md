@@ -44,7 +44,8 @@ the uv workspace, and runs under `go test` — see
   grammars, `homeOverlays`, the capability grants' boolean-value refusal, and the `env`/`secrets` name
   rules including a test tying the validator to the exported predicate so the two cannot drift apart.
 - **The session surfaces**, both kinds: the unified list and its required `SessionMode`, the flat
-  `StatusSnapshot`, the headless request bodies, and the SSE `LogEvent` / `ResultEvent` payloads.
+  `StatusSnapshot`, the headless request bodies, and the SSE `LogEvent` / `MessageEvent` /
+  `ResultEvent` payloads.
 - **The manifests as wire shapes** — `ProjectManifest` reading each component's `description` and
   `cwd` and ignoring every other key, the leniencies it shares with `kc`'s Go reader (a null
   `projects:` or component is empty), plus the project list and run views.

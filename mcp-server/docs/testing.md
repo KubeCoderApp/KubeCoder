@@ -47,7 +47,8 @@ afterwards ends before its result. `test_transport.py` resets the flag in an aut
 
 Tests are flat under `mcp-server/tests/`, one module per tool family plus one per non-tool concern:
 
-- `test_env_tools.py`, `test_project_tools.py`, `test_session_tools.py` — each family driven through
+- `test_env_tools.py`, `test_project_tools.py`, `test_session_tools.py`, `test_timer_tools.py`,
+  `test_file_tools.py` — each family driven through
   the protocol: the endpoint and method each tool hits, the body it builds, the `env` threaded into
   the ① path, the south-leg bearer, the structured result, and the refusals that become `isError`.
 - `test_controller_client.py` — the ① client's request shaping and error mapping directly against

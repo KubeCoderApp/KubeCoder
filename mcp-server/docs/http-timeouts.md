@@ -15,7 +15,7 @@ it by recording each transport separately and asserting the others saw nothing
 
 | Client | Timeout | Ridden by |
 | --- | --- | --- |
-| `controller` | `CONTROLLER_TIMEOUT_SECONDS` = 15s | every env tool that does **not** wait, the `list_projects` GET, the session lifecycle and the buffered drive calls, and every timer tool |
+| `controller` | `CONTROLLER_TIMEOUT_SECONDS` = 15s | every env tool that does **not** wait, the `list_projects` GET, the session lifecycle and the buffered drive calls, every timer tool and every file tool |
 | `project_controller` | `read` 630s (`PROJECT_COMMAND_TIMEOUT`) | the four project run verbs |
 | `sessions_stream_controller` | `read` 60s, no total ceiling (`RESPONSE_STREAM_TIMEOUT`) | `get_session_response` alone |
 | `env_wait_controller` | `read` 3960s (`ENV_WAIT_TIMEOUT`) | an env tool call carrying `wait=ready\|settled` |

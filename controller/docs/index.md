@@ -29,7 +29,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   every route with its auth class and whether it answers synchronously or 202s, which five take the
   optional `wait`/`waitMs` pair, including the two state streams, the headless-drive and
   project-command proxies, the client-credential and enrollment routes, the two timer families and
-  a timer's run log, the prompt-run route, `kill`, `restart`, `rename` and `repos/cleanup`.
+  a timer's run log, the prompt-run route, the env file routes, `kill`, `restart`, `rename` and
+  `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
   named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
   a handler, the default-deny self-action guard, why the open surface is wider than the routes this
@@ -96,7 +97,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [lifecycle/gate.md](lifecycle/gate.md) — the per-env lifecycle gate (D127): the generation token
   that cancels a bring-up without blocking, the three safe points and the compensating delete, the
   single job slot, the outstanding-job count a held `wait` anchors on and the `on_settled` wake that
-  goes with it, and the lock-ordering rule that makes the gate's short lock a leaf.
+  goes with it, the file-op count that keeps an env file write or delete and a bring-up or teardown
+  off the tree together, and the lock-ordering rule that makes the gate's short lock a leaf.
 - [lifecycle/admission.md](lifecycle/admission.md) — the per-node environment **count** cap (D066,
   the successor to summed memory D013), the one predicate for which envs occupy a slot — a counting
   status **or** a pod (D209) — a scheduled timer run's overflow allowance above the cap (D283), the
@@ -316,6 +318,12 @@ changing. Plan-writers assemble a slice's required reading from here.
   every env status, no worker call: a running env walks the repos its pod was composed with (the env
   ConfigMap's `repoDirs`, shared clones found through the pod's mounts), every other env its declared
   repos, and a `project.yaml` reader that follows `kc`'s.
+- [surfaces/env-files.md](surfaces/env-files.md) — an env's `/work` read, listed, found, written and
+  deleted straight off the share, never through the worker, so a stopped env answers alike (D288):
+  the pod's view built from pod composition's own mount derivation and the on-disk manifest, links
+  resolved in pod-path space then re-walked `O_NOFOLLOW` at use, the bounded glob walk, and writes —
+  held on the lifecycle gate, refused where bring-up clones, atomic by same-directory rename, owned
+  by the home uid.
 - [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
   (D074): the two forwards and the refresh's one further consumer (the pod-start SSH host-identity
   push), this channel's ownership of the worker-status cache entry (D097/D099), the env's last

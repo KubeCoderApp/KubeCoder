@@ -74,8 +74,8 @@ held `create`, `start`, `reset` or `restart` also writes the `KubeCoder-Wait` he
 - **A synchronous operation answers `200` with its result model** — `rename`, `repos/cleanup`,
   `POST /clients`, and the buffered worker proxies.
 - **`204` means done with nothing to return** — `DELETE .../tunnel`, `DELETE .../sessions/{name}`,
-  `POST .../sessions/headless/{name}/interrupt`, `DELETE /clients/{name}` and the enrollment
-  approve/deny pair.
+  `POST .../sessions/headless/{name}/interrupt`, `DELETE /clients/{name}`, the enrollment
+  approve/deny pair, and the env file write and delete (the write's content hash rides a header).
 - **`202` with no body** is the headless message send: the turn is accepted and its output is read
   back from the response stream.
 - **A command that runs and fails is not an HTTP error.** `POST .../projects/{verb}` answers `200`

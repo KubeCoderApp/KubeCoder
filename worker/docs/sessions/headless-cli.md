@@ -74,10 +74,11 @@ synchronous path.
 3. **POST the message** (`.../messages` → 202). A `409 session-busy` is a distinct nonzero exit — never a
    silent success.
 4. **Consume the response SSE to the terminal result**: the answer prints to **stdout** (or
-   `--response-file`); each condensed **log** line prints to **stderr only under `-v`** (the
-   `_stderr_progress` gate). On a **dropped** stream it re-opens `.../response?offset=<last-seen>` and
-   continues — the on-disk offset is the cursor, so no line is lost or duplicated; a persistent failure
-   exits nonzero rather than hanging.
+   `--response-file`); each condensed **log** line prints to **stderr only under `-v`** (`drainStream`'s
+   `verbose`), and a **message** frame prints nothing at all. On a **dropped** stream it
+   re-opens `.../response?offset=<last-seen>` and continues — the on-disk offset is the cursor, advanced
+   past log and message frames alike, so no frame is lost or duplicated; a persistent failure exits
+   nonzero rather than hanging.
 5. **On kill** (SIGINT/SIGTERM) it POSTs an **interrupt** before exiting so a killed send never strands a
    busy turn (mirrors the `KeyboardInterrupt → _kill_process` path).
 

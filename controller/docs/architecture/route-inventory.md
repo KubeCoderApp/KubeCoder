@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 55 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 60 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the three open redirects have their own doc,
@@ -40,6 +40,19 @@ Different surface, different table — nothing here is cross-checked against it.
 | `POST /environments/{envId}/restart` | apply the env's on-disk config by recreating its pod, refusing before any mutation if it does not compose; `running` only; body-less; optional `wait`, `waitMs` | operator · env `restart` | `202` `Environment`, always |
 | `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `RepoCleanupResult` — the `Environment` plus the `removedCopies` it removed; `409` when a copy was left in place |
 | `POST /environments/{envId}/rename` | set the display name, then best-effort push it to a live worker (D112) | operator · env `rename` | `200` `Environment` |
+
+## Files
+
+An environment's `/work` as its dev container sees it, answered off the share whether or not a pod
+exists ([env-files.md](../surfaces/env-files.md)).
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /environments/{envId}/file` | read one file by its absolute pod `path`, at most 16 MiB | operator | `200` raw bytes, header `KubeCoder-Content-Sha256` |
+| `PUT /environments/{envId}/file` | write one file from the raw body — overwrite, or create with missing parents; optional `expectedSha256` | operator | `204`, header `KubeCoder-Content-Sha256` |
+| `DELETE /environments/{envId}/file` | delete one file; never a directory | operator | `204` |
+| `GET /environments/{envId}/files` | one page of a directory, directories first; `path`, `offset`, `limit` | operator | `200` `FileListing` |
+| `GET /environments/{envId}/files/find` | one page of the files whose pod path matches a glob; `pattern`, `offset`, `limit` | operator | `200` `FileFindResult` |
 
 ## Code tunnel
 

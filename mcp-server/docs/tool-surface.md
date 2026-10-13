@@ -1,6 +1,6 @@
 # Declaring a tool
 
-Thirty-two tools in four families, all registered onto one `FastMCP`. A family is a module under
+Thirty-seven tools in five families, all registered onto one `FastMCP`. A family is a module under
 `tools/` exporting `register_<family>_tools(mcp, context)`; `build_server` creates the server and
 calls each in turn. Adding a family is one module and one line — no transport work.
 
@@ -9,6 +9,7 @@ calls each in turn. Adding a family is one module and one line — no transport 
 | Environment | `tools/environment.py` | list / get / create / delete / stop / kill / start / reset / rename / restart / cleanup-repo |
 | Project | `tools/project.py` | `list_projects` + the `build` / `test` / `lint` / `setup` verbs |
 | Session | `tools/session.py` | the lifecycle and headless-drive tools — see [session tools](session-tools.md) |
+| File | `tools/file.py` | `list_files` / `read_file` / `find_files` / `write_file` / `delete_file` over the ① file routes: an env's `/work`, running or stopped, as text |
 | Timer | `tools/timer.py` | list / get / create / delete / run / a run's log, over the operator's `/timers` routes, for every project, and `run_prompt` over `/prompt-runs` |
 
 The full set is pinned by an **equality** assertion, not a subset check
@@ -38,9 +39,16 @@ Two things carry the human-readable half:
 - **`Annotated[T, Field(description=...)]` describes an argument.** Descriptions shared across tools
   are module-level aliases rather than repeated literals: `Env`, `Project`, and the session family's
   `SessionId` / `ExpectConversationId` / the `Start*` launch arguments, the env family's
-  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`, and the timer family's `TimerId`.
-  `tools/project.py` and `tools/session.py` import `Env` from `tools/environment.py`, so the env
-  identifier is described once for every tool that takes it.
+  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`, the file family's `FilePath` /
+  `Offset`, and the timer family's `TimerId`. `tools/project.py`, `tools/session.py` and
+  `tools/file.py` import `Env` from `tools/environment.py`, so the env identifier is described once
+  for every tool that takes it.
+
+The file family copies the gitblit MCP server's file tools rather than inventing a vocabulary: the
+tool names, the argument names — camelCase `startLine`, `endLine`, `pathPattern`, beside its own
+`expectedSha256`, where every other tool's arguments are snake_case — the defaults, the limits a
+larger `limit` is clamped to, and `read_file`'s 128 KB cap and numbered lines. It names an `env`
+where gitblit names a repo and takes no `revision`: the files are the env's working tree.
 
 The server itself also carries `instructions` (`server.py`'s `SERVER_INSTRUCTIONS`) — the orientation the client sees
 before any tool: what the server is for, that every environment, session and project tool names its
@@ -97,6 +105,8 @@ reply shape, because the description is all a caller reads before it calls.
   `get_timer_log` returns `{record, started_at, ended_at, text}`: which record's run, that record's
   two times, and the run's whole condensed log, its lines joined by newlines as `get_session_log`
   joins them, null when the run left none. `record` defaults to the later of the two records.
+  `read_file` is the rule's own "read file": `{content, sha256}`, the numbered lines asked for and
+  the whole file's hash, which guards a later `write_file`.
 - **Lists.** `list_environments` returns `{items, unprojectable}`. An item is a headline: env id,
   name, repo, status, status reason, setup's overall state with the names of the steps that failed,
   each open issue's severity and title, and when the environment was last used
@@ -113,6 +123,8 @@ reply shape, because the description is all a caller reads before it calls.
   `cron <expr>` or `at <time>`; `last_run_at` and `last_outcome` (`succeeded`, `skipped`, `failed`)
   come from whichever of `lastSuccess` and `lastFailure` started later — a timer's runs never
   overlap — and are null on a timer never run. The prompt and why a run ended are `get_timer`'s.
+  `list_files` and `find_files` return ①'s `FileListing` and `FileFindResult` whole: an entry is a
+  path, already its own headline.
 - **Operations.**
   - `create`, `start`, `reset` and `restart_environment` report
     `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}`.
@@ -133,6 +145,8 @@ reply shape, because the description is all a caller reads before it calls.
   - `create_timer` returns `{timer_id, next_run_at}`; `delete_timer` and `run_timer` return `{}`.
     A timer run's outcome is read back with `get_timer` and its log with `get_timer_log`, as the
     adapter polls only.
+  - `write_file` returns `{sha256}`, the hash of the bytes written, so a next guarded write needs
+    no read; `delete_file` returns `{}`.
   - `run_prompt` returns `{run_id}`. Its outcome never comes back through the adapter: the
     controller delivers it to the call's `webhook_url`, and no tool reads a prompt run back, so the
     description says what the webhook receives and that a run without a URL reports to nobody.

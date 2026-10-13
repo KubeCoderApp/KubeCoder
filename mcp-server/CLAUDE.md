@@ -1,8 +1,8 @@
 # KubeCoder — MCP server (north adapter)
 
 The north-facing **MCP adapter**: a second client of the controller REST boundary (surface ①) that
-exposes KubeCoder's environment, project and Claude-session operations as MCP tools to an autonomous
-client. It is the Telegram bot's structural twin — same position, different caller.
+exposes KubeCoder's environment, project, Claude-session, file and timer operations as MCP tools to
+an autonomous client. It is the Telegram bot's structural twin — same position, different caller.
 
 Not to be confused with the *in-pod* MCP server under `worker/internal/mcp`, which faces south on
 loopback inside an env pod.
@@ -21,7 +21,7 @@ loopback inside an env pod.
 - **Never import `kubecoder_bot`.** The two north clients are siblings; the duplication is deliberate.
 - **Never re-declare a tool name, argument or schema.** Type hints on the tool signature *are* the
   schema, derived from the contracts models.
-- **Every tool names its target explicitly.** An environment, session or project tool takes an
+- **Every tool names its target explicitly.** An environment, session, project or file tool takes an
   `env`, `create_environment` excepted, which names a `repo`; a timer tool takes a `repo` or a timer
   id, never an `env` (D153). There is no "current environment".
 - **Polling only.** No notification, subscribe or watch tool, and nothing pushed to the client.

@@ -2,8 +2,8 @@
 
 Machines get their own doors into KubeCoder — three of them:
 
-- **The MCP adapter** — a network service that exposes KubeCoder's environment, project, session
-  and timer operations as MCP tools. This is how an autonomous agent drives KubeCoder from outside
+- **The MCP adapter** — a network service that exposes KubeCoder's environment, project, session,
+  timer and file operations as MCP tools. This is how an autonomous agent drives KubeCoder from outside
   any one environment: creating environments, running builds and tests in them, holding Claude
   conversations with them, scheduling prompts for them. Its client is usually outside KubeCoder altogether, but it does not have to be — an
   environment granted [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) is handed
@@ -18,14 +18,14 @@ adapter — the same headless sessions `kc` drives from within the pod.
 
 **Two of those are MCP servers, and they are not the same thing.** The **adapter** is the one you
 point a client at: a service in the cluster, reached with a bearer token or an OAuth sign-in,
-thirty-two tools for driving *any* environment or project. The **in-pod server** is a loopback service
+thirty-seven tools for driving *any* environment or project. The **in-pod server** is a loopback service
 inside each environment, wired into that environment's own Claude automatically, carrying two
 tools. You never configure the second, and neither one carries the other's tools — so keep them
 apart when reading anything about "KubeCoder's MCP tools". What separates them is which tools they carry and
 what credential reaches them, not where the caller sits: a `fleetAdmin` environment's Claude has
 both at once.
 
-The automation surface covers environments, projects, sessions and timers — not everything on
+The automation surface covers environments, their files, projects, sessions and timers — not everything on
 [the Telegram page](telegram.md) has a counterpart here. There is no capacity view (a create that
 does not fit is simply refused, with the reason in the error), nothing for
 [the clients that hold a credential](telegram.md#clients-that-hold-a-credential), and no control for
@@ -98,7 +98,7 @@ puts every one of those operations one credential away from the internet.
 
 ### The tools
 
-Thirty-two tools, in four families. Every tool that acts on an environment names it with an explicit
+Thirty-seven tools, in five families. Every tool that acts on an environment names it with an explicit
 `env` argument — the environment id — so nothing depends on a "current environment" or any other
 ambient state. Three kinds of tool take none: `list_environments`, which targets no single
 environment; `create_environment`, whose environment does not exist yet and which names a repo
@@ -329,11 +329,18 @@ Conventions for writing a session client:
   ordinary pattern is send → one `get_session_response` call → the whole answer. It returns
   `{turn, state, text}` with `state` one of `done`, `error` or `interrupted` — or `running`,
   meaning the budget expired before the turn finished: call it again.
-- **`text` is the whole turn.** A turn that answers more than once — one that puts work in the
-  background and picks it up again — is reported with every text it produced, in order and separated
-  by blank lines, so a close-out it wrote early is in there beside its parting line rather than
-  replaced by it. One exchange is left out: the environment's own question about [background work
-  left running](#a-turn-that-leaves-background-work-running).
+- **`text` is every message of the turn.** Claude writes as it works — a line before it runs a
+  command, a summary when it is done — and `text` holds each of those messages whole, in the order
+  written, the answer among them, separated by a line holding only `---` with a blank line either
+  side. A turn that answers more than once — one that puts work in the background and picks it up
+  again — has every answer in there, so a close-out it wrote early sits beside its parting line
+  rather than being replaced by it; several sections never mean the turn is over, only `state` does.
+  A `running` reply carries the messages written so far, so a poll that ran out of budget shows how
+  far the turn got, and the next poll returns them all again with whatever came since. Messages from
+  earlier turns are never in it, and neither are a sub-agent's. When the turn ended with something
+  no message said — why it failed — that comes last, as a section of its own. `text` is null while
+  there is nothing to show. One exchange is left out: the environment's own question about
+  [background work left running](#a-turn-that-leaves-background-work-running).
 
 ### A turn that leaves background work running
 
@@ -504,6 +511,77 @@ set tells a success from a skip or a failure; the reasons are
 - **The request carries no signature, secret or authorization header.**
 - `webhook_url` must be an absolute `http` or `https` URL; anything else fails the call, as does an
   empty prompt or a repo not in `owner/Name` form.
+
+### Files
+
+The fifth family reads and writes the files in an environment's `/work`, running or stopped — or in
+`error`, or with no pod at all: the files are read straight from the environment's storage, and
+nothing is started for it. The tools follow the gitblit MCP server's file tools — the same names,
+arguments, defaults and limits — so a client that knows those knows these. Each names its
+environment in `env`, and none takes a revision: what you read is the working tree as it is now.
+
+| Tool | Does |
+| --- | --- |
+| `list_files` | the files and directories in one directory: `path` (default `/work`), `offset`, `limit` (default 100, at most 1000) |
+| `read_file` | a text file's content, its lines numbered, and its hash — the whole file, or only lines `startLine` to `endLine` |
+| `find_files` | the files whose path matches a glob, `pathPattern`: `offset`, `limit` (default 50, at most 200) |
+| `write_file` | write a whole text file, `content` — overwrite it, or create it with any missing folders — optionally guarded by `expectedSha256` |
+| `delete_file` | delete one file |
+
+A `limit` above the maximum is cut to it rather than refused.
+
+**A path is the absolute path a process in the environment would use**, such as
+`/work/MyRepo/README.md`, and only paths under `/work` exist for these tools. A relative path, a
+`..` that climbs out of `/work`, or anything elsewhere — the home folder, `/etc` — is a
+`path-outside-work` error. A path inside a [shared repository's](../reference/config-yaml.md#repos)
+folder reaches the project's shared copy, exactly as the environment does. Symbolic links are
+followed as the environment would follow them, and one that leads outside `/work` is refused the
+same way. If the environment's `.kubecoder/config.yaml` is present but invalid, every file tool on
+it fails with `conflict` naming the file: which shared repositories it mounts cannot be told.
+
+**What each one answers:**
+
+- `list_files` returns `{files: [{path, isDirectory}], totalCount, limitHit}` — directories first,
+  then files, each group in name order regardless of case. Every `path` is absolute, so it passes
+  straight to the other file tools, and a directory's ends with `/`. A link lists as a directory
+  when it leads to one. `totalCount` counts every entry and `limitHit` says more remain past this
+  page: page on with `offset`. A path that is not a directory is a `not-a-directory` error.
+- `read_file` returns `{content, sha256}`. `content` is one line per line of the file, each
+  `N: text` and ending in a newline, numbered from 1; with a range, only those lines, and a range
+  past the end is empty. `sha256` is always the hash of the whole file. A file over 128 KB is a
+  `file-too-large` error even when you ask for a few lines, and one that is not UTF-8 text — or
+  holds a NUL byte — is `not-text`. Both errors name KubeCoder's REST route that serves the raw
+  bytes, up to 16 MiB, to a client holding a KubeCoder credential. A directory is `not-a-file`.
+- `find_files` returns `{pattern, files, totalCount, limitHit, skipped, truncated}`, `files` in path
+  order. The pattern is matched against the absolute paths of files, not directories: `*` is any
+  characters but `/`, `**` any characters, `/` included, `?` one character other than `/`, `{a,b}`
+  either alternative: `**/README.md`, `/work/MyRepo/**/*.py`. It has to be able to match something
+  under `/work`, so a relative `*.md` is a `path-outside-work` error: write `**/*.md`. Any other glob syntax (`[abc]`, a
+  `\` escape, nested braces) is a `validation-error` naming it rather than zero results. It searches
+  paths, never contents. `skipped` counts folders the search did not enter — it never follows a link
+  to a folder — and `truncated` says it stopped after looking at 100,000 entries, so `totalCount`
+  counts only what it reached: narrow the pattern.
+- `write_file` returns `{sha256}`, the hash of what it wrote. `content` is written as UTF-8 exactly
+  as given, up to 16 MiB once encoded (`file-too-large` beyond). The replace is atomic: the
+  environment sees the old content or the new, never half of either. A link is written through to
+  the file it leads to. An overwrite keeps the file's permissions; a new file and every folder the
+  write creates belong to the environment's own user, so the agent can edit them at once. A
+  directory at the path is `not-a-file`, a file where a folder is needed `not-a-directory`.
+- `delete_file` returns `{}`. It removes one file, and a link is removed itself, never the file it
+  leads to. A directory is `not-a-file`: nothing is ever removed recursively, and no tool deletes a
+  folder. Nothing at the path is `not-found`.
+
+**Guard a write with the hash you read.** Pass the `sha256` a `read_file` returned as
+`expectedSha256`, and `write_file` writes only if the file still holds exactly those bytes; if it has
+changed since, or is gone, the call fails with `conflict` and nothing is written. Read it again and
+retry. Without `expectedSha256` the write is unconditional.
+
+**Writes and deletes wait for the environment to settle.** While the environment is being created,
+started, restarted or reset, and once it is being deleted, `write_file` and `delete_file` fail with
+`conflict` — call again once it has settled. A write that would create the folder of a repository
+the environment declares, before that repository has been cloned, is refused with `conflict` too:
+the environment's next start clones into that folder and fails if anything is already there. Reads
+are never held back.
 
 ## Headless sessions from a script
 

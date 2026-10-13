@@ -179,7 +179,8 @@ headless routes proxy:
    (`_read_result`).
 
 A stream that ends short of the result, or drops at the transport, is reopened after `REOPEN_DELAY`
-(1 s) at the last log `offset` read, so lines already seen are not read again.
+(1 s) at the `offset` of the last `log` or `message` frame read, so frames already seen are not read
+again.
 `timers.runTimeoutMinutes` bounds the send and the walk (`asyncio.timeout`); the pick and a start do
 not count against it. On expiry the run interrupts the turn.
 

@@ -48,7 +48,11 @@ name the fix:
 - An `env_vars` token on the headless start that is not `NAME=VALUE`, or whose NAME is under the
   reserved `KUBECODER_` prefix; the message names the offending token and the rule it broke.
 
-All four live in `tools/session.py` — see [session tools](session-tools.md). `create_timer` also
+All four live in `tools/session.py` — see [session tools](session-tools.md). `read_file` refuses
+after its ① read instead, because only the bytes can tell: a file over 128 KB is
+`adapter refused the request [file-too-large]: …` whatever line range was asked for, and one that is
+not UTF-8 text, or holds a NUL byte, `[not-text]`. Both messages name the ① route that serves the
+raw bytes, up to ①'s own 16 MiB cap. `create_timer` also
 refuses before calling, though not with a `ToolError` of its own: an `at` with no UTC offset fails
 the contracts `CreateTimerRequest`'s own validation as the tool builds the body. Every other timer
 rule is ①'s, and reaches the caller through `call_controller`. The conversation

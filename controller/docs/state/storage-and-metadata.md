@@ -53,7 +53,9 @@ neither a tier nor `metadata.json`, written by the SSH host-identity service rat
 Three children back a distinct durable tier, and one is not the controller's to read:
 
 - **`work/`** — the checkouts. The controller clones into it as root, so every bring-up ends with a
-  recursive `chown_env_work` to `storage.homeUid`, the uid the pod runs as.
+  recursive `chown_env_work` to `storage.homeUid`, the uid the pod runs as. The env file routes
+  write into it too, through the pod's view of `/work`, and give what they create that same owner
+  ([env-files.md](../surfaces/env-files.md)).
 - **`home/<dir>`** — one dir per **per-env persistent** home overlay: the system default list unioned
   with the manifest's `homeOverlays` and every selected toolchain's (D115). The **shared** tier is the
   single `<zfs>/system/home`; the **per-pod** tier — an ImageVolume and an `emptyDir` — has no
