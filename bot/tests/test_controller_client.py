@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 
 import httpx
 import pytest
@@ -544,6 +545,29 @@ def test_open_stream_gets_the_fleet_stream_with_no_position() -> None:
     assert seen["headers"]["authorization"] == "Bearer api-token"
     assert seen["headers"]["accept"] == "text/event-stream"
     assert "last-event-id" not in seen["headers"]
+
+
+def test_open_stream_ends_a_line_at_lf_alone() -> None:
+    # The controller's JSON writes U+0085 raw; SSE ends a line at CR or LF, so a frame holding one
+    # is one data line — even when it arrives cut across reads, the character's two bytes split.
+    frame = 'event: notification\r\ndata: {"message":"Done\u0085 next."}\n\n'.encode()
+
+    async def pieces() -> AsyncIterator[bytes]:
+        for start in range(0, len(frame), 3):
+            yield frame[start : start + 3]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=pieces())
+
+    async def read() -> list[str]:
+        async with _client(handler).open_stream() as lines:
+            return [line async for line in lines]
+
+    assert asyncio.run(read()) == [
+        "event: notification",
+        'data: {"message":"Done\u0085 next."}',
+        "",
+    ]
 
 
 def test_open_stream_raises_on_a_refused_bearer() -> None:

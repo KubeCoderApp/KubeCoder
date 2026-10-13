@@ -46,6 +46,20 @@ CONTROLLER_TIMEOUT_SECONDS = 15.0
 STREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)
 
 
+async def _sse_lines(response: httpx.Response) -> AsyncIterator[str]:
+    """The response's text lines, split on LF alone with a trailing CR stripped: the controller's
+    JSON writes U+0085 raw, which ``aiter_lines`` (``str.splitlines`` semantics) would take for a
+    line end."""
+    pending = b""
+    async for chunk in response.aiter_bytes():
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for raw in lines:
+            yield raw.decode("utf-8", errors="replace").removesuffix("\r")
+    if pending:
+        yield pending.decode("utf-8", errors="replace").removesuffix("\r")
+
+
 class ControllerError(Exception):
     """A controller call returned a problem+json error. Carries the parsed problem so the
     bot can render the refusal as a banner (admission 409, namespace 403, validation 422, …)."""
@@ -128,7 +142,7 @@ class ControllerClient:
             timeout=STREAM_TIMEOUT,
         ) as response:
             response.raise_for_status()
-            yield response.aiter_lines()
+            yield _sse_lines(response)
 
     # --- environments ------------------------------------------------------------------
 

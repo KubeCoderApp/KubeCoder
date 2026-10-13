@@ -251,6 +251,20 @@ class NotificationSubscriber:
             return
 
 
+async def _sse_lines(response: httpx.Response) -> AsyncIterator[str]:
+    """The response's text lines, split on LF alone with a trailing CR stripped: the worker's JSON
+    writes U+0085 raw, which ``aiter_lines`` (``str.splitlines`` semantics) would take for a line
+    end."""
+    pending = b""
+    async for chunk in response.aiter_bytes():
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for raw in lines:
+            yield raw.decode("utf-8", errors="replace").removesuffix("\r")
+    if pending:
+        yield pending.decode("utf-8", errors="replace").removesuffix("\r")
+
+
 def open_worker_stream(client: httpx.AsyncClient, control_port: int = CONTROL_PORT) -> StreamSource:
     """Build the production stream source: an httpx streaming GET of the worker's SSE endpoint
     on the pod IP + control port, yielding text lines."""
@@ -268,7 +282,7 @@ def open_worker_stream(client: httpx.AsyncClient, control_port: int = CONTROL_PO
                 )
                 response = await self._cm.__aenter__()
                 response.raise_for_status()
-                return response.aiter_lines()
+                return _sse_lines(response)
 
             async def __aexit__(self, *exc: object) -> None:
                 await self._cm.__aexit__(*exc)

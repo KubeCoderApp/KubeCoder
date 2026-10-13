@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -41,6 +41,7 @@ from kubecoder_controller.notifications import (
     Backoff,
     NotificationSubscriber,
     NotificationSubscriptionManager,
+    open_worker_stream,
 )
 from kubecoder_controller.worker_client import WorkerUnreachable
 
@@ -304,6 +305,49 @@ def test_a_message_less_notification_warns_and_produces_no_action() -> None:
         except asyncio.CancelledError:
             pass
         assert emit.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_a_notification_holding_a_unicode_line_break_reaches_the_emit_whole() -> None:
+    # The worker's JSON writes U+0085 raw; SSE ends a line at LF, so the frame is one data line —
+    # even when it arrives cut across reads, the character's two UTF-8 bytes split.
+    frame = 'data: {"envId":"e-1","kind":"notification","message":"Done\u0085 next."}\n\n'
+    dials: list[str] = []
+
+    async def pieces(body: bytes) -> AsyncIterator[bytes]:
+        for start in range(0, len(body), 3):
+            yield body[start : start + 3]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        dials.append(request.url.path)
+        body = frame.encode() if len(dials) == 1 else b""
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=pieces(body)
+        )
+
+    async def scenario() -> None:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        emit = RecordingEmit()
+        sub = NotificationSubscriber(
+            "e-1",
+            open_stream=open_worker_stream(client),
+            resolve=lambda _env_id: ("10.0.0.1", "tok"),
+            emit=emit,
+            refresh=RecordingRefresh(),
+            evict=RecordingEvict(),
+            sleep=_instant_sleep,
+        )
+        task = asyncio.create_task(sub.run())
+        await _wait_for(lambda: bool(emit.calls))
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        await client.aclose()
+        assert emit.calls == [("e-1", "Done\u0085 next.")]
+        assert dials[0] == "/notifications"
 
     asyncio.run(scenario())
 
