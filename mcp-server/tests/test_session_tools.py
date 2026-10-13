@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -188,10 +189,21 @@ def _session_info_fields(context: Any, name: str) -> list[str]:
     return asyncio.run(_run())
 
 
-def _response_context(sse_bytes: bytes, stream_seen: list, *, snap: dict | None = None):
+def _response_context(
+    sse_bytes: bytes, stream_seen: list, *, snap: dict | None = None, chunk: int | None = None
+):
     """A context whose default client answers the headless guard status GET and whose dedicated
     streaming client answers the response SSE — proving the response long-poll rides the streaming
-    client, not the buffered one."""
+    client, not the buffered one. ``chunk`` serves the body in pieces of that many bytes, as a real
+    long-poll arrives in many reads."""
+    content: bytes | AsyncIterator[bytes] = sse_bytes
+    if chunk is not None:
+
+        async def pieces() -> AsyncIterator[bytes]:
+            for start in range(0, len(sse_bytes), chunk):
+                yield sse_bytes[start : start + chunk]
+
+        content = pieces()
     default = _route(
         [],
         {
@@ -204,7 +216,7 @@ def _response_context(sse_bytes: bytes, stream_seen: list, *, snap: dict | None 
         stream_seen,
         {
             ("GET", RESPONSE_PATH): httpx.Response(
-                200, content=sse_bytes, headers={"content-type": "text/event-stream"}
+                200, content=content, headers={"content-type": "text/event-stream"}
             )
         },
     )
@@ -1425,6 +1437,38 @@ def test_get_session_response_reads_a_message_whose_text_holds_a_unicode_line_br
     result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
 
     assert result.structuredContent == {"turn": 2, "state": "done", "text": "Read it\u0085again."}
+
+
+def test_get_session_response_reads_a_stream_that_arrives_in_small_reads() -> None:
+    # A line cut across reads is carried into the next one — a U+0085 among them, its two UTF-8
+    # bytes split — so every frame of the turn still parses, the result frame included.
+    frames = [
+        message("Turn one's reply.", turn=1, offset=40, final=True),
+        message("Reading the caf\u00e9\u0085 fixture.", turn=2, offset=90),
+        ("log", {"line": "[tool] Read", "offset": 120}),
+        message("It holds\u0085two lines.", turn=2, offset=170, final=True),
+        ("result", {"turn": 2, "result": "It holds\u0085two lines."}),
+    ]
+    body = (
+        ": keepalive\n\n"
+        + "".join(
+            f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+            for event, data in frames
+        )
+    ).encode()
+    for size in (1, 2, 3, 7):
+        stream_seen: list = []
+        context = _response_context(
+            body, stream_seen, snap=snapshot_json(status="idle", turn=2), chunk=size
+        )
+
+        result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+        assert result.structuredContent == {
+            "turn": 2,
+            "state": "done",
+            "text": "Reading the caf\u00e9\u0085 fixture.\n\n---\n\nIt holds\u0085two lines.",
+        }, size
 
 
 def test_get_session_response_describes_what_text_holds() -> None:  # D265
