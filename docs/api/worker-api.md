@@ -479,6 +479,10 @@ the terminal `result` (the CLI path); present ⇒ bounded, ending with a non-ter
 MCP path). The name resolves before any header is written, so an unknown name is a clean `404` and
 only a `200` opens the stream.
 
+A stream opened after the turn ended (a reconnect, or a first open that comes late) replays the log
+from `offset`, both its `log` and `message` frames, then delivers that turn's `result` at once and
+ends, bounded or not. The result stays buffered until the next `POST …/messages`.
+
 ### Read the condensed log
 `GET /sessions/headless/{name}/log?head=N&tail=N` → `200` a **session log response**
 `{ "lines": ["…", "…"] }` — **condensed lines only, no raw-JSON option**: a message's whole text is
