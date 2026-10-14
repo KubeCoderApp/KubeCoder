@@ -77,15 +77,6 @@ packages: []
 
 setup: []
 
-# The Pilot timeline mockup (KubeCoderSpecs handovers/project-manager/mockup/), served with
-# `python3 -m http.server 8080` from that folder. Temporary: it goes when the mockup moves to
-# pvginkel/Pilot. `sslOffload` gives it https://mockup.<env-id>.home, which Chrome on Android
-# needs to install it to the home screen.
-ports:
-  - name: mockup
-    port: 8080
-    sslOffload: true
-
 preamble:
   instructions: |
     KubeCoder's own development environment — the control plane that runs
