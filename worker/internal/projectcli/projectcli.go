@@ -265,7 +265,9 @@ func RunManifest(d Deps, m *Manifest, verb string, selected []string) int {
 // untouched by that choice: a passing statement prints its marker and the last Deps.Tail lines of
 // its output (all of it under verbose). When the run keeps a log, its footer names the file, on
 // every exit path. When every component skipped, the code is ExitNothingRan where
-// ReportsNothingRan(verb); otherwise it comes from the components that ran.
+// ReportsNothingRan(verb); otherwise it comes from the components that ran. A component whose setup
+// passed is stamped with its dependency manifests, and a test run warns, before a component's
+// statements, when they changed since (setupstamp.go).
 func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 	log := newRunLog(d, verb)
 	code := runStatements(d, verb, comps, verbose, log)
@@ -285,6 +287,9 @@ func runStatements(d Deps, verb string, comps []Component, verbose bool, log *ru
 		}
 		ran = true
 		cwd := ResolveCwd(d.Pwd, c)
+		if verb == VerbTest {
+			warnStaleSetup(d, c.Name, cwd)
+		}
 		for _, stmt := range stmts {
 			out, err := log.run(c.Name+": "+stmt, wexec.Spec{Args: []string{stmt}, Cwd: cwd, Env: d.Env, Shell: true})
 			if err != nil {
@@ -302,6 +307,10 @@ func runStatements(d Deps, verb string, comps []Component, verbose bool, log *ru
 			} else {
 				writeTail(d.Out, out.tail(d.Tail))
 			}
+		}
+		// Reached only when every statement passed: setup returns at its first failure.
+		if verb == VerbSetup {
+			recordSetup(d.Pwd, c.Name, cwd)
 		}
 	}
 	if !ran && ReportsNothingRan(verb) {
