@@ -112,6 +112,30 @@ env's home ([setup/advisory.md](setup/advisory.md)).
   colour seam, the success tail, the run log and the `-v` escape hatch:
   [project-output.md](project-output.md).
 
+## The stale-setup warning
+
+A pull that moves a dependency manifest leaves what `setup` installed behind the code, and the next
+`test` fails on a missing module or entry point although the code is fine. So the runner stamps a
+component when its `setup` statements all pass, and `test` compares against that stamp before the
+component's statements run (`internal/projectcli/setupstamp.go`):
+
+- **What is watched.** `pyproject.toml`, `poetry.lock` and `uv.lock` in the component's resolved
+  cwd. The stamp is one sha256sum-format line per file present, kept at
+  `<repo>/.git/kubecoder-setup-<component>.sha256` beside the walk's setup lock, so it never shows in
+  the working tree. A passing setup with none of the files present removes the stamp.
+- **What `test` does.** When a file was edited, added or removed since the stamp, `test` prints one
+  line on the error sink naming the files and the `kc project setup <component>` to run, then runs
+  the statements as always: the warning never changes the exit code, and it never runs setup itself,
+  which can be slow or start services.
+- **When it stays silent.** No stamp means nothing to compare against — a component with no passing
+  setup since the check shipped, a component with no `setup`, and a checkout whose `.git` is not a
+  directory, where nothing is written. A failed setup leaves the previous stamp in place, so `test`
+  keeps comparing against the last setup that passed. A clean run costs reading the watched files.
+- **Every caller gets it.** The stamp and the check live in the shared statement loop, so the CLI,
+  the remote fan-out and the pod-start walk all stamp, and the fan-out's `test` transcript carries
+  the warning too. The walk running setup at every pod start is what makes the stamp current after a
+  cold start.
+
 ## The introspection verbs
 
 `kc project list` and `kc project info` read the manifest and run nothing. What each prints, their

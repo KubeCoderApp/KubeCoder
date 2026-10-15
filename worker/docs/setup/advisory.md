@@ -70,8 +70,9 @@ A `shared: true` checkout is one working tree mounted into every env pod of its 
 together — a rollout's ordinary case — would run its setup statements in that tree at once and
 could leave it half-built for both. Shared checkouts stay in the walk all the same: a setup
 statement in one is there for a reason, and if the walk skipped it nothing would ever run it. Every
-env still runs the checkout's whole setup in its turn — there is no "already set up" marker and no
-way to opt a checkout out of the walk. What is serialized is the running.
+env still runs the checkout's whole setup in its turn — there is no "already set up" marker (the
+setup stamp feeds `test`'s stale-setup warning and skips nothing; [../project.md](../project.md#the-stale-setup-warning))
+and no way to opt a checkout out of the walk. What is serialized is the running.
 
 A loaded manifest's statements run under an exclusive `flock` on
 `<checkout>/.git/kubecoder-setup.lock` (`lockCheckoutSetup`, `checkoutlock.go`), taken just before

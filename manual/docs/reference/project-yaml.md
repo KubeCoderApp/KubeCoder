@@ -175,6 +175,19 @@ plain text regardless, whatever the environment sets, and carries neither the ta
 footer. Full flag reference:
 [`kc project`](cli/kc-project.md).
 
+**`test` warns when setup is stale.** Each time a component's `setup` passes, KubeCoder records the
+state of `pyproject.toml`, `poetry.lock` and `uv.lock` in that component's working directory. Before
+`kc project test` runs a component's statements, it checks them again, and if any changed since —
+after a pull, say — it prints one line naming them:
+
+```text
+kc project: backend: uv.lock changed since the last `kc project setup`; run `kc project setup backend` if a module or entry point is missing
+```
+
+It only warns: the tests run as always and the exit code is theirs, and setup is left to you, since
+it can be slow or start services. The setup an environment start runs records the same way. The record is kept in the repository's `.git` directory, never in the working tree; a
+component that has never had a passing setup, or has no `setup`, gets no warning.
+
 ### `cwd`
 
 Overrides the component's working directory.
