@@ -517,15 +517,16 @@ set tells a success from a skip or a failure; the reasons are
 The fifth family reads and writes the files in an environment's `/work`, running or stopped — or in
 `error`, or with no pod at all: the files are read straight from the environment's storage, and
 nothing is started for it. The tools follow the gitblit MCP server's file tools — the same names,
-arguments, defaults and limits — so a client that knows those knows these. Each names its
-environment in `env`, and none takes a revision: what you read is the working tree as it is now.
+arguments, defaults and limits — so a client that knows those knows these, except that the argument
+names are snake_case like every other tool's here. Each names its environment in `env`, and none
+takes a revision: what you read is the working tree as it is now.
 
 | Tool | Does |
 | --- | --- |
 | `list_files` | the files and directories in one directory: `path` (default `/work`), `offset`, `limit` (default 100, at most 1000) |
-| `read_file` | a text file's content, its lines numbered, and its hash — the whole file, or only lines `startLine` to `endLine` |
-| `find_files` | the files whose path matches a glob, `pathPattern`: `offset`, `limit` (default 50, at most 200) |
-| `write_file` | write a whole text file, `content` — overwrite it, or create it with any missing folders — optionally guarded by `expectedSha256` |
+| `read_file` | a text file's content, its lines numbered, and its hash — the whole file, or only lines `start_line` to `end_line` |
+| `find_files` | the files whose path matches a glob, `path_pattern`: `offset`, `limit` (default 50, at most 200) |
+| `write_file` | write a whole text file, `content` — overwrite it, or create it with any missing folders — optionally guarded by `expected_sha256` |
 | `delete_file` | delete one file |
 
 A `limit` above the maximum is cut to it rather than refused.
@@ -572,9 +573,9 @@ it fails with `conflict` naming the file: which shared repositories it mounts ca
   folder. Nothing at the path is `not-found`.
 
 **Guard a write with the hash you read.** Pass the `sha256` a `read_file` returned as
-`expectedSha256`, and `write_file` writes only if the file still holds exactly those bytes; if it has
-changed since, or is gone, the call fails with `conflict` and nothing is written. Read it again and
-retry. Without `expectedSha256` the write is unconditional.
+`expected_sha256`, and `write_file` writes only if the file still holds exactly those bytes; if it
+has changed since, or is gone, the call fails with `conflict` and nothing is written. Read it again
+and retry. Without `expected_sha256` the write is unconditional.
 
 **Writes and deletes wait for the environment to settle.** While the environment is being created,
 started, restarted or reset, and once it is being deleted, `write_file` and `delete_file` fail with

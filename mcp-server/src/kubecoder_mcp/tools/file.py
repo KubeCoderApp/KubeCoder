@@ -1,12 +1,12 @@
 """File MCP tools — an environment's ``/work``, read and written straight off the share.
 
 ``list_files`` / ``read_file`` / ``find_files`` / ``write_file`` / ``delete_file``: gitblit's names,
-argument names, defaults and limits, over the surface-① file routes
-(``docs/api/controller-api.md`` § Files). Each names its ``env`` where gitblit names a repo (D153),
-and none takes a ``revision``: the files are the env's working tree as its dev container sees it,
-running or stopped. The tools are text: ``read_file`` refuses a file over gitblit's 128 KB or one
-that is not UTF-8 text, both of which the raw-bytes REST read serves. Replies follow D265: list,
-read and find return their data; write and delete are terse.
+arguments, defaults and limits, the argument names snake_case like every fleet tool's, over the
+surface-① file routes (``docs/api/controller-api.md`` § Files). Each names its ``env`` where
+gitblit names a repo (D153), and none takes a ``revision``: the files are the env's working tree as
+its dev container sees it, running or stopped. The tools are text: ``read_file`` refuses a file
+over gitblit's 128 KB or one that is not UTF-8 text, both of which the raw-bytes REST read serves.
+Replies follow D265: list, read and find return their data; write and delete are terse.
 """
 
 from __future__ import annotations
@@ -125,11 +125,11 @@ def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
     async def read_file(
         env: Env,
         path: FilePath,
-        startLine: Annotated[
+        start_line: Annotated[
             int | None,
             Field(ge=1, description="1-based starting line. Omit to start from line 1."),
         ] = None,
-        endLine: Annotated[
+        end_line: Annotated[
             int | None,
             Field(
                 ge=1, description="1-based ending line (inclusive). Omit to read to end of file."
@@ -138,9 +138,9 @@ def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
     ) -> FileText:
         r"""Read a text file in an environment's `/work`, whether the environment is running or
         stopped. Returns `{content, sha256}`: `content` has line numbers prefixed (e.g.
-        `"1: line\n2: line\n"`), 1-indexed, holding the lines `startLine`..`endLine` asked for or
+        `"1: line\n2: line\n"`), 1-indexed, holding the lines `start_line`..`end_line` asked for or
         the whole file; `sha256` is the hash of the whole file's bytes — pass it as `write_file`'s
-        `expectedSha256` to guard a later write. Maximum file size is 128 KB: a larger file is a
+        `expected_sha256` to guard a later write. Maximum file size is 128 KB: a larger file is a
         `file-too-large` error even when a line range is asked for. A file that is not UTF-8 text
         is a `not-text` error. Either can be read as raw bytes through the controller's REST route
         `GET /environments/{env}/file?path=<path>`. A directory is a `not-a-file` error."""
@@ -159,12 +159,12 @@ def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 f"`{path}` in env '{env}' is not UTF-8 text, and read_file returns text only — "
                 f"{_rest_read(env)}.",
             )
-        return FileText(content=_numbered(text, startLine, endLine), sha256=read.sha256)
+        return FileText(content=_numbered(text, start_line, end_line), sha256=read.sha256)
 
     @mcp.tool()
     async def find_files(
         env: Env,
-        pathPattern: Annotated[
+        path_pattern: Annotated[
             str,
             Field(
                 description="Glob matched against the absolute paths of the files under `/work` "
@@ -197,7 +197,7 @@ def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
         `truncated` says the walk stopped at its bound, so `totalCount` counts only what it
         reached."""
         page = min(limit, FIND_LIMIT_MAX)
-        return await call_controller(controller.find_files(env, pathPattern, offset, page))
+        return await call_controller(controller.find_files(env, path_pattern, offset, page))
 
     @mcp.tool()
     async def write_file(
@@ -207,7 +207,7 @@ def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
             str,
             Field(description="The file's whole new content, written as UTF-8 exactly as given."),
         ],
-        expectedSha256: Annotated[
+        expected_sha256: Annotated[
             str | None,
             Field(
                 description="Guard the write with the `sha256` a `read_file` returned: the file "
@@ -225,7 +225,7 @@ def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
         being brought up or deleted — retry once it has settled — and a write that would create
         the checkout folder of a repo the environment declares before that repo is cloned."""
         sha256 = await call_controller(
-            controller.write_file(env, path, content.encode("utf-8"), expectedSha256)
+            controller.write_file(env, path, content.encode("utf-8"), expected_sha256)
         )
         return WrittenFile(sha256=sha256)
 

@@ -45,9 +45,9 @@ Two things carry the human-readable half:
   for every tool that takes it.
 
 The file family copies the gitblit MCP server's file tools rather than inventing a vocabulary: the
-tool names, the argument names — camelCase `startLine`, `endLine`, `pathPattern`, beside its own
-`expectedSha256`, where every other tool's arguments are snake_case — the defaults, the limits a
-larger `limit` is clamped to, and `read_file`'s 128 KB cap and numbered lines. It names an `env`
+tool names, the arguments — their names snake_case like every other tool's (`start_line`,
+`end_line`, `path_pattern`, and its own `expected_sha256`) — the defaults, the limits a larger
+`limit` is clamped to, and `read_file`'s 128 KB cap and numbered lines. It names an `env`
 where gitblit names a repo and takes no `revision`: the files are the env's working tree.
 
 The server itself also carries `instructions` (`server.py`'s `SERVER_INSTRUCTIONS`) — the orientation the client sees

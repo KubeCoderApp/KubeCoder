@@ -97,15 +97,15 @@ def test_every_file_tool_names_its_env_and_none_takes_a_revision() -> None:  # D
     schemas = {name: tools[name].inputSchema for name in EXPECTED_FILE_TOOLS}
     assert {name: set(schema["properties"]) for name, schema in schemas.items()} == {
         "list_files": {"env", "path", "offset", "limit"},
-        "read_file": {"env", "path", "startLine", "endLine"},
-        "find_files": {"env", "pathPattern", "offset", "limit"},
-        "write_file": {"env", "path", "content", "expectedSha256"},
+        "read_file": {"env", "path", "start_line", "end_line"},
+        "find_files": {"env", "path_pattern", "offset", "limit"},
+        "write_file": {"env", "path", "content", "expected_sha256"},
         "delete_file": {"env", "path"},
     }
     assert {name: schema["required"] for name, schema in schemas.items()} == {
         "list_files": ["env"],
         "read_file": ["env", "path"],
-        "find_files": ["env", "pathPattern"],
+        "find_files": ["env", "path_pattern"],
         "write_file": ["env", "path", "content"],
         "delete_file": ["env", "path"],
     }
@@ -139,7 +139,7 @@ def test_every_file_tool_rides_the_default_client() -> None:
     calls = {
         "list_files": {"env": ENV},
         "read_file": {"env": ENV, "path": "/work/a"},
-        "find_files": {"env": ENV, "pathPattern": "**/a"},
+        "find_files": {"env": ENV, "path_pattern": "**/a"},
         "write_file": {"env": ENV, "path": "/work/a", "content": "x"},
         "delete_file": {"env": ENV, "path": "/work/a"},
     }
@@ -157,7 +157,7 @@ def test_every_file_tool_rides_the_default_client() -> None:
         for name, arguments in [
             ("list_files", {"env": ENV, "path": "/work/x"}),
             ("read_file", {"env": ENV, "path": "/work/x"}),
-            ("find_files", {"env": ENV, "pathPattern": "/work/**/x"}),
+            ("find_files", {"env": ENV, "path_pattern": "/work/**/x"}),
             ("write_file", {"env": ENV, "path": "/work/x", "content": "x"}),
             ("delete_file", {"env": ENV, "path": "/work/x"}),
         ]
@@ -261,12 +261,12 @@ def test_read_file_splits_lines_on_newline(content: bytes, expected: str) -> Non
 @pytest.mark.parametrize(
     ("arguments", "expected"),
     [
-        ({"startLine": 2, "endLine": 3}, "2: b\n3: c\n"),
-        ({"startLine": 3}, "3: c\n4: d\n"),
-        ({"endLine": 1}, "1: a\n"),
-        ({"startLine": 4, "endLine": 99}, "4: d\n"),
-        ({"startLine": 5}, ""),
-        ({"startLine": 3, "endLine": 2}, ""),
+        ({"start_line": 2, "end_line": 3}, "2: b\n3: c\n"),
+        ({"start_line": 3}, "3: c\n4: d\n"),
+        ({"end_line": 1}, "1: a\n"),
+        ({"start_line": 4, "end_line": 99}, "4: d\n"),
+        ({"start_line": 5}, ""),
+        ({"start_line": 3, "end_line": 2}, ""),
     ],
 )
 def test_read_file_range_is_one_based_and_inclusive(
@@ -284,7 +284,7 @@ def test_read_file_refuses_a_line_number_under_one_before_the_controller() -> No
     seen: list[httpx.Request] = []
     context = make_context(_recorder(_file(b"a\n"), seen))
 
-    for argument in ("startLine", "endLine"):
+    for argument in ("start_line", "end_line"):
         arguments = {"env": ENV, "path": "/work/a", argument: 0}
         assert call_tool(context, "read_file", arguments).isError is True, argument
     assert seen == []
@@ -292,10 +292,10 @@ def test_read_file_refuses_a_line_number_under_one_before_the_controller() -> No
 
 def test_read_file_caps_at_128_kb_even_for_a_range() -> None:
     at_cap = b"x" * (128 * 1024 - 1) + b"\n"
-    assert _read(at_cap, endLine=1).isError is False
+    assert _read(at_cap, end_line=1).isError is False
 
     over = at_cap + b"y"
-    for arguments in ({}, {"startLine": 1, "endLine": 1}):
+    for arguments in ({}, {"start_line": 1, "end_line": 1}):
         text = tool_error_text(_read(over, **arguments))
         assert "adapter refused the request [file-too-large]: " in text
         assert f"{len(over)} bytes" in text
@@ -323,7 +323,7 @@ def test_find_files_gets_the_glob_with_its_defaults() -> None:
     seen: list[httpx.Request] = []
     context = make_context(_recorder(httpx.Response(200, json=FOUND), seen))
 
-    result = call_tool(context, "find_files", {"env": ENV, "pathPattern": "**/README.md"})
+    result = call_tool(context, "find_files", {"env": ENV, "path_pattern": "**/README.md"})
 
     assert result.isError is False
     [request] = seen
@@ -338,9 +338,9 @@ def test_find_files_passes_its_page_and_clamps_the_limit() -> None:
     seen: list[httpx.Request] = []
     context = make_context(_recorder(httpx.Response(200, json=FOUND), seen))
 
-    arguments = {"env": ENV, "pathPattern": "/work/**/{a,b}.py", "offset": 50, "limit": 10}
+    arguments = {"env": ENV, "path_pattern": "/work/**/{a,b}.py", "offset": 50, "limit": 10}
     call_tool(context, "find_files", arguments)
-    call_tool(context, "find_files", {"env": ENV, "pathPattern": "**/x", "limit": 1000})
+    call_tool(context, "find_files", {"env": ENV, "path_pattern": "**/x", "limit": 1000})
 
     assert dict(seen[0].url.params) == {
         "pattern": "/work/**/{a,b}.py",
@@ -375,7 +375,7 @@ def test_write_file_passes_the_expected_hash() -> None:
     seen: list[httpx.Request] = []
     context = make_context(_recorder(_written("cd" * 32), seen))
 
-    arguments = {"env": ENV, "path": "/work/a", "content": "", "expectedSha256": "ef" * 32}
+    arguments = {"env": ENV, "path": "/work/a", "content": "", "expected_sha256": "ef" * 32}
     result = call_tool(context, "write_file", arguments)
 
     assert result.isError is False
@@ -388,7 +388,7 @@ def test_write_file_hash_mismatch_is_a_conflict_tool_error() -> None:
         lambda request: _problem(409, "conflict", "Conflict", "the file has changed")
     )
 
-    arguments = {"env": ENV, "path": "/work/a", "content": "x", "expectedSha256": "00" * 32}
+    arguments = {"env": ENV, "path": "/work/a", "content": "x", "expected_sha256": "00" * 32}
     text = tool_error_text(call_tool(context, "write_file", arguments))
 
     assert "[conflict, status 409]" in text
