@@ -100,5 +100,8 @@ func capacityLine(p controllerclient.Problem) string {
 	case p.OverflowEnvironments > 1:
 		figures += fmt.Sprintf(", %d on timer overflow slots", p.OverflowEnvironments)
 	}
+	if p.ExemptEnvironments > 0 {
+		figures += fmt.Sprintf(", +%d exempt", p.ExemptEnvironments)
+	}
 	return fmt.Sprintf("Node %s is at capacity (%s).", p.Node, figures)
 }

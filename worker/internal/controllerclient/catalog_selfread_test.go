@@ -67,6 +67,30 @@ func TestCatalogTokenlessRequestShapingAndDecode(t *testing.T) {
 	}
 }
 
+// A service's `mountWork` flag (slice 246) decodes as the controller sends it, true and false alike —
+// the controller sends it on every service — and it is a service's field alone.
+func TestCatalogDecodesAServicesWorkMount(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"services": [
+				{ "name": "sync", "description": "", "ports": [], "mountWork": true },
+				{ "name": "postgres", "description": "", "ports": [], "mountWork": false }
+			],
+			"toolchains": [], "secrets": [], "profiles": []
+		}`))
+	}))
+	defer srv.Close()
+
+	res := controllerclient.New(srv.URL, "").Catalog()
+	if res.Status != controllerclient.CatalogOK {
+		t.Fatalf("status = %v, want CatalogOK", res.Status)
+	}
+	if len(res.View.Services) != 2 || !res.View.Services[0].MountWork || res.View.Services[1].MountWork {
+		t.Errorf("services = %+v, want sync mounting /work and postgres not", res.View.Services)
+	}
+}
+
 // An empty catalog decodes to non-nil empty slices (JSON `[]`, not `null`) so the JSON render emits
 // `[]` — the `kc project list` idiom.
 func TestCatalogEmptyDecodesToEmptySlices(t *testing.T) {
@@ -197,6 +221,7 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 			"mode": "normal",
 			"issues": [],
 			"capabilities": {
+				"capacityExempt": { "enabled": true },
 				"codeTunnel": { "autoStart": false, "state": "active", "url": "https://kubecoder.home/tunnel" },
 				"github": { "level": "rw" },
 				"fleetAdmin": { "enabled": true },
@@ -235,7 +260,8 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	// Deep-equal, not field-by-field: it is what witnesses that the payload's three compose-time
 	// capability leaves reach NOTHING here — the decode carries no field they could land in.
 	wantCaps := controllerclient.Capabilities{
-		CodeTunnel: controllerclient.TunnelCapability{State: "active", URL: "https://kubecoder.home/tunnel"},
+		CapacityExempt: controllerclient.CapacityExemptCapability{Enabled: true},
+		CodeTunnel:     controllerclient.TunnelCapability{State: "active", URL: "https://kubecoder.home/tunnel"},
 		Sshd: controllerclient.SshdCapability{
 			State: "running",
 			URL:   "https://kubecoder.home/environments/" + testEnvID + "/ssh/open",

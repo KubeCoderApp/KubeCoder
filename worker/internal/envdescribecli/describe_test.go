@@ -272,11 +272,11 @@ func TestSshdTransportRendersFromTheSnapshot(t *testing.T) {
 		wantLine string
 		wantURL  string
 	}{
-		{"running", controllerclient.SshdCapability{State: "running", URL: sshOpenURL}, "  sshd:         running — " + sshOpenURL + "\n", sshOpenURL},
-		{"awaiting identity", controllerclient.SshdCapability{State: "awaiting-identity"}, "  sshd:         awaiting-identity\n", ""},
-		{"failed", controllerclient.SshdCapability{State: "failed"}, "  sshd:         failed\n", ""},
-		{"disabled", controllerclient.SshdCapability{State: "disabled"}, "  sshd:         disabled\n", ""},
-		{"absent from the snapshot", controllerclient.SshdCapability{}, "  sshd:         (none)\n", ""},
+		{"running", controllerclient.SshdCapability{State: "running", URL: sshOpenURL}, "  sshd:            running — " + sshOpenURL + "\n", sshOpenURL},
+		{"awaiting identity", controllerclient.SshdCapability{State: "awaiting-identity"}, "  sshd:            awaiting-identity\n", ""},
+		{"failed", controllerclient.SshdCapability{State: "failed"}, "  sshd:            failed\n", ""},
+		{"disabled", controllerclient.SshdCapability{State: "disabled"}, "  sshd:            disabled\n", ""},
+		{"absent from the snapshot", controllerclient.SshdCapability{}, "  sshd:            (none)\n", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -324,8 +324,8 @@ func TestFleetAdminRendersFromThePodsOwnEnvFile(t *testing.T) {
 		enabled  bool
 		wantLine string
 	}{
-		{"granted", true, "  fleet-admin:  enabled\n"},
-		{"not granted", false, "  fleet-admin:  disabled\n"},
+		{"granted", true, "  fleet-admin:     enabled\n"},
+		{"not granted", false, "  fleet-admin:     disabled\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := fullEnv()
@@ -354,6 +354,48 @@ func TestFleetAdminRendersFromThePodsOwnEnvFile(t *testing.T) {
 			}
 			if view.Capabilities.FleetAdmin != tc.enabled {
 				t.Errorf("projected fleetAdmin = %v, want %v", view.Capabilities.FleetAdmin, tc.enabled)
+			}
+		})
+	}
+}
+
+// The capacity exemption (slice 246) renders in BOTH forms from the SELF-READ, unlike fleet reach
+// beside it: the controller resolves it from config.yaml as it stands now, which is the value its
+// admission gate applies, and no pod is composed from it.
+func TestCapacityExemptRendersFromTheSelfRead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		enabled  bool
+		wantLine string
+	}{
+		{"exempt", true, "  capacity-exempt: enabled\n"},
+		{"not exempt", false, "  capacity-exempt: disabled\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := fullEnv()
+			env.Capabilities.CapacityExempt = controllerclient.CapacityExemptCapability{Enabled: tc.enabled}
+			d, _, out, _ := depsFor(env, "", nil)
+			if code := Run(d, false); code != 0 {
+				t.Fatalf("human exit = %d, want 0", code)
+			}
+			if !strings.Contains(out.String(), tc.wantLine) {
+				t.Errorf("human capabilities block missing %q; got:\n%s", tc.wantLine, out.String())
+			}
+
+			d2, _, out2, _ := depsFor(env, "", nil)
+			if code := Run(d2, true); code != 0 {
+				t.Fatalf("json exit = %d, want 0", code)
+			}
+			var view struct {
+				Capabilities struct {
+					CapacityExempt bool `json:"capacityExempt"`
+				} `json:"capabilities"`
+			}
+			if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
+				t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+			}
+			if view.Capabilities.CapacityExempt != tc.enabled {
+				t.Errorf("projected capacityExempt = %v, want %v", view.Capabilities.CapacityExempt, tc.enabled)
 			}
 		})
 	}
@@ -447,9 +489,9 @@ func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
 		"  wire  6000/tcp\n", // an L4 port carries no URL in the env file and prints none
 		"  postgres (ready)\n",
 		"    ports: 5432/tcp\n",
-		"  github:       none\n",
-		"  fleet-admin:  disabled\n",
-		"  samba:        disabled\n",
+		"  github:          none\n",
+		"  fleet-admin:     disabled\n",
+		"  samba:           disabled\n",
 	} {
 		if !strings.Contains(human, want) {
 			t.Errorf("human rundown missing %q; got:\n%s", want, human)
@@ -639,7 +681,7 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 	for _, want := range []string{
 		"[error]", "The environment is in recovery mode",
 		refusal, ".kubecoder/config.yaml",
-		"  github:       none\n",
+		"  github:          none\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("human view missing %q; got:\n%s", want, s)

@@ -13,13 +13,13 @@
 //   - the controller's env self-read (`GET /environments/{envId}`, D184) presented with the per-env
 //     self-action token, for what is genuinely LIVE — status, mode, name, the issues channel, the
 //     code-tunnel and sshd lifecycle states, and each composed service's readiness — and for the
-//     repos the env declares. That list is the controller's live read of config.yaml as it stands
-//     now, the one block that can run ahead of a restart: a repo added there is listed before the
-//     restart that clones it.
+//     repos the env declares and its capacity exemption. Both are the controller's live read of
+//     config.yaml as it stands now: a repo added there is listed before the restart that clones it,
+//     and the exemption is the one the admission gate applies, which no pod is composed from.
 //
 // Two blocks join the sources rather than taking one: `services:` pairs the composed list with the
 // self-read's readiness, and `capabilities:` splits leaf by leaf — the three composed grants off the
-// file, the two lifecycle states off the wire. The fleet-facing surfaces keep reading the
+// file, the capacity exemption and the two lifecycle states off the wire. The fleet-facing surfaces keep reading the
 // controller's whole capability block, so between a config edit and the restart that applies it this
 // command and an env card may disagree about a grant.
 //
@@ -144,13 +144,15 @@ type issueView struct {
 }
 
 // capabilitiesView is the one projection assembled from BOTH sources: Github, FleetAdmin and Samba
-// are the pod's own compose-time flags, CodeTunnel and Sshd the self-read's lifecycle states.
+// are the pod's own compose-time flags, CapacityExempt the self-read's reading of config.yaml now, and
+// CodeTunnel and Sshd the self-read's lifecycle states.
 type capabilitiesView struct {
-	Github     string       `json:"github"`
-	FleetAdmin bool         `json:"fleetAdmin"`
-	CodeTunnel stateURLView `json:"codeTunnel"`
-	Samba      bool         `json:"samba"`
-	Sshd       stateURLView `json:"sshd"`
+	Github         string       `json:"github"`
+	FleetAdmin     bool         `json:"fleetAdmin"`
+	CapacityExempt bool         `json:"capacityExempt"`
+	CodeTunnel     stateURLView `json:"codeTunnel"`
+	Samba          bool         `json:"samba"`
+	Sshd           stateURLView `json:"sshd"`
 }
 
 // stateURLView is the projection the two worker-derived capabilities share: a lifecycle state, plus
@@ -295,11 +297,12 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		DNSName:     d.DNSName,
 		Issues:      issues,
 		Capabilities: capabilitiesView{
-			Github:     d.Github,
-			FleetAdmin: d.FleetAdmin,
-			CodeTunnel: stateURLView{State: env.Capabilities.CodeTunnel.State, URL: env.Capabilities.CodeTunnel.URL},
-			Samba:      d.Samba,
-			Sshd:       stateURLView{State: env.Capabilities.Sshd.State, URL: env.Capabilities.Sshd.URL},
+			Github:         d.Github,
+			FleetAdmin:     d.FleetAdmin,
+			CapacityExempt: env.Capabilities.CapacityExempt.Enabled,
+			CodeTunnel:     stateURLView{State: env.Capabilities.CodeTunnel.State, URL: env.Capabilities.CodeTunnel.URL},
+			Samba:          d.Samba,
+			Sshd:           stateURLView{State: env.Capabilities.Sshd.State, URL: env.Capabilities.Sshd.URL},
 		},
 		Instructions: d.Instructions,
 		ImageBuilder: d.ImageBuilder,
@@ -407,11 +410,12 @@ func renderHuman(out io.Writer, v describeView) {
 
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "capabilities:")
-	fmt.Fprintf(out, "  github:       %s\n", orNone(v.Capabilities.Github))
-	fmt.Fprintf(out, "  fleet-admin:  %s\n", enabledDisabled(v.Capabilities.FleetAdmin))
-	fmt.Fprintf(out, "  code-tunnel:  %s\n", stateURLLine(v.Capabilities.CodeTunnel))
-	fmt.Fprintf(out, "  samba:        %s\n", enabledDisabled(v.Capabilities.Samba))
-	fmt.Fprintf(out, "  sshd:         %s\n", stateURLLine(v.Capabilities.Sshd))
+	fmt.Fprintf(out, "  github:          %s\n", orNone(v.Capabilities.Github))
+	fmt.Fprintf(out, "  fleet-admin:     %s\n", enabledDisabled(v.Capabilities.FleetAdmin))
+	fmt.Fprintf(out, "  capacity-exempt: %s\n", enabledDisabled(v.Capabilities.CapacityExempt))
+	fmt.Fprintf(out, "  code-tunnel:     %s\n", stateURLLine(v.Capabilities.CodeTunnel))
+	fmt.Fprintf(out, "  samba:           %s\n", enabledDisabled(v.Capabilities.Samba))
+	fmt.Fprintf(out, "  sshd:            %s\n", stateURLLine(v.Capabilities.Sshd))
 
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "instructions:")

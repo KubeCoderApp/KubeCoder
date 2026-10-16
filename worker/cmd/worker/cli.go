@@ -636,17 +636,18 @@ func newEnvDescribeCmd() *cobra.Command {
 		Long: "describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs " +
 			"(what each tool or service is for, including any operator-authored dev credentials the blurb " +
 			"carries), the service and application ports, the env DNS name, the memory limit, the image " +
-			"builder where this pod carries one, capabilities (github / fleet-admin / code-tunnel / samba / " +
-			"sshd), status, the environment's mode (normal or recovery), its outstanding errors and " +
+			"builder where this pod carries one, capabilities (github / fleet-admin / capacity-exempt / " +
+			"code-tunnel / samba / sshd), status, the environment's mode (normal or recovery), its outstanding errors and " +
 			"warnings, and the repos its .kubecoder/config.yaml declares (each one's URL, in-pod " +
 			"checkout directory, whether it is shared, and its ref; the primary repo first). Everything " +
 			"the pod was composed with is read from the pod's own mounted env file, which the controller " +
 			"writes only just before creating the pod, so a config.yaml edit still waiting on a restart " +
 			"is never reported as live; what the controller alone knows — status, mode, name, issues, " +
 			"the code-tunnel and sshd states, and each service's readiness — is self-read with this " +
-			"env's self-action token. The repo list is self-read too, and it is the one exception: it " +
-			"is config.yaml as it stands now, so after an edit it can run ahead of a restart and list a " +
-			"repo the pod does not check out yet. When the primary repo's .kubecoder/config.yaml no " +
+			"env's self-action token. The repo list and the capacity exemption are self-read too, and they " +
+			"are the exception: both are config.yaml as it stands now, so after an edit the repo list can " +
+			"run ahead of a restart and list a repo the pod does not check out yet, and the exemption is " +
+			"the one the controller's admission gate applies. When the primary repo's .kubecoder/config.yaml no " +
 			"longer matches the hash the worker recorded as the pod started, the rundown warns above " +
 			"issues that the file has changed and kc env restart applies it. Each container the " +
 			"controller finds running an older image than its tag resolves to in the registry now gets " +

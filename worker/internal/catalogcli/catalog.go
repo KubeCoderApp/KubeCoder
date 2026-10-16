@@ -100,12 +100,16 @@ type entry struct {
 	details     []string
 }
 
-// serviceEntries projects the catalog's services onto the block shape. Ports are the one detail a
-// service carries.
+// serviceEntries projects the catalog's services onto the block shape: its ports, and a row for a
+// service whose sidecar mounts the env's `/work`.
 func serviceEntries(services []controllerclient.CatalogService) []entry {
 	entries := make([]entry, 0, len(services))
 	for _, s := range services {
-		entries = append(entries, entry{name: s.Name, description: s.Description, details: portRows(s.Ports)})
+		details := portRows(s.Ports)
+		if s.MountWork {
+			details = append(details, blockIndent+"mounts /work read-write")
+		}
+		entries = append(entries, entry{name: s.Name, description: s.Description, details: details})
 	}
 	return entries
 }

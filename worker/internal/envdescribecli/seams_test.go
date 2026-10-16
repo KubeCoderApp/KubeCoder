@@ -117,9 +117,9 @@ func TestTheMountedEnvFileReachesTheRenderedRundown(t *testing.T) {
 		"    ports: 6379/tcp\n",
 		"  api  8080/http  http://seam-env.home:8080\n",
 		"  " + imageBuilderName + "\n",
-		"  github:       rw\n",
-		"  fleet-admin:  enabled\n",
-		"  samba:        enabled\n",
+		"  github:          rw\n",
+		"  fleet-admin:     enabled\n",
+		"  samba:           enabled\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("rundown missing %q; got:\n%s", want, s)

@@ -170,20 +170,23 @@ type CatalogPort struct {
 }
 
 // CatalogService is a worker-local decode of one catalog service: name, the operator-facing one-line
-// description (D183; "" until the chart sets it), and its ports.
+// description (D183; "" until the chart sets it), its ports, and whether its sidecar mounts the env's
+// `/work` read-write (the controller sends the flag on every service).
 type CatalogService struct {
 	Name        string        `json:"name"`
 	Description string        `json:"description"`
 	Ports       []CatalogPort `json:"ports"`
+	MountWork   bool          `json:"mountWork"`
 }
 
-// CatalogToolchain is a worker-local decode of one catalog toolchain: a service's three fields plus
-// the two a toolchain alone carries — the memory ceiling its sidecar runs under and the home paths it
-// already supplies, so a repo author can tell from the catalog what selecting the entry brings. The
-// two sections decode into SEPARATE shapes rather than one shared entry because these json tags
-// double as `--output=json`'s render shape and that shape is the controller's projection verbatim: a
-// service carries neither field. MemoryLimit is always populated — a toolchain container without a
-// memory limit refuses controller startup (docs/api/controller-api.md, `GET /catalog`).
+// CatalogToolchain is a worker-local decode of one catalog toolchain: the name, description and ports a
+// service carries too, plus the two a toolchain alone carries — the memory ceiling its sidecar runs
+// under and the home paths it already supplies, so a repo author can tell from the catalog what
+// selecting the entry brings. The two sections decode into SEPARATE shapes rather than one shared
+// entry because these json tags double as `--output=json`'s render shape and that shape is the
+// controller's projection verbatim: a service carries neither of these two fields, and a toolchain no
+// `mountWork`. MemoryLimit is always populated — a toolchain container without a memory limit refuses
+// controller startup (docs/api/controller-api.md, `GET /catalog`).
 type CatalogToolchain struct {
 	Name         string        `json:"name"`
 	Description  string        `json:"description"`
@@ -250,10 +253,12 @@ type ServiceStatus struct {
 	State string `json:"state"`
 }
 
-// TunnelCapability, SshdCapability and Capabilities are the TOLERANT subset of the env capability
-// block `kc env describe` renders FROM THE SELF-READ: the code-tunnel's state/url and the SSH
-// transport's state/url. Those two are worker-reported lifecycle facts of the running pod, which is
-// why the controller is their only source.
+// TunnelCapability, SshdCapability, CapacityExemptCapability and Capabilities are the TOLERANT subset
+// of the env capability block `kc env describe` renders FROM THE SELF-READ: the code-tunnel's
+// state/url, the SSH transport's state/url, and the capacity exemption. The first two are
+// worker-reported lifecycle facts of the running pod, which is why the controller is their only
+// source. The exemption is composed into nothing: the controller resolves it from the env's
+// config.yaml as it stands now, which is the value its admission gate applies.
 //
 // The block's other three leaves — the GitHub grant level, fleet reach and whether the Samba /work
 // sidecar is composed — are deliberately NOT decoded: they are compose-time facts `kc env describe`
@@ -273,9 +278,16 @@ type SshdCapability struct {
 	URL   string `json:"url"`
 }
 
+// CapacityExemptCapability says whether the env's config.yaml exempts it from the node's environment
+// count (`capabilities.capacityExempt`); an env with no readable config.yaml reads false.
+type CapacityExemptCapability struct {
+	Enabled bool `json:"enabled"`
+}
+
 type Capabilities struct {
-	CodeTunnel TunnelCapability `json:"codeTunnel"`
-	Sshd       SshdCapability   `json:"sshd"`
+	CapacityExempt CapacityExemptCapability `json:"capacityExempt"`
+	CodeTunnel     TunnelCapability         `json:"codeTunnel"`
+	Sshd           SshdCapability           `json:"sshd"`
 }
 
 // Issue is the worker-local decode of one entry in the env's single error/warning channel (D165).
@@ -305,9 +317,9 @@ type DeclaredRepo struct {
 // leaves, the service states and the declared repos. Adding fields leaves the name+status decode
 // `kc status` depends on unchanged.
 //
-// Repos is re-derived from the env's on-disk config.yaml, and it is `kc env describe`'s one block
-// that reports what the file declares now rather than what the pod was composed from. Other fields
-// derived the same way — the application ports, the endpoints block, the memory limit and the three
+// Repos and the capacity exemption are re-derived from the env's on-disk config.yaml, and they are
+// what `kc env describe` reports as the file declares now rather than as the pod was composed from.
+// Other fields derived the same way — the application ports, the endpoints block, the memory limit and the three
 // compose-time capability leaves (github, fleetAdmin, samba) — are deliberately NOT decoded:
 // `kc env describe` reads those from the pod's own mounted env file instead, so a config edit still
 // waiting on a restart cannot reach them. Their absence here is what makes that structural rather
@@ -381,7 +393,9 @@ const problemMediaType = "application/problem+json"
 // canonical problem document, api/README.md), so reading Title/Detail alone renders it as a bare
 // title. The counts are pointers because a node capped at 0 refuses at 0 running — an absent member
 // and a zero one are different facts. OverflowEnvironments is the at-cap refusal's count of the
-// node's environments on a timer overflow slot; zero and absent read the same. Errors is
+// node's environments on a timer overflow slot, and ExemptEnvironments its count of the node's
+// capacity-exempt environments, which no slot count includes; for each, zero and absent read the
+// same. Errors is
 // `validation-error`'s extension member: a request model's refusal carries a generic title and no
 // detail, so the failing fields are its only reason.
 type Problem struct {
@@ -398,6 +412,7 @@ type Problem struct {
 	RunningEnvironments  *int   `json:"runningEnvironments"`
 	MaxEnvironments      *int   `json:"maxEnvironments"`
 	OverflowEnvironments int    `json:"overflowEnvironments"`
+	ExemptEnvironments   int    `json:"exemptEnvironments"`
 
 	Errors []FieldError `json:"errors"`
 }

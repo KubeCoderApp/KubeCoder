@@ -152,6 +152,40 @@ func TestReportNamesTheOverflowInUse(t *testing.T) {
 	}
 }
 
+// The node's capacity-exempt environments (slice 246) stand outside the slot count and are named
+// after it, inside the same parentheses and after any overflow clause; none running, nothing shown.
+func TestReportNamesTheExemptEnvironments(t *testing.T) {
+	cases := []struct {
+		running, cap_, overflow, exempt int
+		want                            string
+	}{
+		{5, 5, 0, 2, "Node srvk8s4 is at capacity (5/5, +2 exempt).\n"},
+		{9, 8, 1, 2, "Node srvk8s4 is at capacity (9/8, 1 on a timer overflow slot, +2 exempt).\n"},
+		{10, 8, 2, 2, "Node srvk8s4 is at capacity (10/8, 2 on timer overflow slots, +2 exempt).\n"},
+		{5, 5, 0, 0, "Node srvk8s4 is at capacity (5/5).\n"},
+	}
+	for _, c := range cases {
+		running, cap_ := c.running, c.cap_
+		var buf bytes.Buffer
+
+		cliproblem.Report(&buf, "restart refused", controllerclient.Problem{
+			Document:             true,
+			Type:                 "admission-blocked",
+			Title:                "node srvk8s4 is at its environment limit",
+			Node:                 "srvk8s4",
+			RunningEnvironments:  &running,
+			MaxEnvironments:      &cap_,
+			OverflowEnvironments: c.overflow,
+			ExemptEnvironments:   c.exempt,
+		}, 409, nil)
+
+		want := "restart refused: node srvk8s4 is at its environment limit\n" + c.want
+		if buf.String() != want {
+			t.Errorf("rendered:\n%s\nwant:\n%s", buf.String(), want)
+		}
+	}
+}
+
 // The OTHER admission-blocked refusal — a node with no configured cap — carries a detail and only
 // the `node` member. There are no counts to state, so it renders through its detail alone.
 func TestReportOmitsTheCapacityLineWithoutTheCounts(t *testing.T) {

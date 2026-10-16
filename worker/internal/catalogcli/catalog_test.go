@@ -474,6 +474,51 @@ func TestCatalogJSONKeepsTheTwoSectionsApart(t *testing.T) {
 	}
 }
 
+// A service whose sidecar mounts the env's `/work` (slice 246) says so on a row of its block, after
+// its ports; a service that does not carries no such row, and --output=json keeps the flag on every
+// service and on no toolchain.
+func TestCatalogServiceMountingWorkSaysSo(t *testing.T) {
+	v := controllerclient.CatalogView{
+		Services: []controllerclient.CatalogService{
+			{Name: "sync", Description: "Store sync daemon.", Ports: []controllerclient.CatalogPort{{Port: 8080, Type: "http"}}, MountWork: true},
+			{Name: "redis", Description: "Key-value store."},
+		},
+		Toolchains: []controllerclient.CatalogToolchain{{Name: "go", Description: "The Go toolchain.", MemoryLimit: "2Gi"}},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	human := out.String()
+	want := []string{"  sync", "    Store sync daemon.", "    ports: 8080/http", "    mounts /work read-write"}
+	if got := entryBlock(t, human, "sync"); !reflect.DeepEqual(got, want) {
+		t.Errorf("a service mounting /work says so;\ngot  %q\nwant %q", got, want)
+	}
+	if got := entryBlock(t, human, "redis"); !reflect.DeepEqual(got, []string{"  redis", "    Key-value store."}) {
+		t.Errorf("a service mounting no /work carries no mount row; got %q", got)
+	}
+
+	fc2 := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d2, out2, _ := newDeps(fc2)
+	if code := Run(d2, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	var doc struct {
+		Services   []map[string]any `json:"services"`
+		Toolchains []map[string]any `json:"toolchains"`
+	}
+	if err := json.Unmarshal(out2.Bytes(), &doc); err != nil {
+		t.Fatalf("json output does not decode: %v\n%s", err, out2.String())
+	}
+	if doc.Services[0]["mountWork"] != true || doc.Services[1]["mountWork"] != false {
+		t.Errorf("services' mountWork = %v/%v, want true/false", doc.Services[0]["mountWork"], doc.Services[1]["mountWork"])
+	}
+	if _, ok := doc.Toolchains[0]["mountWork"]; ok {
+		t.Errorf("a toolchain must carry no mountWork key; got %v", doc.Toolchains[0])
+	}
+}
+
 // R1f, an accepted cost of the restack: a short entry takes two rows and is NOT special-cased back
 // onto one. Services are the section a two-row entry survives in — every toolchain carries a memory
 // limit besides.

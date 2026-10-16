@@ -136,8 +136,8 @@ func TestAtCapRefusalCarriesItsExtensionMembers(t *testing.T) {
 		p.MaxEnvironments == nil || *p.MaxEnvironments != 5 {
 		t.Errorf("counts = %v/%v, want 5/5", p.RunningEnvironments, p.MaxEnvironments)
 	}
-	if p.OverflowEnvironments != 0 {
-		t.Errorf("overflow = %d, want 0 — the answer carries none", p.OverflowEnvironments)
+	if p.OverflowEnvironments != 0 || p.ExemptEnvironments != 0 {
+		t.Errorf("overflow/exempt = %d/%d, want 0/0 — the answer carries neither", p.OverflowEnvironments, p.ExemptEnvironments)
 	}
 	if p.Detail != "" {
 		t.Errorf("detail = %q, want none — the controller sends none for this refusal", p.Detail)
@@ -158,6 +158,23 @@ func TestAtCapRefusalCarriesTheOverflowInUse(t *testing.T) {
 	p := controllerclient.New(srv.URL, testToken).Restart(testEnvID).Problem
 	if p.OverflowEnvironments != 1 {
 		t.Errorf("overflow = %d, want 1", p.OverflowEnvironments)
+	}
+}
+
+// The at-cap refusal counts the node's capacity-exempt environments (slice 246) apart from the slot
+// count, which includes none of them.
+func TestAtCapRefusalCarriesTheExemptEnvironments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"type":"admission-blocked","title":"node srvk8s4 is at its environment limit","status":409,` +
+			`"node":"srvk8s4","runningEnvironments":5,"maxEnvironments":5,"overflowEnvironments":0,"overflowSlots":2,"exemptEnvironments":2}`))
+	}))
+	defer srv.Close()
+
+	p := controllerclient.New(srv.URL, testToken).Restart(testEnvID).Problem
+	if p.ExemptEnvironments != 2 {
+		t.Errorf("exempt = %d, want 2", p.ExemptEnvironments)
 	}
 }
 
