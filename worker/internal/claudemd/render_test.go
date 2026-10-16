@@ -141,7 +141,7 @@ func TestManualPointerReplacesSkillPointer(t *testing.T) {
 		}
 	}
 	// The omission is byte-clean: no trailing blank lines left where the paragraph was.
-	if !strings.HasSuffix(unstamped, "`cexec <tool> sh -c 'cd web && npm run build'`.\n") {
+	if !strings.HasSuffix(unstamped, "and `type grep` shows which one you have.\n") {
 		t.Errorf("## Tooling does not end cleanly with the pointer omitted:\n%q", unstamped)
 	}
 

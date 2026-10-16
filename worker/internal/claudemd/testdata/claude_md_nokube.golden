@@ -97,6 +97,10 @@ These commands wrap this environment:
   exactly as given, like `kubectl exec`; for compound commands use
   `cexec <tool> sh -c 'cd web && npm run build'`.
 
+In the Bash tool, `grep` is Claude Code's bundled ugrep: it silently skips gitignored files
+and refuses bounded-context regexes such as `.{0,300}X.{0,300}`. `command grep` runs the
+image's own grep, and `type grep` shows which one you have.
+
 For anything past this — configuring the environment, `config.yaml` / `project.yaml`,
 sync and lifecycle — read the operator manual at https://kubecoder.example/help/ rather than
 working it out yourself.

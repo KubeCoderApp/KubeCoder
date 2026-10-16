@@ -160,6 +160,10 @@ These commands wrap this environment:
   Dockerfile reads must live under `--context`, and a `.dockerignore` is what keeps a
   fat context from being slow. Builds run one at a time; `kaniko -h` has the rest.
 {{- end }}
+
+In the Bash tool, `grep` is Claude Code's bundled ugrep: it silently skips gitignored files
+and refuses bounded-context regexes such as `.{0,300}X.{0,300}`. `command grep` runs the
+image's own grep, and `type grep` shows which one you have.
 {{- if .ManualURL }}
 
 For anything past this — configuring the environment, `config.yaml` / `project.yaml`,
