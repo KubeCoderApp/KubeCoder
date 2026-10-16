@@ -1145,6 +1145,7 @@ def create_app(context: ControllerContext) -> FastAPI:
                     name=name,
                     description=service.description,
                     ports=[CatalogPortView(port=p.port, type=p.type) for p in service.ports],
+                    mount_work=service.mount_work,
                 )
                 for name, service in context.config.services.items()
             ],

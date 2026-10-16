@@ -1397,7 +1397,10 @@ class PodComposer:
         # the create path fails before ensure_env clones. Runs BEFORE normalized_shared_repos is
         # read in _volumes/_dev_mounts, so neither ever sees an unparseable url.
         validate_shared_repos(manifest, self._config)
-        init_containers = [self._service_sidecar(name) for name, _ in normalized_services(manifest)]
+        init_containers = [
+            self._service_sidecar(env_id, manifest, name)
+            for name, _ in normalized_services(manifest)
+        ]
         for entry in manifest.tools:
             if isinstance(entry, ToolchainSelector):
                 init_containers.append(
@@ -2053,25 +2056,39 @@ class PodComposer:
             ],
         }
 
-    def _service_sidecar(self, name: str) -> dict[str, Any]:
+    def _service_sidecar(self, env_id: str, manifest: Manifest, name: str) -> dict[str, Any]:
+        """A selected catalog service as a native sidecar: the raw catalog ``container`` kept
+        verbatim but for what is composed onto it — ``/work`` when the entry sets ``mountWork``,
+        its data mount, ``KUBECODER_ENVIRONMENT_ID`` and its declared catalog secrets. Nothing else
+        of tool parity: no home stack, ``HOME``, token, ``envFrom``, shared ``/tmp``/``/run/user``,
+        ``/run/kubecoder``, ``/dev/shm`` or exec daemon. Inherits the pod-level uid unless the
+        catalog container sets its own ``securityContext``."""
         service = self._config.services[name]
         container = dict(service.container)
         container.setdefault("name", name)
         container["restartPolicy"] = "Always"  # native sidecar
+        mounts = list(container.get("volumeMounts", []))
+        if service.mount_work:
+            # Samba's /work-only shape: /work read-write, then each shared clone overmounted at
+            # /work/<path> after the work mount it lands in.
+            mounts.append({"name": "work", "mountPath": WORK_MOUNT_PATH})
+            mounts += self._shared_repo_mounts(manifest)
         # Persist the service's data on the env's ZFS subfolder (the volume is added by
-        # ``_volumes``); appended after any volumeMounts the catalog spec already declares.
+        # ``_volumes``).
         if service.data_path:
-            mounts = list(container.get("volumeMounts", []))
             mounts.append({"name": _svc_volume(name), "mountPath": service.data_path})
+        if mounts:
             container["volumeMounts"] = mounts
-        # The declared catalog secrets — the ONE thing this composer injects into an otherwise
-        # verbatim service container. Appended after the catalog's own ``env`` entries; every key
-        # is known present, because a service declaring one the catalog lacks refused the
-        # environment in ``validate_catalog_names`` before composition reached here.
-        if service.secrets:
-            env = list(container.get("env", []))
-            env.extend(self._catalog_ref(env_var, key) for env_var, key in service.secrets.items())
-            container["env"] = env
+        # The env id first, then the catalog's own ``env``, then the declared catalog secrets. No
+        # catalog name can collide with the env id: a ``KUBECODER_`` name in either is refused at
+        # startup (``config.assert_service_secret_env_names``). Every secret key is known present,
+        # because a service declaring one the catalog lacks refused the environment in
+        # ``validate_catalog_names`` before composition reached here.
+        container["env"] = [
+            {"name": "KUBECODER_ENVIRONMENT_ID", "value": env_id},
+            *container.get("env", []),
+            *(self._catalog_ref(env_var, key) for env_var, key in service.secrets.items()),
+        ]
         return container
 
     def _samba_sidecar(self, manifest: Manifest) -> dict[str, Any]:

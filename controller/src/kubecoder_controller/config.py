@@ -24,8 +24,9 @@ memory figure is sourced from that field (R7/D030), so a missing limit is a fata
 error, not a silent default. It likewise refuses a profile whose setup-wide ``env`` names a
 platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
 :func:`assert_profile_env_names`), and a service whose ``secrets`` declares a non-POSIX env-var
-name or one its own container ``env`` already carries — or whose container ``env`` holds a
-non-mapping entry (see :func:`assert_service_secret_env_names`), and a deployment-wide ``env`` or
+name or one its own container ``env`` already carries, or whose container ``env`` or ``secrets``
+names a ``KUBECODER_`` variable — or whose container ``env`` holds a non-mapping entry (see
+:func:`assert_service_secret_env_names`), and a deployment-wide ``env`` or
 ``secrets`` name that is non-POSIX, platform-owned, a profile ``env`` name or declared by both maps
 (see :func:`assert_deployment_env_names`). The SSH transport adds the last
 three: an enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block missing either
@@ -169,6 +170,10 @@ class ServiceConfig(ConfigModel):
     # sidecar is ephemeral (its writes go to the container layer, lost on restart).
     data_path: str | None = None
     ports: list[ServicePort] = Field(default_factory=list)
+    # Mount the env's ``/work`` read-write, each shared repo's overmount inside it, on the sidecar —
+    # samba's ``/work``-only mount set (``podcomposer._service_sidecar``). No other tool-parity
+    # mount or env var comes with it. A toolchain has no such key: it always mounts ``/work``.
+    mount_work: bool = False
     # One-line operator-facing catalog blurb, served by ``GET /catalog`` / ``kc catalog`` (D183).
     # DISTINCT from ``instructions`` (D147) and NEVER projected into the env pod — it describes the
     # service in the catalog only. Empty ("") until the chart populates it.
@@ -181,18 +186,18 @@ class ServiceConfig(ConfigModel):
     instructions: str = ""
     # ``{ENV_VAR: catalog-key}`` — catalog secrets this service needs, projected onto its sidecar as
     # ``secretKeyRef`` env vars against the controller's CONFIGURED catalog Secret (D031, never a
-    # literal name). The one thing the composer injects into an otherwise verbatim service container
-    # (``podcomposer._service_sidecar``); everything else the tool sidecars get stays out.
+    # literal name), appended after the container's own ``env`` (``podcomposer._service_sidecar``).
     #
     # NOT gated on the environment's declared ``capabilities`` — a catalog service is operator-
     # curated, so an env selecting it receives whatever keys the entry names.
     #
     # A key the LIVE catalog does not hold refuses the whole environment, exactly as an unknown
     # service name does — see ``podcomposer.validate_catalog_names``. The env-var NAME is checked at
-    # startup by :func:`assert_service_secret_env_names` — POSIX shape, and no collision with a name
-    # the container's own ``env`` declares; the catalog key deliberately carries no shape rule, and
-    # is deliberately NOT checked at startup: the catalog is live and the config load is not, so an
-    # operator's key removal must not become a controller that will not boot.
+    # startup by :func:`assert_service_secret_env_names` — POSIX shape, no ``KUBECODER_`` name, and
+    # no collision with a name the container's own ``env`` declares; the catalog key deliberately
+    # carries no shape rule, and is deliberately NOT checked at startup: the catalog is live and the
+    # config load is not, so an operator's key removal must not become a controller that will not
+    # boot.
     secrets: dict[str, str] = Field(default_factory=dict)
 
 
@@ -1133,7 +1138,10 @@ def assert_profile_env_names(config: ControllerConfig) -> None:
 def assert_service_secret_env_names(config: ControllerConfig) -> None:
     """Startup guards on every ``ServiceConfig.secrets`` key, which is projected verbatim as a
     service sidecar's env var name: it must be a valid POSIX environment-variable name, and it must
-    not repeat a name the same entry's container ``env`` already declares.
+    not repeat a name the same entry's container ``env`` already declares. Neither a ``secrets``
+    key nor a container ``env`` name may carry the ``KUBECODER_`` prefix (D106): the composer sets
+    ``KUBECODER_ENVIRONMENT_ID`` on every service sidecar, and that is the one platform variable a
+    service holds — a catalog entry can neither replace it, duplicate it, nor add another.
 
     Refused HERE rather than at pod-create time: a malformed name would otherwise be rejected by the
     API server when the env pod is applied, turning an operator's chart typo into a per-environment
@@ -1162,17 +1170,23 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
     invalid: list[str] = []
     shadowed: list[str] = []
     malformed_env: list[str] = []
+    platform: list[str] = []
     for name, service in config.services.items():
         container_env: set[str | None] = set()
         for entry in service.container.get("env") or []:
             if isinstance(entry, dict):
-                container_env.add(entry.get("name"))
+                env_name = entry.get("name")
+                container_env.add(env_name)
+                if isinstance(env_name, str) and env_name.startswith(PLATFORM_ENV_PREFIX):
+                    platform.append(f"service {name!r} container env {env_name!r}")
             else:
                 malformed_env.append(f"service {name!r} container env entry {entry!r}")
         for env_var in service.secrets:
             label = f"service {name!r} secret {env_var!r}"
             if not is_valid_env_var_name(env_var):
                 invalid.append(label)
+            if env_var.startswith(PLATFORM_ENV_PREFIX):
+                platform.append(label)
             if env_var in container_env:
                 shadowed.append(label)
     problems: list[str] = []
@@ -1180,6 +1194,12 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
         problems.append(
             "a service container's env entries must be name/value mappings; malformed: "
             + ", ".join(malformed_env)
+        )
+    if platform:
+        problems.append(
+            f"a service cannot declare a {PLATFORM_ENV_PREFIX!r} env var (the prefix is reserved "
+            "by D106, and the controller sets KUBECODER_ENVIRONMENT_ID on every service sidecar); "
+            "offending: " + ", ".join(platform)
         )
     if invalid:
         problems.append(

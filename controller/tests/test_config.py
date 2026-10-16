@@ -235,6 +235,42 @@ def test_unknown_service_secret_catalog_key_still_loads(tmp_path: Path) -> None:
     assert config.services["gitproxy"].secrets == {"TOKEN": "no-such-catalog-key"}
 
 
+def test_service_declaring_a_kubecoder_env_var_refuses_start(tmp_path: Path) -> None:
+    # Slice 246 (R3): the composer sets KUBECODER_ENVIRONMENT_ID on every service sidecar, and it is
+    # the one platform variable a service holds — so a catalog entry naming any KUBECODER_ variable,
+    # in its container env or its secrets, refuses startup rather than replacing, duplicating or
+    # adding to it. Every offender is named.
+    data = _config_with_secret_service({"KUBECODER_CONTROL_TOKEN": "github-rw"})
+    data["services"]["gitproxy"]["container"]["env"].append(
+        {"name": "KUBECODER_ENVIRONMENT_ID", "value": "spoofed"}
+    )
+    with pytest.raises(ConfigError, match="cannot declare a 'KUBECODER_' env var") as exc:
+        load_config(_write(tmp_path, data))
+    assert "service 'gitproxy' container env 'KUBECODER_ENVIRONMENT_ID'" in str(exc.value)
+    assert "service 'gitproxy' secret 'KUBECODER_CONTROL_TOKEN'" in str(exc.value)
+
+
+# --- slice 246: ServiceConfig `mountWork` ------------------------------------------------
+
+
+def test_service_mount_work_defaults_false_and_loads_when_set(tmp_path: Path) -> None:
+    # The key is declared on a catalog service (config models refuse an undeclared one) and
+    # defaults to false, so the services the chart ships today are unchanged.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["services"]["postgres"]["mountWork"] = True
+    config = load_config(_write(tmp_path, data))
+    assert config.services["postgres"].mount_work is True
+    assert config.services["minio"].mount_work is False
+
+
+def test_toolchain_takes_no_mount_work_key(tmp_path: Path) -> None:
+    # A toolchain always mounts /work (its parity stack): the key is a service's alone, and a
+    # toolchain entry carrying it is an undeclared key the config load refuses.
+    data = _config_with_toolchain_field(mountWork=False)
+    with pytest.raises(ConfigError, match="mountWork"):
+        load_config(_write(tmp_path, data))
+
+
 # --- slice 055: ToolchainConfig activationWrapper + shmSize (CT-07) ---------------------
 
 

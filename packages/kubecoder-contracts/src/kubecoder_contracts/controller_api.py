@@ -348,13 +348,15 @@ class CatalogServiceView(CamelModel):
     name: str
     description: str
     ports: list[CatalogPortView] = Field(default_factory=list)
+    # Whether the service's sidecar mounts the env's ``/work`` (its catalog ``mountWork``).
+    mount_work: bool
 
 
 class CatalogToolchainView(CamelModel):
-    """A service's three fields plus the two a toolchain alone carries: the ceiling its sidecar
-    runs under and the home paths it already supplies, so a repo author can tell from the catalog
-    what selecting the entry brings. `GET /catalog` is unauthenticated and D182's exclusion list
-    governs credentials and internal layout — neither of these two is either.
+    """A service's name, description and ports plus the two a toolchain alone carries: the ceiling
+    its sidecar runs under and the home paths it already supplies, so a repo author can tell from
+    the catalog what selecting the entry brings. `GET /catalog` is unauthenticated and D182's
+    exclusion list governs credentials and internal layout — neither of these two is either.
     """
 
     name: str

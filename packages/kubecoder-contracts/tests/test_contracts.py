@@ -615,6 +615,7 @@ def _sample_catalog_view() -> CatalogView:
                 name="postgres",
                 description="Postgres database",
                 ports=[CatalogPortView(port=5432, type=PortType.tcp)],
+                mount_work=False,
             ),
         ],
         toolchains=[
@@ -774,9 +775,17 @@ def test_catalog_service_view_round_trips_from_camel_case() -> None:
         name="postgres",
         description="Postgres database",
         ports=[CatalogPortView(port=5432, type=PortType.tcp)],
+        mount_work=True,
     )
     wire = service.model_dump(by_alias=True)
+    assert wire["mountWork"] is True
     assert CatalogServiceView.model_validate(wire) == service
+
+
+def test_catalog_service_view_requires_mount_work() -> None:
+    # The controller always knows whether a service mounts /work, so the view never omits it.
+    with pytest.raises(ValidationError):
+        CatalogServiceView.model_validate({"name": "postgres", "description": "Postgres database"})
 
 
 def test_catalog_toolchain_view_round_trips_from_camel_case() -> None:
@@ -806,12 +815,17 @@ def test_catalog_toolchain_view_requires_a_memory_limit_and_defaults_its_overlay
 def test_catalog_service_view_carries_neither_toolchain_fact() -> None:
     # Both facts are the toolchain's — a service declares no home overlays at all, and its own
     # ceiling stays off the open route (D182). The view rejects either rather than accepting it.
-    service = CatalogServiceView(name="postgres", description="Postgres database")
-    assert set(service.model_dump(by_alias=True)) == {"name", "description", "ports"}
+    service = CatalogServiceView(name="postgres", description="Postgres database", mount_work=False)
+    assert set(service.model_dump(by_alias=True)) == {"name", "description", "ports", "mountWork"}
     for extra in ({"memoryLimit": "1Gi"}, {"homeOverlays": [".cache"]}):
         with pytest.raises(ValidationError):
             CatalogServiceView.model_validate(
-                {"name": "postgres", "description": "Postgres database", **extra}
+                {
+                    "name": "postgres",
+                    "description": "Postgres database",
+                    "mountWork": False,
+                    **extra,
+                }
             )
 
 

@@ -2054,19 +2054,14 @@ def test_tool_sidecar_excludes_dev_only_kubecoder_vars() -> None:
         assert env_names.isdisjoint(excluded), name
 
 
-def test_service_sidecar_gets_no_platform_env() -> None:
-    # CT-07 (operator-confirmed, slice 088): a service sidecar is NOT routed through the tool-env
-    # seam — its pod spec carries no controller-projected KUBECODER_* at all. Load-bearing
-    # exclusion, not an incidental omission: the platform block is tools-only. Narrowed by slice
-    # 135 to exactly one exception — a service's DECLARED catalog secrets — which is asserted
-    # below; everything else the tool sidecars get still stays out.
+def test_service_sidecar_gets_the_env_id_and_no_other_platform_env() -> None:
+    # Slice 246 (R3): every service sidecar carries KUBECODER_ENVIRONMENT_ID as a plain value — and
+    # that one platform variable alone. It is NOT routed through the tool-env seam (CT-07, slice
+    # 088): no token, no HOME, no other member of the tool block, and no envFrom.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
     for svc in ("minio", "postgres"):
         sidecar = _sidecar(composed, svc)
-        env_names = {e["name"] for e in sidecar.get("env", [])}
-        assert not any(n.startswith("KUBECODER_") for n in env_names), svc
-        # A service declaring no secrets gets no injected env at all and no envFrom — the composer
-        # copies the catalog's container verbatim.
+        assert sidecar["env"] == [{"name": "KUBECODER_ENVIRONMENT_ID", "value": ENV_ID}], svc
         assert "envFrom" not in sidecar, svc
 
 
@@ -2096,6 +2091,7 @@ def test_service_secrets_compose_as_catalog_secret_key_refs() -> None:
     )
 
     assert _sidecar(composed, "gitproxy")["env"] == [
+        {"name": "KUBECODER_ENVIRONMENT_ID", "value": ENV_ID},
         {"name": "GIT_USERNAME", "value": "x-access-token"},
         {
             "name": "GITHUB_TOKEN",
@@ -2121,15 +2117,90 @@ def test_service_secret_refs_name_the_configured_catalog_secret() -> None:
 
 
 def test_service_secrets_add_nothing_else_to_the_sidecar() -> None:
-    # The narrowed CT-07 contract: declared secrets are the ONLY thing that crosses. The sidecar
-    # still carries no KUBECODER_* block, no envFrom, no home stack and no shared /tmp — its mounts
-    # are exactly the catalog's plus the dataPath one.
+    # The narrowed CT-07 contract: declared secrets and the env id are all that cross. The sidecar
+    # still carries no other KUBECODER_* variable, no envFrom, no home stack and no shared /tmp —
+    # its mounts are exactly the catalog's plus the dataPath one.
     composed = _compose_secret_service()
 
     sidecar = _sidecar(composed, "gitproxy")
-    assert [e["name"] for e in sidecar["env"]] == ["GIT_USERNAME", "GITHUB_TOKEN"]
+    assert [e["name"] for e in sidecar["env"]] == [
+        "KUBECODER_ENVIRONMENT_ID",
+        "GIT_USERNAME",
+        "GITHUB_TOKEN",
+    ]
     assert "envFrom" not in sidecar
     assert _mounts_map(sidecar) == {"svc-gitproxy": "/var/lib/gitproxy"}
+
+
+# --- slice 246: a catalog service may mount /work (`mountWork`) -------------------------
+
+
+def _compose_work_service(*, mount_work: bool, manifest=None, samba: bool = False):
+    """Compose with the secrets-declaring catalog service selected, its ``mountWork`` set as
+    given. ``manifest`` overrides SAMPLE_MANIFEST's keys; ``samba`` adds the samba block."""
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["gitproxy"] = {
+        **copy.deepcopy(SECRET_SERVICE_BLOCK),
+        "mountWork": mount_work,
+    }
+    if samba:
+        config_dict["samba"] = SAMBA_CONFIG_BLOCK
+    return _compose_manifest(
+        {**SAMPLE_MANIFEST, "services": ["gitproxy"], **(manifest or {})},
+        config_dict=config_dict,
+    )
+
+
+def test_mount_work_service_mounts_work_and_every_shared_repo_like_samba() -> None:
+    # A flagged service mounts /work read-write and each shared clone's overmount after it — the
+    # mount set the samba share carries for /work, so the service resolves the same checkout the
+    # dev container does. The catalog's dataPath mount is kept beside them.
+    composed = _compose_work_service(mount_work=True, manifest={"repos": [_SHARED]}, samba=True)
+    volume = f"sharedrepo-{repo_slug(_SHARED['url'], 'github.com')}"
+    mounts = _sidecar(composed, "gitproxy")["volumeMounts"]
+    assert mounts == [
+        {"name": "work", "mountPath": "/work"},
+        {"name": volume, "mountPath": "/work/libs/thing"},
+        {"name": "svc-gitproxy", "mountPath": "/var/lib/gitproxy"},
+    ]
+    samba = _sidecar(composed, "samba")["volumeMounts"]
+    assert [m for m in samba if m["name"] in {"work", volume}] == mounts[:2]
+    dev = composed.pod["spec"]["containers"][0]["volumeMounts"]
+    assert [m for m in dev if m["name"] == volume] == [mounts[1]]
+
+
+def test_mount_work_service_gets_nothing_else_of_tool_parity() -> None:
+    # R6: /work and the overmounts are ALL a flagged service gains — no home stack, HOME, token,
+    # envFrom, shared /tmp or /run/user, .local, /dev/shm, /run/kubecoder, secretFiles, worker
+    # image, env-config, nor the exec daemon's command. Its env is the env id plus what an
+    # unflagged service already carries.
+    composed = _compose_work_service(mount_work=True, manifest={"repos": [_SHARED]})
+    sidecar = _sidecar(composed, "gitproxy")
+    names = {m["name"] for m in sidecar["volumeMounts"]}
+    slug = repo_slug(_SHARED["url"], "github.com")
+    assert names == {"work", f"sharedrepo-{slug}", "svc-gitproxy"}
+    assert names.isdisjoint(_NON_PARITY_BASE_MOUNTS)
+    assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS)
+    assert SECRET_FILES_VOLUME_NAME not in names
+    assert not any(n.startswith(("home", "shm-", "execsock-", "kubeconfig")) for n in names)
+    assert [e["name"] for e in sidecar["env"]] == [
+        "KUBECODER_ENVIRONMENT_ID",
+        "GIT_USERNAME",
+        "GITHUB_TOKEN",
+    ]
+    assert "envFrom" not in sidecar
+    assert "command" not in sidecar and "args" not in sidecar
+    assert "securityContext" not in sidecar  # the pod-level uid: the dev user's
+
+
+def test_unflagged_service_mounts_no_work() -> None:
+    # mountWork defaults to false: an entry leaving it unset, or setting it false, composes no
+    # /work and no shared-repo overmount, even with a shared repo declared.
+    set_false = _compose_work_service(mount_work=False, manifest={"repos": [_SHARED]})
+    unset = _compose_manifest({**SAMPLE_MANIFEST, "repos": [_SHARED]})
+    for composed, svc in ((set_false, "gitproxy"), (unset, "minio"), (unset, "postgres")):
+        mounts = _sidecar(composed, svc).get("volumeMounts", [])
+        assert not any(m["mountPath"].startswith("/work") for m in mounts), svc
 
 
 def test_secret_service_selected_by_bare_name_publishes_no_port() -> None:
