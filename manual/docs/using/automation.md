@@ -359,8 +359,11 @@ task by its id and description:
 > WAITING and end your turn.
 
 - **Each task is asked about once.** A task Claude keeps is taken as intended: the turn runs until
-  it finishes, and nothing on the environment's side stops the task or ends the turn. The only limit
-  is yours — `interrupt_session`, or killing the `send`.
+  it finishes, and nothing on the environment's side stops the task or ends the turn. Claude Code
+  bounds a kept command itself: from version 2.1.285 it stops a background command 30 minutes after
+  the command went into the background, or at the timeout Claude gave it (at most 2 hours), and
+  tells Claude, whose reply is part of the answer. A sub-agent Claude keeps has no limit but yours —
+  `interrupt_session`, or killing the `send`.
 - **A sub-agent still working is in practice never asked about**, because it keeps reporting
   progress, so the session is not silent for a minute.
 - **The exchange stays out of the answer.** Claude's reply to that message is left out of `text`,

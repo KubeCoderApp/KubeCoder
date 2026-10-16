@@ -197,8 +197,11 @@ writes one user message into the open stdin. It names each such task by its `tas
 reply `WAITING`; the text is `capture.sh`'s `NUDGE`, the one the nudge captures were driven with. A
 background Bash emits nothing while it runs, so it is nudged at 60 s; a running sub-agent streams
 `task_progress` and in practice never is. A task is named at most once, so a model that keeps one is
-taken at its word and the caller's timeout is the only bound: no worker-side kill, cap or turn
-timeout exists. The nudge's turn is charged like a delivery, so its result never pays for a
+taken at its word: no worker-side kill, cap or turn timeout exists. A kept command is still bounded
+by Claude Code itself, which since 2.1.285 stops a headless session's background command 30 minutes
+after it entered the background, or at the `timeout` the model passed with `run_in_background` (at
+most 2 hours), and wakes the model with a delivery turn that reports the stop. A kept sub-agent has
+no bound but the caller's timeout. The nudge's turn is charged like a delivery, so its result never pays for a
 completion notified inside it: a task the model stops there is charged like any other, and the send
 ends on the quiet window after the nudge turn's result. A nudge the CLI folds into a turn already
 starting leaves that charge unpaid, and the quiet window releases it too. The turn known to be the
