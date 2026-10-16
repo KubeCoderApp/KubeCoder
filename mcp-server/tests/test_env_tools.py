@@ -135,6 +135,20 @@ def test_environment_mode_reaches_the_agent_verbatim() -> None:  # slice 151 (D2
     assert schema["$defs"]["EnvMode"]["enum"] == ["normal", "recovery"]
 
 
+def test_the_capacity_exemption_reaches_the_agent() -> None:  # slice 246 (R12)
+    # The contracts model verbatim again: an MCP caller learns an env's exemption off
+    # `get_environment`, and the declared output schema names the member.
+    capabilities = {**env_json()["capabilities"], "capacityExempt": {"enabled": True}}
+    context = make_context(
+        lambda request: httpx.Response(200, json=env_json("e-1", capabilities=capabilities))
+    )
+    result = call_tool(context, "get_environment", {"env": "e-1"})
+    assert result.isError is False
+    assert result.structuredContent["capabilities"]["capacityExempt"] == {"enabled": True}
+    schema = _tool_output_schema(context, "get_environment")
+    assert "capacityExempt" in schema["$defs"]["Capabilities"]["required"]
+
+
 def test_last_env_activity_reaches_the_agent_on_both_reads() -> None:  # slice 243 (R1–R3)
     # The sweep filters on one field in one call: `list_environments` carries it on every row, and
     # `get_environment` returns it with the rest of the contracts model. Both declared output

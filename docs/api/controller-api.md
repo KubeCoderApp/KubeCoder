@@ -113,6 +113,8 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
   "cleanupPending": false,                     // the actionability an entry does not carry: true when the env has dead weight POST .../repos/cleanup would remove
 
   "capabilities": {
+    "capacityExempt": { "enabled": false },    // does this env stand outside its node's environment count? the
+                                               // repository's `capabilities.capacityExempt` — see the note below
     "codeTunnel": { "enabled": true,           // is a code tunnel composed into env pods? DEPLOYMENT-WIDE like samba,
                                                // mirroring `controllerConfig.codeTunnel.enabled` — see the note below
                     "autoStart": false,        // that same block's `autoStart`, not a per-repo or per-profile setting
@@ -248,6 +250,18 @@ two envs on one deployment differ. Resolved at read time, not read back off the 
 turned on (or an adapter the deployment gains) after a pod was composed reads `true` from the next
 read, and the pod carries the adapter from its next roll — an env keeps the input it was composed
 with until then, as `codeTunnel` above; the mirror case reads `false` over a pod still carrying one.
+
+**Capacity exemption (`capabilities.capacityExempt`):** `enabled` is the env's own
+`.kubecoder/config.yaml` `capabilities.capacityExempt` (default `false`), with no deployment half.
+An exempt env holds no slot under its node's `maxEnvironments`: it is left out of the admission
+gate's count whatever its status or pod, and its `start`, `restart` and `reset` are never refused on
+that count — only on a target node with no cap entry, like any env's
+([D140](../../../KubeCoderSpecs/decisions.md#d140)). Its pod's memory still counts in `GET /capacity`'s
+`committedMemory`. A **create** is held to the count like any other: it is admitted before the
+checkout that carries the key exists. Resolved at read time from the env's **current** manifest, so
+an edit to the key reads from the next read with no restart, and the gate applies it from then on. A
+manifest-less env (recovery, or a `config.yaml` absent or invalid) reads `false` and is counted:
+the file must be there for the env to be exempt. Per-env, like `fleetAdmin`.
 
 **SSH transport (`capabilities.sshd`):** `enabled` is **deployment-wide** — it mirrors
 `controllerConfig.sshd.enabled`, so it is identical on every env in a snapshot and says the sshd is
@@ -595,8 +609,9 @@ idempotent early return, so its wait reads the predicate directly.
   a `wait` that held, the same rule over the post-wait snapshot, so a satisfied `wait=ready` answers
   `200`.
   Event `environment.started` when ready again.
-- `409 admission-blocked` at the per-node count cap, or on a target node with no cap entry;
-  `409 conflict` iff `deleting`. `404 not-found`.
+- `409 admission-blocked` at the per-node count cap, or on a target node with no cap entry — a
+  capacity-exempt env (`capabilities.capacityExempt`) on the second trigger alone, never on the
+  count; `409 conflict` iff `deleting`. `404 not-found`.
 
 ### `POST /environments/{envId}/restart` — apply the on-disk manifest by recreating the pod
 The one verb that applies a `.kubecoder/config.yaml` edit: it **validates before it stops**, then
@@ -617,8 +632,9 @@ gone:
 2. `.kubecoder/config.yaml` is re-read **fresh off disk** and a candidate composed from it —
    `422 validation-error` or `503 secret-catalog-unavailable`;
 3. the per-node admission gate `start` applies, minus the restarting env's own slot
-   (`409 admission-blocked`, on either [D023](../../../KubeCoderSpecs/decisions.md#d023) trigger), run **ahead of** the
-   stop rather than inside the start, so a refusal here leaves the env up;
+   (`409 admission-blocked`, on either [D023](../../../KubeCoderSpecs/decisions.md#d023) trigger — a capacity-exempt env
+   on the no-cap-entry trigger alone, never on the count), run **ahead of** the stop rather than
+   inside the start, so a refusal here leaves the env up;
 4. `stop` → `start`.
 
 - `202` → `Environment` — **always**; a restart always schedules a bring-up, so it has no
@@ -689,7 +705,7 @@ did not it takes none. No request body. Query (optional): `wait`, `waitMs` —
 - `409 conflict` iff the env is not `stopped` — **every** other status, `error` included (an errored
   env is not resettable; recover it with `/start`).
 - `409 admission-blocked` on either trigger (reset adds a running slot, so it applies the same gate
-  `/start` does).
+  `/start` does — a capacity-exempt env, which holds no slot, on the no-cap-entry trigger alone).
 - `202` → `Environment` (`starting`) — the pre-bring-up snapshot; the async bring-up runs against the
   cleared folder. `404 not-found`.
 
@@ -1367,8 +1383,8 @@ doesn't pretend to know. A repo without a `.kubecoder/config.yaml` is **not** re
 ```jsonc
 { "node": "srvk8s4", "allocatableMemory": "60Gi",
   "usedMemory": "21Gi",          // whole-node usage (NodeMetrics); null when metrics are unavailable
-  "committedMemory": "9Gi",      // summed container limits of every env's live pod (a pod = a slot)
-  "runningEnvironments": 1,      // the admission gate's slot count on this node — NOT environments.length
+  "committedMemory": "9Gi",      // summed container limits of every env's live pod, capacity-exempt envs' included
+  "runningEnvironments": 1,      // the admission gate's slot count on this node — NOT environments.length, and no exempt env
   "maxEnvironments": 5,          // the node's configured cap; null when the node carries no entry (D140)
   "overflowEnvironments": 0,     // how many of runningEnvironments sit on a timer overflow slot
   "overflowSlots": 2,            // the deployment's timers.overflowSlots: slots above the cap for scheduled timer runs
@@ -1387,8 +1403,9 @@ doesn't pretend to know. A repo without a `.kubecoder/config.yaml` is **not** re
 ([D124](../../../KubeCoderSpecs/decisions.md#d124)), so the scheduler does not bound them by memory and the gate is
 `runningEnvironments` vs the node's `maxEnvironments` — the pair the `409 admission-blocked`
 extensions carry on a refusal (above), reported here before one. `runningEnvironments` is the gate's
-own slot count on `node` (a status that counts against admission **or** a live pod), so it is not
-`environments.length`: a stopped, pod-less env is a row that holds no slot. `maxEnvironments` is
+own slot count on `node` (a status that counts against admission **or** a live pod, on an env that
+is not capacity-exempt), so it is not `environments.length`: a stopped, pod-less env is a row that
+holds no slot, and so is a capacity-exempt env whatever its status or pod. `maxEnvironments` is
 `null` when that node carries no entry in the controller config's `nodes` map — not "no limit" but
 the misconfiguration the gate refuses everything in ([D140](../../../KubeCoderSpecs/decisions.md#d140)); the count still
 answers. `overflowEnvironments` counts the environments among `runningEnvironments` whose pod
@@ -1398,10 +1415,11 @@ may exceed `maxEnvironments` by up to `overflowSlots`. Both figures are on the
 `409 admission-blocked` extensions too. The usage figures are **measured**, via the aggregated
 `metrics.k8s.io` API ([D190](../../../KubeCoderSpecs/decisions.md#d190)): the header `usedMemory` is the **whole node's** — system pods
 included — so it may exceed the sum of the env rows. `committedMemory` sums **every** container's
-memory limit (dev container plus sidecars) in the live pod spec of every env that counts against the
-admission gate — one predicate for the slot and for the memory, so an env holding a pod contributes
-its committed memory whatever its status says; an env with no pod contributes nothing to the header
-total and its row falls back to the profile's memory limit. The count cap deliberately overcommits,
+memory limit (dev container plus sidecars) in the live pod spec of every env on the node — a status
+that counts against admission **or** a live pod, the slot's own union with the exemption left out —
+so an env holding a pod contributes its committed memory whatever its status says, and a
+capacity-exempt env's pod contributes though it holds no slot; an env with no pod contributes
+nothing to the header total and its row falls back to the profile's memory limit. The count cap deliberately overcommits,
 so `committedMemory` may exceed `allocatableMemory`. A metrics read failure is non-fatal: `200` with
 the allocatable and committed figures and `null` usage fields — "no reading", never a measured zero.
 
@@ -1527,7 +1545,9 @@ how late it started. A one-off's occurrence is its `at`.
   node's `maxEnvironments`, and is admitted while the node's environment count is below the two
   summed. A start admitted with the count already at or above `maxEnvironments` is an **overflow
   start**: its environment's pod carries a lease naming the timer, and no pod that later replaces it
-  does. A run asked for with run now and a prompt run never take an overflow slot. The run then
+  does. A run asked for with run now and a prompt run never take an overflow slot. A
+  capacity-exempt environment (`capabilities.capacityExempt`) wants no slot: its start is admitted
+  on any count and is never an overflow start, so its pod carries no lease. The run then
   waits for the environment to settle (`wait=settled` on the wait's default budget, 15 minutes)
   and reads it live again, as above; an environment taken meanwhile is not used. With no
   environment to start, the run is skipped `in-use`.
@@ -1538,7 +1558,9 @@ how late it started. A one-off's occurrence is its `at`.
   project that has come available serves it at once, with no slot. Waiting runs claim a freed slot
   first in, first out — a run does not start an environment while a run that has waited longer has
   one to start too — and a run started for a due occurrence that would start one while such a run
-  waits joins the back of the queue instead. The wait counts as the run in flight: an occurrence
+  waits joins the back of the queue instead. A run whose environment to start is capacity-exempt
+  takes no slot, so it neither waits behind a waiting run nor holds one back: it starts that
+  environment at once. The wait counts as the run in flight: an occurrence
   due during it is consumed as above, and a controller restart during it loses the run like any
   other. A run asked for with run now and a prompt run never wait.
 - **Stopping it afterwards.** An environment the run started is stopped once the run is done with

@@ -267,8 +267,9 @@ class _Run:
         self.stop_owed = False  # the run reached env_id and its stop (_end_stop) has not returned
         self.conversation_id: str | None = None
         self.log: list[str] | None = None
-        # Its last attempt found a stopped candidate to start: a waiting run that does holds every
-        # run behind it in the queue back from starting one.
+        # Its last attempt found a stopped candidate to start that would hold a slot — one not
+        # capacity-exempt: a waiting run that does holds every run behind it in the queue back from
+        # starting one, and only such a run gives way to it.
         self.wants_slot = False
 
     async def reached(self) -> None:
@@ -419,9 +420,12 @@ class PromptRunner:
                 env_id, judged = await self._pick(run.claim, candidates)
                 to_start = None
                 if env_id is None:
-                    to_start = await self._pick_stopped(run.claim, candidates)
-                    run.wants_slot = to_start is not None
-                    if to_start is not None and self._behind(run):
+                    stopped = await self._pick_stopped(run.claim, candidates)
+                    to_start = None if stopped is None else stopped.env_id
+                    run.wants_slot = (
+                        stopped is not None and not stopped.capabilities.capacity_exempt.enabled
+                    )
+                    if run.wants_slot and self._behind(run):
                         self._release(run.claim)
                         to_start = None
             if env_id is not None:
@@ -449,8 +453,8 @@ class PromptRunner:
         return run.request.scheduled_timer is not None and self._queue > timedelta(0)
 
     def _behind(self, run: _Run) -> bool:
-        """Whether ``run``, one that waits, must leave a slot to a run waiting longer that has a
-        stopped candidate to start too."""
+        """Whether ``run``, one that waits, must leave a slot to a run waiting longer that wants
+        one too."""
         if not self._waits(run):
             return False
         for other in self._waiting:
@@ -510,9 +514,11 @@ class PromptRunner:
             judged.append(TimerJudgedEnvironment(env_id=env.env_id, detail=detail))
         return None, judged
 
-    async def _pick_stopped(self, claim: _Claim, candidates: Sequence[Environment]) -> str | None:
+    async def _pick_stopped(
+        self, claim: _Claim, candidates: Sequence[Environment]
+    ) -> Environment | None:
         """Claim the first candidate ``claim``'s run may start: ``stopped``, in normal mode, with no
-        recorded error, and claimed by no other run. Its env id, else ``None``."""
+        recorded error, and claimed by no other run. That candidate, else ``None``."""
         for env in candidates:
             if (
                 env.env_id in self._claims
@@ -524,7 +530,7 @@ class PromptRunner:
             if meta is None or meta.has_error:
                 continue
             self._claims[env.env_id] = claim
-            return env.env_id
+            return env
         return None
 
     def _unavailable(self, env: Environment, claim: _Claim) -> str | None:

@@ -34,6 +34,7 @@ from tools.contracts_codegen.typescript import render_declarations
 EXPECTED_TS_DEFS = {
     "Capabilities",
     "CapacityEnvironment",
+    "CapacityExemptCapability",
     "CapacityView",
     "ClientEnrollmentStatus",
     "ClientEnrollmentTicket",

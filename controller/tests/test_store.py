@@ -2966,6 +2966,70 @@ def test_a_manifest_less_env_reports_no_fleet_reach(
         assert store.get(env_id).capabilities.fleet_admin.enabled is False
 
 
+# --- the capacityExempt capability on the snapshot (slice 246) -------------------------
+# The repository's own word, resolved at read time off the env's current on-disk manifest — Pilot
+# reads it off the environment resource to learn which envs it must never stop (R12).
+
+_EXEMPT_MANIFEST: dict[str, Any] = {
+    **SAMPLE_MANIFEST,
+    "capabilities": {**SAMPLE_MANIFEST["capabilities"], "capacityExempt": True},
+}
+
+
+def test_an_exempt_manifest_reads_exempt_on_the_resource_and_the_list(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-exempt"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_EXEMPT_MANIFEST)
+    write_env(metadata_store, "e-counted", "pvginkel/DB", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    env = store.get(env_id)
+    assert env.capabilities.capacity_exempt.enabled is True
+    # On the wire beside fleetAdmin, on fleetAdmin's shape.
+    assert env.model_dump(by_alias=True)["capabilities"]["capacityExempt"] == {"enabled": True}
+    listed = {e.env_id: e.capabilities.capacity_exempt.enabled for e in store.list().items}
+    assert listed == {env_id: True, "e-counted": False}
+
+
+def test_the_exemption_follows_the_current_manifest(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Read time, not compose time: a running env whose config.yaml gains or loses the key reads
+    # the key as it stands now — an explicit false included.
+    env_id = "e-exempt-edited"
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    assert store.get(env_id).capabilities.capacity_exempt.enabled is False
+
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_EXEMPT_MANIFEST)
+    assert store.get(env_id).capabilities.capacity_exempt.enabled is True
+
+    explicit_false = {
+        **SAMPLE_MANIFEST,
+        "capabilities": {**SAMPLE_MANIFEST["capabilities"], "capacityExempt": False},
+    }
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=explicit_false)
+    assert store.get(env_id).capabilities.capacity_exempt.enabled is False
+
+
+def test_a_manifest_less_env_is_not_exempt(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R9: "the file must be there to be exempt" — recovery (whose file is never read), an absent
+    # config.yaml and an invalid one all read false.
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    _write_recovery_env(metadata_store, "e-exempt-recovery", manifest=_EXEMPT_MANIFEST)
+    write_env(metadata_store, "e-exempt-absent", "pvginkel/DA")
+    write_env(metadata_store, "e-exempt-broken", "pvginkel/DA", manifest=_INVALID_MANIFEST)
+
+    for env_id in ("e-exempt-recovery", "e-exempt-absent", "e-exempt-broken"):
+        cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+        assert store.get(env_id).capabilities.capacity_exempt.enabled is False
+
+
 # --- recovery mode (slice 151, D205) ---------------------------------------------------
 # An env whose own `.kubecoder/config.yaml` the controller REFUSED runs the constant floor instead
 # of not at all, and its DECLARED mode — written by the bring-up that composed the floor — is what

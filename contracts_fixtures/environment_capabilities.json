@@ -7,10 +7,20 @@
     "`sample` is a wire-valid value for every leaf, omitted ones included, so the whole array assembles into one complete capabilities document.",
     "`disposition` is `rendered` (the leaf reaches `kc env describe`) or `omitted` (deliberately dropped, `reason` saying why). An omission recorded here is not closed by recording it — rendering one is a decision that updates this file.",
     "An omitted leaf whose FACT `kc env describe` still shows — sourced from the pod's own mounted env file rather than from the self-read — carries a `composeTime` block on top of its `reason`: `envFileSample` is the value that file supplies in the worker gate's run, deliberately different from the leaf's wire `sample` so a render carrying it is proof the source moved, and `describe` is the render slot the fact occupies, which keeps the worker gate's reverse coverage direction binding. The Python half reads none of it.",
-    "`describe` says where a leaf's value lands — on a `rendered` leaf directly, on an omitted leaf's `composeTime` block for the fact its local source supplies. `json` is the dotted path under the `capabilities` object of `kc env describe --output=json`. The projection reshapes: `github.level` lands as a bare string at `github`, `samba.enabled` as a bare bool at `samba`, `fleetAdmin.enabled` as a bare bool at `fleetAdmin`.",
+    "`describe` says where a leaf's value lands — on a `rendered` leaf directly, on an omitted leaf's `composeTime` block for the fact its local source supplies. `json` is the dotted path under the `capabilities` object of `kc env describe --output=json`. The projection reshapes: `github.level` lands as a bare string at `github`, `samba.enabled` as a bare bool at `samba`, `fleetAdmin.enabled` as a bare bool at `fleetAdmin`, `capacityExempt.enabled` as a bare bool at `capacityExempt`.",
     "`describe.textLabel` is the label of the line in the human `capabilities:` block that carries the value (several leaves share one line); `describe.textFragment` is the substring that line must contain, which is not the sample itself where the render words it (a bool becomes enabled/disabled)."
   ],
   "leaves": [
+    {
+      "wirePath": "capacityExempt.enabled",
+      "sample": true,
+      "disposition": "rendered",
+      "describe": {
+        "json": "capacityExempt",
+        "textLabel": "capacity-exempt",
+        "textFragment": "enabled"
+      }
+    },
     {
       "wirePath": "codeTunnel.enabled",
       "sample": true,

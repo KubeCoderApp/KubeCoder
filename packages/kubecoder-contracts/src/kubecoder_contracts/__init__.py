@@ -63,6 +63,7 @@ from .controller_api import (
 )
 from .environment import (
     Capabilities,
+    CapacityExemptCapability,
     CodeTunnelCapability,
     DeadWeightCopy,
     DeadWeightKind,
@@ -221,6 +222,7 @@ __all__ = [
     "TimerSuccess",
     # environment
     "Capabilities",
+    "CapacityExemptCapability",
     "CodeTunnelCapability",
     "DeadWeightCopy",
     "DeadWeightKind",

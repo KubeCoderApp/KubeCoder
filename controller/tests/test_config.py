@@ -994,7 +994,9 @@ def test_kubeconfigs_accept_the_catalog_keys_a_deployment_writes() -> None:
     assert config.kubeconfigs[1].grant.name == "kubeDevWrite"
 
 
-@pytest.mark.parametrize("built_in", ["github", "fleetAdmin", "fleet_admin"])
+@pytest.mark.parametrize(
+    "built_in", ["github", "fleetAdmin", "fleet_admin", "capacityExempt", "capacity_exempt"]
+)
 def test_kubeconfigs_reject_a_grant_named_after_a_manifest_capability_field(built_in: str) -> None:
     # ``ManifestCapabilities`` declares ``github`` and ``fleetAdmin`` as fields, so its free-form
     # ``grants`` can never carry either key: the projection lookup would read the deployment
@@ -1012,8 +1014,14 @@ def test_the_reserved_grant_names_are_derived_from_the_manifest_model() -> None:
     # The point of the rule: a field added to ``ManifestCapabilities`` tomorrow is reserved here
     # with no edit to the controller's config module — under BOTH keys an env can author, so a
     # built-in whose Python name is multi-word reserves its camelCase alias and its field name.
-    assert _RESERVED_GRANT_NAMES == {"github", "fleetAdmin", "fleet_admin"}
-    assert set(ManifestCapabilities.model_fields) == {"github", "fleet_admin"}
+    assert _RESERVED_GRANT_NAMES == {
+        "github",
+        "fleetAdmin",
+        "fleet_admin",
+        "capacityExempt",
+        "capacity_exempt",
+    }
+    assert set(ManifestCapabilities.model_fields) == {"github", "fleet_admin", "capacity_exempt"}
 
 
 # --- slice 202: github.cloneHost -------------------------------------------------------

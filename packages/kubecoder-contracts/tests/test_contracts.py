@@ -19,6 +19,7 @@ from kubecoder_contracts import (
     AgentNotificationForward,
     Capabilities,
     CapacityEnvironment,
+    CapacityExemptCapability,
     CapacityView,
     CatalogPortView,
     CatalogServiceView,
@@ -145,6 +146,7 @@ def _sample_environment() -> Environment:
         status=EnvStatus.running,
         mode=EnvMode.normal,
         capabilities=Capabilities(
+            capacity_exempt=CapacityExemptCapability(enabled=False),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
             fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),
@@ -260,7 +262,7 @@ def test_capabilities_wire_shape_carries_no_claude_code_block() -> None:
     env.capabilities.code_tunnel.url = "https://kubecoder.home/environments/env-1/tunnel/open"
     caps = env.model_dump(by_alias=True)["capabilities"]
 
-    assert set(caps) == {"codeTunnel", "fleetAdmin", "github", "samba", "sshd"}
+    assert set(caps) == {"capacityExempt", "codeTunnel", "fleetAdmin", "github", "samba", "sshd"}
 
     assert caps["codeTunnel"] == {
         "enabled": True,
@@ -268,6 +270,7 @@ def test_capabilities_wire_shape_carries_no_claude_code_block() -> None:
         "state": "inactive",
         "url": "https://kubecoder.home/environments/env-1/tunnel/open",
     }
+    assert caps["capacityExempt"] == {"enabled": False}
     assert caps["fleetAdmin"] == {"enabled": False}
     assert caps["github"] == {"level": "rw"}
 
@@ -1871,6 +1874,34 @@ def test_manifest_capabilities_rejects_non_boolean_grant() -> None:
     # than coerced — a coerced "yes" would decide a kubeconfig projection by accident.
     with pytest.raises(ValidationError):
         Manifest.model_validate({"capabilities": {"kubeDevWrite": "yes"}})
+
+
+# --- the capacity exemption (slice 246, R9) ---------------------------------------------
+
+
+def test_manifest_capacity_exempt_defaults_false() -> None:
+    # R9: a manifest that never heard of the key is held to the node's count, as today.
+    assert Manifest.model_validate({}).capabilities.capacity_exempt is False
+    assert Manifest.model_validate({"capabilities": {}}).capabilities.capacity_exempt is False
+
+
+@pytest.mark.parametrize("key", ["capacityExempt", "capacity_exempt"])
+def test_manifest_capacity_exempt_is_a_built_in_not_a_grant(key: str) -> None:
+    # R9: a declared field beside `fleetAdmin`, so it never reaches the deployment's free-form
+    # grants — under either authoring key (`populate_by_name`).
+    capabilities = Manifest.model_validate({"capabilities": {key: True}}).capabilities
+    assert capabilities.capacity_exempt is True
+    assert capabilities.grants == {}
+
+
+def test_manifest_capacity_exempt_coerces_as_fleet_admin_does() -> None:
+    # Review r1 A2: a plain bool, with the same lax coercion the `fleetAdmin` built-in takes —
+    # unlike a grant, which refuses a non-boolean.
+    for raw, coerced in (("true", True), ("no", False), (1, True)):
+        capabilities = Manifest.model_validate(
+            {"capabilities": {"capacityExempt": raw, "fleetAdmin": raw}}
+        ).capabilities
+        assert (capabilities.capacity_exempt, capabilities.fleet_admin) == (coerced, coerced)
 
 
 # --- the image-builder opt-in (slice 140, R4) -------------------------------------------

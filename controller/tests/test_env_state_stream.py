@@ -14,6 +14,7 @@ from typing import Any
 
 from kubecoder_contracts import (
     Capabilities,
+    CapacityExemptCapability,
     CodeTunnelCapability,
     DeclaredRepo,
     Endpoints,
@@ -50,6 +51,7 @@ def _env(*, name: str | None = None, status: EnvStatus = EnvStatus.running) -> E
         mode=EnvMode.normal,
         setup_running=False,
         capabilities=Capabilities(
+            capacity_exempt=CapacityExemptCapability(enabled=False),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
             fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),

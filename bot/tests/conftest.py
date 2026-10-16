@@ -52,6 +52,7 @@ from kubecoder_bot.timers import TimerSet
 from kubecoder_contracts import (
     AgentNotification,
     Capabilities,
+    CapacityExemptCapability,
     ClientItem,
     ClientSource,
     CodeTunnelCapability,
@@ -737,6 +738,7 @@ def make_env(
         status=status,
         mode=mode,
         capabilities=Capabilities(
+            capacity_exempt=CapacityExemptCapability(enabled=False),
             code_tunnel=CodeTunnelCapability(
                 enabled=tunnel_enabled, state=tunnel_state, url=tunnel_url
             ),

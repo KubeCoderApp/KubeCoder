@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from kubernetes.client.rest import ApiException
 
+from kubecoder_contracts import Environment
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
@@ -25,6 +26,19 @@ from .conftest import (
     write_corrupt_env,
     write_env,
 )
+
+# A manifest asking the node's count to leave the env out (slice 246).
+EXEMPT_MANIFEST: dict[str, Any] = {
+    **SAMPLE_MANIFEST,
+    "capabilities": {**SAMPLE_MANIFEST["capabilities"], "capacityExempt": True},
+}
+
+
+def _admitting(service: CapacityService, env_id: str) -> Environment:
+    """``env_id``'s projection — what ``/start``, ``/restart`` and ``/reset`` hand the gate."""
+    env = service._store.get(env_id)
+    assert env is not None
+    return env
 
 
 def _service(config, settings, metadata_store, *, running: int) -> CapacityService:
@@ -75,7 +89,7 @@ def test_admission_excludes_own_slot(
 ) -> None:
     # 2 running (at cap) but starting one of them excludes its own slot → admitted
     service = _service(config, settings, metadata_store, running=2)
-    service.check_admission(exclude_env_id="e-run0")
+    service.check_admission(env=_admitting(service, "e-run0"))
 
 
 def _with_overflow(config: ControllerConfig, slots: int) -> ControllerConfig:
@@ -144,7 +158,7 @@ def test_the_at_cap_refusal_reports_the_overflow_in_use_and_the_budget(
     _add_leased(metadata_store, cache, "e-leased-elsewhere", node="srvk8s9")
 
     with pytest.raises(ProblemException) as exc:
-        service.check_admission(exclude_env_id=exclude)
+        service.check_admission(env=None if exclude is None else _admitting(service, exclude))
 
     extra = exc.value.problem.model_dump(by_alias=True)
     assert (
@@ -197,7 +211,7 @@ def test_admission_refuses_an_uncapped_node_even_when_excluding_own_slot(
     config = config.model_copy(update={"nodes": {}})
     service = _service(config, settings, metadata_store, running=1)
     with pytest.raises(ProblemException) as exc:
-        service.check_admission(exclude_env_id="e-run0")
+        service.check_admission(env=_admitting(service, "e-run0"))
     assert exc.value.problem.status == 409
 
 
@@ -280,6 +294,99 @@ def test_a_pod_on_another_node_does_not_count_against_the_target_node(
     service.check_admission()  # nothing on srvk8s4 → admitted
 
 
+# --- slice 246: an exempt env holds no slot ----------------------------------------------
+
+
+def _exempt_on_a_full_node(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> tuple[CapacityService, EnvironmentStore, LiveCache]:
+    """srvk8s4 at its cap of 2 with counted envs, beside two stopped envs: ``e-exempt``, and
+    ``e-stop``, which is not."""
+    service, store, cache = _gate_service(config, settings, metadata_store)
+    for i in range(2):
+        write_env(metadata_store, f"e-run{i}", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+        cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    write_env(metadata_store, "e-exempt", "pvginkel/X", op=EnvOp.stop, manifest=EXEMPT_MANIFEST)
+    write_env(metadata_store, "e-stop", "pvginkel/B", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    return service, store, cache
+
+
+def test_an_exempt_env_is_admitted_at_a_full_node(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V07 / V10: the count is at the cap, and the exempt env's start, restart or reset — every
+    # one of them hands the gate the env it admits — is admitted on it all the same.
+    service, store, _cache = _exempt_on_a_full_node(config, settings, metadata_store)
+    with pytest.raises(ProblemException):
+        service.check_admission(env=store.get("e-stop"))
+    assert service.check_admission(env=store.get("e-exempt")) is False
+
+
+def test_an_exempt_start_is_never_an_overflow_start(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V15: with the timer allowance and the count at the cap, an ordinary env's start would take an
+    # overflow slot; the exempt env's takes none, so the gate answers "not an overflow start".
+    service, store, _cache = _exempt_on_a_full_node(
+        _with_overflow(config, 1), settings, metadata_store
+    )
+    assert service.check_admission(env=store.get("e-stop"), overflow=True) is True
+    assert service.check_admission(env=store.get("e-exempt"), overflow=True) is False
+
+
+def test_running_exempt_envs_hold_no_slot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V07 / V10 / V13: an exempt env is out of the count whatever its status or pod — running,
+    # provisioning with no pod, or holding a pod its status releases — and any number of them leave
+    # the counted env alone under the cap of 2, so a create is admitted.
+    service, store, cache = _gate_service(config, settings, metadata_store)
+    write_env(metadata_store, "e-run", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    cache.set_pod("e-run", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    for i in range(3):
+        write_env(metadata_store, f"e-exempt{i}", "pvginkel/X", manifest=EXEMPT_MANIFEST)
+        cache.set_pod(f"e-exempt{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    write_env(metadata_store, "e-exempt-new", "pvginkel/X", manifest=EXEMPT_MANIFEST)
+    write_env(
+        metadata_store, "e-exempt-gone", "pvginkel/X", op=EnvOp.stop, manifest=EXEMPT_MANIFEST
+    )
+    cache.set_pod(
+        "e-exempt-gone",
+        LivePod(phase="Running", ready=True, deleting=True, node_name="srvk8s4"),
+    )
+    assert store.get("e-exempt-new").status.counts_against_admission
+
+    assert service.check_admission() is False
+    assert service._slot_counts_on("srvk8s4") == (1, 0)
+
+
+def test_a_create_is_held_to_the_count_whatever_the_exempt_envs(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V09: a create hands the gate no env — the checkout that would carry the key does not exist
+    # yet — so it is refused at the cap like any other.
+    service, _store, _cache = _exempt_on_a_full_node(config, settings, metadata_store)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission()
+    assert exc.value.problem.model_dump(by_alias=True)["runningEnvironments"] == 2
+
+
+def test_an_exempt_env_is_still_refused_on_an_uncapped_node(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V14 / D140: the exemption skips the count only. A node with no `maxEnvironments` entry is a
+    # configuration fault, and the exempt env meets the same node-only refusal as any other.
+    uncapped = config.model_copy(update={"nodes": {}})
+    service, store, _cache = _exempt_on_a_full_node(uncapped, settings, metadata_store)
+    for overflow in (False, True):
+        with pytest.raises(ProblemException) as exc:
+            service.check_admission(env=store.get("e-exempt"), overflow=overflow)
+        problem = exc.value.problem
+        assert (problem.status, problem.type) == (409, "admission-blocked")
+        assert problem.model_dump(by_alias=True)["node"] == "srvk8s4"
+        assert "runningEnvironments" not in problem.model_dump(by_alias=True)
+
+
 def test_target_node_unmatched_raises(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -334,11 +441,12 @@ def _env_with_pod(
     op: EnvOp = EnvOp.create,
     phase: str = "Running",
     ready: bool = True,
+    manifest: dict[str, Any] = SAMPLE_MANIFEST,
 ) -> None:
     # `op`/`phase`/`ready` are what the env's status derives from (`status.derive_status`), and the
     # pod has to reach BOTH readers: the live cache drives the status, the fake cluster's pod
     # object drives the committed sum.
-    write_env(metadata_store, env_id, "pvginkel/A", op=op, manifest=SAMPLE_MANIFEST)
+    write_env(metadata_store, env_id, "pvginkel/A", op=op, manifest=manifest)
     cache.set_pod(env_id, LivePod(phase=phase, ready=ready, node_name="srvk8s4"))
     pod = seed_pod(core, env_id, phase=phase, ready=ready)
     pod["spec"]["containers"] = containers
@@ -455,9 +563,10 @@ def test_a_non_counting_env_with_a_live_pod_counts_toward_the_header_total(
 ) -> None:
     # R2/#410, the other half of the fallback above: a non-counting env can still HOLD a pod — a
     # failed env's corpse is still scheduled, and a stopping env's pod is still being torn down —
-    # and that pod holds real memory on the node whatever the status says. One predicate
-    # (`_occupies_a_slot`) gates the header total and the admission slot alike, which is what closes
-    # the mismatch #410 names: accounting keyed off status, memory keyed off pods.
+    # and that pod holds real memory on the node whatever the status says. One union
+    # (`_on_the_node`) gates the header total and, for a non-exempt env, the admission slot alike,
+    # which is what closes the mismatch #410 names: accounting keyed off status, memory keyed off
+    # pods.
     service, core, cache = _capacity_service(config, settings, metadata_store)
     _env_with_pod(metadata_store, cache, core, "e-run", containers=[_container("dev", "8Gi")])
     _env_with_pod(
@@ -477,6 +586,26 @@ def test_a_non_counting_env_with_a_live_pod_counts_toward_the_header_total(
     assert rows["e-idle"].status.value == expected_status
     assert not rows["e-idle"].status.counts_against_admission  # …and it contributes anyway
     assert rows["e-idle"].committed_memory == "9Gi"  # its own pod, summed and unfiltered
+
+
+def test_an_exempt_envs_pod_counts_toward_the_header_total_but_holds_no_slot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V20 / review r1 A1: the exempt env's pod is memory the node really carries, so it is in
+    # `committedMemory`; only the slot count `runningEnvironments` leaves it out.
+    service, core, cache = _capacity_service(config, settings, metadata_store)
+    _env_with_pod(metadata_store, cache, core, "e-run", containers=[_container("dev", "8Gi")])
+    _env_with_pod(
+        metadata_store,
+        cache,
+        core,
+        "e-exempt",
+        containers=[_container("dev", "1Gi")],
+        manifest=EXEMPT_MANIFEST,
+    )
+    view = service.capacity()
+    assert view.committed_memory == "9Gi"
+    assert view.running_environments == 1
 
 
 def test_env_usage_comes_from_its_own_pod_sample(

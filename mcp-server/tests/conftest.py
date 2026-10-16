@@ -118,6 +118,7 @@ def env_json(
         "status": status,
         "mode": mode,
         "capabilities": {
+            "capacityExempt": {"enabled": False},
             "codeTunnel": {"enabled": True, "state": "inactive"},
             "fleetAdmin": {"enabled": False},
             "github": {"level": "rw"},

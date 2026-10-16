@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 
 from kubecoder_contracts import (
     Capabilities,
+    CapacityExemptCapability,
     CodeTunnelCapability,
     DeadWeightCopy,
     DeclaredRepo,
@@ -895,6 +896,11 @@ class EnvironmentBuilder:
         # unreachable env has no entry (``ws is None``) and projects no tunnel/setup detail; a
         # present entry projects them straight from the pulled ``WorkerStatus`` (slice 044).
         capabilities = Capabilities(
+            # The repository's own word, with no deployment half; manifest-less is false on
+            # `github_level`'s footing — the file must be there for the env to be exempt.
+            capacity_exempt=CapacityExemptCapability(
+                enabled=manifest is not None and manifest.capabilities.capacity_exempt
+            ),
             # Deployment-wide like samba and sshd, and on sshd's shape: the block's own `enabled`
             # is the switch (`config.code_tunnel` is never None), so the flag is identical on every
             # env and says a tunnel is composed rather than that one is up.

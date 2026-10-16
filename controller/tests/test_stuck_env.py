@@ -512,6 +512,41 @@ def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
     assert "retry" not in text  # never Retry: a retry is precisely what was just tried
 
 
+def test_an_exempt_env_is_brought_back_at_the_cap(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 246 (V07 / V13): the refusal above, for a capacity-exempt env — the bring-back's start
+    # is admitted though both of srvk8s4's slots are taken, so nothing is recorded.
+    env_id = "pvginkel-da-exempt"
+    executor = DeferredExecutor()
+    context = make_context(
+        config,
+        settings,
+        metadata_store,
+        core_v1=FakeCoreV1(),
+        executor=executor,
+        stuck_env_clock=FakeClock(),
+    )
+    for i in range(2):
+        other = f"pvginkel-other{i}-aaaaaa"
+        write_env(metadata_store, other, REPO, op=EnvOp.create)
+        context.cache.set_pod(other, _ready_pod())
+    write_env(
+        metadata_store,
+        env_id,
+        REPO,
+        op=EnvOp.start,
+        manifest={"cwd": "DesignAssistant", "capabilities": {"capacityExempt": True}},
+        op_set_at=BASE - timedelta(seconds=GRACE + 600),
+    )
+    _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
+
+    context.stuck_env.run_pass()
+
+    assert len(executor.pending) == 1  # the start's bring-up, submitted
+    assert not metadata_store.read(env_id).has_error
+
+
 def test_already_errored_env_is_skipped_no_thrash(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

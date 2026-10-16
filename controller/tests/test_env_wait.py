@@ -13,6 +13,7 @@ import pytest
 
 from kubecoder_contracts import (
     Capabilities,
+    CapacityExemptCapability,
     CodeTunnelCapability,
     DeclaredRepo,
     Endpoints,
@@ -74,6 +75,7 @@ def _env(
         setup=setup,
         setup_running=setup_running,
         capabilities=Capabilities(
+            capacity_exempt=CapacityExemptCapability(enabled=False),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
             fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),

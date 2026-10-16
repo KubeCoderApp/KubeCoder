@@ -741,6 +741,28 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     assert fleet.errored() == {"env-a", "env-b"}  # one per env — the operator hears both
 
 
+def test_an_exempt_env_rolls_at_a_full_node_and_holds_no_slot_behind_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 246 (V07 / V13): the refusal above with env-a capacity-exempt. Its start is admitted
+    # though env-b fills the one slot, and its Terminating pod holds none, so env-b rolls too.
+    capped = _capped_config(1)
+    core = FakeCoreV1()
+    context = make_context(capped, settings, metadata_store, core_v1=core)
+    exempt = {"cwd": "DesignAssistant", "capabilities": {"capacityExempt": True}}
+    write_env(metadata_store, "env-a", REPO, op=EnvOp.start, manifest=exempt)
+    write_env(metadata_store, "env-b", REPO, op=EnvOp.start)
+    for env_id in ("env-a", "env-b"):
+        _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    _watch_delivers_terminating(core, context.cache)
+
+    context.upgrade_roll.roll()
+
+    for env_id in ("env-a", "env-b"):
+        assert _stamp(core, env_id) == SAMPLE_DEPLOYMENT_ID, env_id
+        assert metadata_store.read(env_id).issues == [], env_id
+
+
 def test_a_refusal_refuses_every_env_behind_it_in_the_pass(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

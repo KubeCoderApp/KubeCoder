@@ -7,6 +7,8 @@ controller config as a ``nodes`` map (``{srvk8s4: {maxEnvironments: 5}}``); the 
 which node an env lands on from the **zpool topology read off node metadata** (the node whose labels
 satisfy the configured env placement). On create/start the gate blocks when the target node already
 runs ``maxEnvironments`` (counted by :func:`_occupies_a_slot`), returning ``409 admission-blocked``.
+An env whose manifest sets ``capabilities.capacityExempt`` stands outside that count (slice 246): it
+holds no slot, and its start, restart and reset are admitted on any count.
 
 The gate **fails closed** (D140): a target node carrying no ``maxEnvironments`` entry at all — a
 node-key typo, a node rename, a second labelled node — is refused with that same
@@ -41,18 +43,24 @@ from .quantity import format_quantity, parse_quantity
 from .store import EnvironmentStore
 
 
-def _occupies_a_slot(env: Environment) -> bool:
-    """Whether ``env`` costs an admission slot — its status counts (D066) **or** it holds a pod
-    object, whatever that pod's phase.
+def _on_the_node(env: Environment) -> bool:
+    """Whether ``env`` is on its node — its status counts (D066) **or** it holds a pod object,
+    whatever that pod's phase.
 
     The union is fail-closed (D140): a pod is what holds memory on the taint-dedicated node, and its
     lifecycle is independent of the derived status, so an ``error``/``stopping``/``deleting`` env
-    whose pod is still scheduled — Running, Pending, Terminating or a Failed corpse — keeps its slot
-    until that pod is gone. The status term is what keeps a pod-less ``provisioning`` env counted
-    against its target node, so two concurrent creates still serialise. ``Environment.pod`` is
-    non-null exactly when the live cache holds a pod object (``store.py``).
+    whose pod is still scheduled — Running, Pending, Terminating or a Failed corpse — stays on the
+    node until that pod is gone. The status term is what keeps a pod-less ``provisioning`` env
+    counted against its target node, so two concurrent creates still serialise. ``Environment.pod``
+    is non-null exactly when the live cache holds a pod object (``store.py``).
     """
     return env.status.counts_against_admission or env.pod is not None
+
+
+def _occupies_a_slot(env: Environment) -> bool:
+    """Whether ``env`` costs an admission slot: it is on the node (:func:`_on_the_node`) and not
+    capacity-exempt. An exempt env's pod still holds memory, which ``/capacity`` sums."""
+    return _on_the_node(env) and not env.capabilities.capacity_exempt.enabled
 
 
 def _pod_committed_bytes(pod: Any) -> int:
@@ -134,16 +142,17 @@ class CapacityService:
 
     # --- admission gate (count cap) ----------------------------------------------------
 
-    def check_admission(self, *, exclude_env_id: str | None = None, overflow: bool = False) -> bool:
+    def check_admission(self, *, env: Environment | None = None, overflow: bool = False) -> bool:
         """Raise ``409 admission-blocked`` if the target node is already at its configured
         environment cap, or carries no cap at all (D140 — the gate fails closed).
-        ``exclude_env_id`` excludes an env's own slot (so ``/start`` of an already-counted env
-        doesn't double-count).
+        ``env`` is the environment being admitted, ``None`` for a create: its own slot is excluded
+        (so ``/start`` of an already-counted env doesn't double-count), and a capacity-exempt one
+        is held to the node's carrying a cap alone, never to the count.
 
         ``overflow`` is a scheduled timer run's allowance (slice 240): the cap it is held to is the
         node's ``maxEnvironments`` plus the deployment's ``timers.overflowSlots``. Answers whether
         the admission is an overflow start — the count already at or above the node's own cap —
-        which only an allowance can admit."""
+        which only an allowance can admit, and which an exempt env's never is."""
         node = self.target_node()
         limit = self._config.nodes.get(node)
         if limit is None:
@@ -162,7 +171,11 @@ class CapacityService:
                 # bot's "Node X is at capacity (n/m)" line needs all three keys to render.
                 extensions={"node": node},
             )
-        running, in_overflow = self._slot_counts_on(node, exclude_env_id=exclude_env_id)
+        if env is not None and env.capabilities.capacity_exempt.enabled:
+            return False
+        running, in_overflow = self._slot_counts_on(
+            node, exclude_env_id=None if env is None else env.env_id
+        )
         overflow_slots = self._config.timers.overflow_slots
         cap = limit.max_environments
         if overflow:
@@ -226,7 +239,7 @@ class CapacityService:
                 committed_bytes = _pod_committed_bytes(pod)
                 committed = format_quantity(committed_bytes)
                 used = (pod_used or {}).get(pod_name(env.env_id))
-                if _occupies_a_slot(env):
+                if _on_the_node(env):
                     committed_total += committed_bytes
             environments.append(
                 CapacityEnvironment(

@@ -287,9 +287,7 @@ class EnvironmentService:
             raise self._conflict(env_id, "environment is being deleted")
         if env.status == EnvStatus.running:
             return env  # idempotent no-op
-        overflowing = self._capacity.check_admission(
-            exclude_env_id=env_id, overflow=overflow_timer is not None
-        )
+        overflowing = self._capacity.check_admission(env=env, overflow=overflow_timer is not None)
         # Clear rule 1 — synchronously, at the entry point, so the operator sees the previous
         # attempt's entries drop the MOMENT they Start it, not when the build works
         # (manual/docs/behavior/lifecycle.md). Deliberately AFTER check_admission: a refused
@@ -347,7 +345,7 @@ class EnvironmentService:
         if env.status != EnvStatus.running:
             raise self._conflict(env_id, "environment is not running")
         self._compose_candidate(env_id, env.repo)
-        self._capacity.check_admission(exclude_env_id=env_id)
+        self._capacity.check_admission(env=env)
         self.stop(env_id)
         try:
             return self.start(env_id)
@@ -500,8 +498,8 @@ class EnvironmentService:
             raise self._conflict(env_id, "environment must be stopped to reset")
         # Reset ends in a running pod, so it adds a node slot exactly as /start does — apply the
         # same admission gate (a stopped env does not count against the cap, so this genuinely
-        # gates the new slot, not a backdoor around maxEnvironments).
-        self._capacity.check_admission(exclude_env_id=env_id)
+        # gates the new slot, not a backdoor around maxEnvironments; an exempt env holds none).
+        self._capacity.check_admission(env=env)
         # Clear rule 1, as /start (above): synchronous, and after the admission check.
         self._meta.clear_issues(env_id)
         self._meta.set_op(env_id, EnvOp.start)

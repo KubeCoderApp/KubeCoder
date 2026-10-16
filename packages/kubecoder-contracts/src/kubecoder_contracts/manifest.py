@@ -260,8 +260,8 @@ class ToolchainSelector(ManifestBase):
 
 class ManifestCapabilities(ManifestBase):
     """The env's capability block: KubeCoder's own built-ins — the ``github`` level and the
-    ``fleetAdmin`` switch — plus the deployment's kubeconfig grants, which are free-form keys
-    (D085).
+    ``fleetAdmin`` and ``capacityExempt`` switches — plus the deployment's kubeconfig grants, which
+    are free-form keys (D085).
 
     A grant is named by a ``controllerConfig.kubeconfigs`` entry, so the admissible name set is
     the DEPLOYMENT's and lives somewhere this package cannot see. Hence ``extra="allow"`` here —
@@ -272,9 +272,9 @@ class ManifestCapabilities(ManifestBase):
 
     A built-in is a DECLARED field here, and that is what separates the two kinds: the field set
     below is what the controller reserves against grant names (``_RESERVED_GRANT_NAMES``), so no
-    deployment can declare a ``kubeconfigs`` grant called ``github`` or ``fleetAdmin`` (nor
-    ``fleet_admin`` — ``populate_by_name`` makes it the same field), and neither built-in ever
-    reaches :attr:`grants`."""
+    deployment can declare a ``kubeconfigs`` grant named after one (``fleet_admin`` included —
+    ``populate_by_name`` makes it the same field as ``fleetAdmin``), and no built-in ever reaches
+    :attr:`grants`."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -284,6 +284,10 @@ class ManifestCapabilities(ManifestBase):
     # deployment's ability to provide the adapter is the other half, and the controller resolves
     # the pair (an env asking on a deployment that cannot provide starts anyway, warned — D199).
     fleet_admin: bool = Field(default=False, alias="fleetAdmin")
+    # The env holds no slot under its node's `maxEnvironments` (slice 246): the admission gate
+    # leaves it out of the count and admits its start, restart and reset at a full node. Read off
+    # the env's checkout, so a create — gated before the repo is cloned — still counts.
+    capacity_exempt: bool = Field(default=False, alias="capacityExempt")
 
     @property
     def grants(self) -> dict[str, bool]:

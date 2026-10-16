@@ -2087,6 +2087,53 @@ def test_restart_of_a_leased_env_composes_a_pod_with_no_lease(tmp_path: Path) ->
     assert _lease(h, env_id) is None
 
 
+# --- slice 246: a capacity-exempt env at a full node ------------------------------------
+
+_EXEMPT = {"cwd": "DesignAssistant", "capabilities": {"capacityExempt": True}}
+
+
+def test_an_exempt_env_starts_and_resets_at_a_full_node(tmp_path: Path) -> None:
+    # V07: srvk8s4 is at its cap of 2 with counted envs, and the exempt env's start and reset are
+    # admitted anyway — each ends in a pod.
+    for verb in ("start", "reset"):
+        h, env_id = _stopped_env(tmp_path / verb, git=WritingGit(_EXEMPT))
+        h.core.pods_named.pop(env_id, None)
+        _fill(h, 2)
+        getattr(h.service, verb)(env_id)
+        assert env_id in h.core.pods_named, verb
+
+
+def test_an_exempt_env_restarts_at_a_full_node(tmp_path: Path) -> None:
+    # V07: restart's admission pre-check and its inner start's re-check both admit it.
+    h, env_id = _running_env(tmp_path, manifest=_EXEMPT)
+    _fill(h, 2)
+
+    h.service.restart(env_id)
+
+    assert ("pod", env_id) in h.core.deleted
+    assert env_id in h.core.pods_named
+    assert not h.meta.read(env_id).has_error
+
+
+def test_a_scheduled_start_of_an_exempt_env_takes_no_overflow_slot(tmp_path: Path) -> None:
+    # V15: at a node past its cap with the one overflow slot taken too, the scheduled run's start
+    # of an exempt env is admitted as an ordinary start — its pod carries no lease.
+    h, env_id = _stopped_env(tmp_path, git=WritingGit(_EXEMPT), overrides=_ONE_OVERFLOW_SLOT)
+    h.core.pods_named.pop(env_id, None)
+    _fill(h, 3)
+    h.service.start(env_id, overflow_timer="t-nightly")
+    assert _lease(h, env_id) is None
+
+
+def test_a_create_is_held_to_the_count_though_its_repo_is_exempt(tmp_path: Path) -> None:
+    # V09: the gate runs before the clone that would carry the key, so a create counts.
+    h = _harness(tmp_path, git=WritingGit(_EXEMPT))
+    _fill(h, 2)
+    with pytest.raises(ProblemException) as exc:
+        h.service.create(REPO)
+    assert exc.value.problem.type == ProblemType.admission_blocked
+
+
 def test_reset_wipe_failure_records_error(tmp_path: Path) -> None:
     # TS-04-04 (CT-06 / A3): reset_env raising inside _bring_up is caught by the error handler →
     # status error, an error entry recorded, env retained. SEPARATE from the on-disk re-clone.

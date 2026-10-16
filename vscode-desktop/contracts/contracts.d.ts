@@ -10,6 +10,7 @@
 // and read off the schema's own null branches. `date-time` values are ISO-8601 strings.
 
 export interface Capabilities {
+  capacityExempt: CapacityExemptCapability;
   codeTunnel: CodeTunnelCapability;
   fleetAdmin: FleetAdminCapability;
   github: GithubCapability;
@@ -22,6 +23,20 @@ export interface CapacityEnvironment {
   status: EnvStatus;
   committedMemory: string;
   usedMemory?: string | null;
+}
+
+/**
+ * Whether this env stands outside its node's environment count (slice 246): the admission
+ * gate leaves it out of the slot count and never refuses its start, restart or reset on that
+ * count, though a node with no cap configured still refuses it (D140).
+ *
+ * ``enabled`` is the manifest's ``capabilities.capacityExempt``, resolved at read time from the
+ * env's CURRENT on-disk manifest, as :class:`FleetAdminCapability`'s ask is — no deployment half.
+ * A manifest-less env (recovery, or a ``config.yaml`` absent or invalid) reads false: the file
+ * must be there for the env to be exempt.
+ */
+export interface CapacityExemptCapability {
+  enabled: boolean;
 }
 
 export interface CapacityView {

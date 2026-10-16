@@ -184,6 +184,20 @@ class CodeTunnelCapability(CamelModel):
     url: str | None = None
 
 
+class CapacityExemptCapability(CamelModel):
+    """Whether this env stands outside its node's environment count (slice 246): the admission
+    gate leaves it out of the slot count and never refuses its start, restart or reset on that
+    count, though a node with no cap configured still refuses it (D140).
+
+    ``enabled`` is the manifest's ``capabilities.capacityExempt``, resolved at read time from the
+    env's CURRENT on-disk manifest, as :class:`FleetAdminCapability`'s ask is — no deployment half.
+    A manifest-less env (recovery, or a ``config.yaml`` absent or invalid) reads false: the file
+    must be there for the env to be exempt.
+    """
+
+    enabled: bool
+
+
 class FleetAdminCapability(CamelModel):
     """Whether the Claude in this env reaches the whole fleet through KubeCoder's north MCP
     adapter, rather than only its own env (slice 213).
@@ -240,6 +254,7 @@ class SshdCapability(CamelModel):
 
 
 class Capabilities(CamelModel):
+    capacity_exempt: CapacityExemptCapability
     code_tunnel: CodeTunnelCapability
     fleet_admin: FleetAdminCapability
     github: GithubCapability

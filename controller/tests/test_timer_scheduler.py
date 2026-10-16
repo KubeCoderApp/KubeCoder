@@ -414,9 +414,11 @@ class Harness:
         errored: bool = False,
         sessions: Sequence[SessionView] = (),
         lease: str | None = None,
+        exempt: bool = False,
     ) -> None:
         meta = self.context.metadata_store
-        write_env(meta, env_id, repo, op=EnvOp.start if running else EnvOp.stop)
+        manifest = {"capabilities": {"capacityExempt": True}} if exempt else None
+        write_env(meta, env_id, repo, op=EnvOp.start if running else EnvOp.stop, manifest=manifest)
         refusal = "the manifest does not parse" if mode is EnvMode.recovery else None
         meta.write(
             meta.read(env_id).model_copy(
@@ -1321,7 +1323,8 @@ AT_CAPACITY = ProblemException(409, ProblemType.admission_blocked, "node n is at
 
 class Slots:
     """The node's free slots, as the start's admission check counts them: a start takes one, and
-    one with none free is refused admission."""
+    one with none free is refused admission — but a capacity-exempt env's start takes none and is
+    never refused."""
 
     def __init__(self, h: Harness, free: int = 0) -> None:
         self.free = free
@@ -1329,6 +1332,10 @@ class Slots:
         real = h.context.env_service.start
 
         def start(env_id: str, *, overflow_timer: str | None = None) -> Environment:
+            env = h.context.store.get(env_id)
+            assert env is not None
+            if env.capabilities.capacity_exempt.enabled:
+                return real(env_id, overflow_timer=overflow_timer)
             if self.free == 0:
                 self.refused += 1
                 raise AT_CAPACITY
@@ -1605,6 +1612,41 @@ def test_a_run_waiting_behind_another_leaves_it_the_freed_slot_though_it_polls_f
     asyncio.run(scenario())
 
     for timer, env_id in ((first, FOREIGN), (second, BETA)):
+        success = h.timer(timer.timer_id).last_success
+        assert success is not None
+        assert success.env_id == env_id
+
+
+def test_a_run_whose_candidate_is_exempt_starts_it_at_once_though_a_run_waits(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V19 / review r1 B1: an exempt env wants no slot. On a full node, with an earlier run already
+    # waiting for one, a run whose stopped candidate is exempt does not queue behind it: it starts
+    # that env while no slot is free. The waiting run keeps its place and takes the freed slot.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(FOREIGN, repo=OTHER_REPO, running=False)
+    h.add_env(BETA, running=False, exempt=True)
+    slots = Slots(h)
+    first = h.create(repo=OTHER_REPO)
+    second = h.create(at=AT + timedelta(minutes=1))
+    h.streams.default = [result_frame()]
+
+    async def scenario() -> None:
+        [waiting] = await h.tick_at(AT)
+        await _until(lambda: _queued_until(h, first.timer_id) is not None)
+        [fired] = await h.tick_at(AT + timedelta(minutes=1))
+        await _until(fired.done)
+        assert h.started == [BETA]
+        assert slots.free == 0
+        assert _queued_until(h, first.timer_id) is not None
+        h.settles = [EnvStatus.running]
+        slots.free = 1
+        await waiting
+
+    asyncio.run(scenario())
+
+    assert h.started == [BETA, FOREIGN]
+    for timer, env_id in ((second, BETA), (first, FOREIGN)):
         success = h.timer(timer.timer_id).last_success
         assert success is not None
         assert success.env_id == env_id

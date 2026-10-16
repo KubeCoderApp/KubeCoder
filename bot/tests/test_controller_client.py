@@ -34,6 +34,7 @@ def _env_json(env_id: str = "e-1", status: str = "provisioning") -> dict:
         "status": status,
         "mode": "normal",
         "capabilities": {
+            "capacityExempt": {"enabled": False},
             "codeTunnel": {"enabled": True, "state": "inactive"},
             "fleetAdmin": {"enabled": False},
             "github": {"level": "rw"},
