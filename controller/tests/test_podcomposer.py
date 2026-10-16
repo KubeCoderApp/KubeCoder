@@ -2065,6 +2065,16 @@ def test_service_sidecar_gets_the_env_id_and_no_other_platform_env() -> None:
         assert "envFrom" not in sidecar, svc
 
 
+def test_service_sidecar_tolerates_a_null_env_and_volume_mounts() -> None:
+    # A catalog container whose ``env:`` or ``volumeMounts:`` key is present but empty (YAML null)
+    # loads past the startup guard, so composition takes it as an empty list too.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["minio"]["container"].update(env=None, volumeMounts=None)
+    sidecar = _sidecar(_compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict), "minio")
+    assert sidecar["env"] == [{"name": "KUBECODER_ENVIRONMENT_ID", "value": ENV_ID}]
+    assert not sidecar["volumeMounts"]
+
+
 # --- slice 135: a catalog service's declared `secrets` reach its sidecar ----------------
 
 

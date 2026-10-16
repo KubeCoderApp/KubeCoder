@@ -2067,7 +2067,7 @@ class PodComposer:
         container = dict(service.container)
         container.setdefault("name", name)
         container["restartPolicy"] = "Always"  # native sidecar
-        mounts = list(container.get("volumeMounts", []))
+        mounts = list(container.get("volumeMounts") or [])
         if service.mount_work:
             # Samba's /work-only shape: /work read-write, then each shared clone overmounted at
             # /work/<path> after the work mount it lands in.
@@ -2086,7 +2086,7 @@ class PodComposer:
         # ``validate_catalog_names`` before composition reached here.
         container["env"] = [
             {"name": "KUBECODER_ENVIRONMENT_ID", "value": env_id},
-            *container.get("env", []),
+            *(container.get("env") or []),
             *(self._catalog_ref(env_var, key) for env_var, key in service.secrets.items()),
         ]
         return container
