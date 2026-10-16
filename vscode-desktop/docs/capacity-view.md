@@ -60,7 +60,8 @@ count above the cap reads as the scheduled timer runs the gate let past it
 ([admission.md](../../controller/docs/lifecycle/admission.md#the-timer-overflow-allowance-d283)),
 then the capacity-exempt environments on the node outside the count (`exemptEnvironments`):
 `5 / 5 (+2 exempt)`, `9 / 8 (1 on a timer overflow slot, +2 exempt)` (`besideTheCount`). The
-uncapped line carries no clause. It turns yellow and rewrites its hover in two cases:
+uncapped line carries it too: `3 · no configured cap (+2 exempt)`. It turns yellow and rewrites its
+hover in two cases:
 
 - **at the cap** — the admission gate refuses the next create or start until a slot frees up; only
   a scheduled timer run's start may still take an overflow slot above it, and a capacity-exempt

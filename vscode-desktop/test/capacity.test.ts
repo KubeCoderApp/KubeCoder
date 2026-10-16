@@ -206,6 +206,17 @@ test('a node with no configured cap is a warning, not an unlimited one', () => {
   assert.ok(!(environments.description || '').includes('/'), environments.description);
 });
 
+// The exempt environments still running on a node that lost its entry stand outside its count
+// there too, so the uncapped line names them as the bot's does.
+test('the uncapped count names the capacity-exempt environments beside it', () => {
+  const body = view({ maxEnvironments: null, runningEnvironments: 3, exemptEnvironments: 2 });
+
+  assert.strictEqual(
+    row(rowsOf(body), 'environments').description,
+    '3 · no configured cap (+2 exempt)'
+  );
+});
+
 // The breakdown folds into the count row: the panel is four rows tall until it is opened.
 test('the per-environment breakdown hangs off the count row', () => {
   const rows = rowsOf(

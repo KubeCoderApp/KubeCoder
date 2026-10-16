@@ -168,7 +168,7 @@ function environmentsRow(view: CapacityView, labelFor: (envId: string) => string
     id: 'environments',
     label: 'Running environments',
     description: uncapped
-      ? view.runningEnvironments + ' · no configured cap'
+      ? view.runningEnvironments + ' · no configured cap' + besideTheCount(view)
       : view.runningEnvironments + ' / ' + cap + besideTheCount(view),
     tooltip: "The admission gate's slot count on this node.",
     icon: { icon: 'vm', color: 'charts.blue' },
