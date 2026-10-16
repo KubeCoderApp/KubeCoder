@@ -469,6 +469,7 @@ test('the capacity read is a GET carrying the credential as a bearer', async () 
     runningEnvironments: 1,
     overflowEnvironments: 0,
     overflowSlots: 0,
+    exemptEnvironments: 0,
   };
   const server = await scriptedServer(200, capacity, seen);
   try {

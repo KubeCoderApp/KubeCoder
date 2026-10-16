@@ -141,16 +141,21 @@ function committedRow(view: CapacityView): CapacityRow {
   };
 }
 
-// The environments started on a timer overflow slot, as the bot words them, or nothing while none
-// is.
-function onOverflow(view: CapacityView): string {
-  const count = view.overflowEnvironments;
-  if (!(count > 0)) {
-    return '';
+// The parenthetical after the count, in the bot's words: the environments started on a timer
+// overflow slot, then the capacity-exempt environments on the node outside the count — each only
+// while it is above zero, and nothing while neither is.
+function besideTheCount(view: CapacityView): string {
+  const clauses: string[] = [];
+  const overflow = view.overflowEnvironments;
+  if (overflow > 0) {
+    clauses.push(
+      overflow === 1 ? '1 on a timer overflow slot' : overflow + ' on timer overflow slots'
+    );
   }
-  return count === 1
-    ? ' (1 on a timer overflow slot)'
-    : ' (' + count + ' on timer overflow slots)';
+  if (view.exemptEnvironments > 0) {
+    clauses.push('+' + view.exemptEnvironments + ' exempt');
+  }
+  return clauses.length > 0 ? ' (' + clauses.join(', ') + ')' : '';
 }
 
 // The one row that states a limit. The numerator is the wire's own slot count and never the
@@ -164,7 +169,7 @@ function environmentsRow(view: CapacityView, labelFor: (envId: string) => string
     label: 'Running environments',
     description: uncapped
       ? view.runningEnvironments + ' · no configured cap'
-      : view.runningEnvironments + ' / ' + cap + onOverflow(view),
+      : view.runningEnvironments + ' / ' + cap + besideTheCount(view),
     tooltip: "The admission gate's slot count on this node.",
     icon: { icon: 'vm', color: 'charts.blue' },
     children: environmentRows(view.environments || [], labelFor),
@@ -180,7 +185,7 @@ function environmentsRow(view: CapacityView, labelFor: (envId: string) => string
     row.tooltip =
       'The node is at its configured cap: the admission gate refuses the next create or start' +
       " until a slot frees up; only a scheduled timer run's start may still take an overflow slot" +
-      ' above it.';
+      " above it, and a capacity-exempt environment's start is not held to the count.";
     row.icon = { icon: 'warning', color: 'charts.yellow' };
   }
   return row;

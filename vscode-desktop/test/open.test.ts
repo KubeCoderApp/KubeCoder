@@ -21,6 +21,7 @@ function environment(envId: string, overrides: Partial<Environment> = {}): Envir
     mode: 'normal',
     setupRunning: false,
     capabilities: {
+      capacityExempt: { enabled: false },
       codeTunnel: { enabled: true },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },

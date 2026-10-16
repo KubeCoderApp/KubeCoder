@@ -774,6 +774,7 @@ function snapshot(envId: string, overrides: Partial<Environment> = {}): Environm
     mode: 'normal',
     setupRunning: false,
     capabilities: {
+      capacityExempt: { enabled: false },
       codeTunnel: { enabled: false },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },
@@ -965,6 +966,7 @@ const CAPACITY = {
   maxEnvironments: 5,
   overflowEnvironments: 0,
   overflowSlots: 0,
+  exemptEnvironments: 0,
   environments: [
     { envId: 'env-a', status: 'running', committedMemory: '9Gi', usedMemory: '1200Mi' },
   ],

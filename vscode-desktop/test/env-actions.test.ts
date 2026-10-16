@@ -53,6 +53,7 @@ function environment(overrides: Partial<Environment> = {}): Environment {
     mode: 'normal',
     setupRunning: false,
     capabilities: {
+      capacityExempt: { enabled: false },
       codeTunnel: { enabled: false },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },

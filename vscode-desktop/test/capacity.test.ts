@@ -15,6 +15,7 @@ function view(overrides?: Partial<CapacityView>): CapacityView {
     maxEnvironments: 5,
     overflowEnvironments: 0,
     overflowSlots: 0,
+    exemptEnvironments: 0,
     ...overrides,
   };
 }
@@ -164,6 +165,34 @@ test('the count names the environments on a timer overflow slot', () => {
   assert.strictEqual(describe(5, 0), '5 / 5');
   assert.strictEqual(describe(6, 1), '6 / 5 (1 on a timer overflow slot)');
   assert.strictEqual(describe(7, 2), '7 / 5 (2 on timer overflow slots)');
+});
+
+// Slice 246 (ruling D2): the capacity-exempt environments on the node stand outside the count and
+// follow it inside the same parentheses, after any overflow clause; with none the count reads as
+// before.
+test('the count names the capacity-exempt environments beside it', () => {
+  const describe = (running: number, overflow: number, exempt: number): string | undefined => {
+    const body = view({
+      runningEnvironments: running,
+      overflowEnvironments: overflow,
+      overflowSlots: 2,
+      exemptEnvironments: exempt,
+    });
+    return row(rowsOf(body), 'environments').description;
+  };
+
+  assert.strictEqual(describe(5, 0, 2), '5 / 5 (+2 exempt)');
+  assert.strictEqual(describe(6, 1, 2), '6 / 5 (1 on a timer overflow slot, +2 exempt)');
+  assert.strictEqual(describe(7, 2, 1), '7 / 5 (2 on timer overflow slots, +1 exempt)');
+  assert.strictEqual(describe(4, 0, 0), '4 / 5');
+});
+
+// An exempt environment's start is admitted at a full node, so the at-cap hover says so.
+test("the at-cap hover excepts a capacity-exempt environment's start", () => {
+  const at = row(rowsOf(view({ runningEnvironments: 5, exemptEnvironments: 2 })), 'environments');
+
+  assert.strictEqual(at.icon.icon, 'warning');
+  assert.ok((at.tooltip || '').includes('capacity-exempt'), at.tooltip);
 });
 
 // D140: a node carrying no entry in the controller's configuration is not an uncapped node — the
