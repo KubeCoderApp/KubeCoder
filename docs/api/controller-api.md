@@ -351,14 +351,15 @@ never-ready `starting`/`provisioning`) is cleared by the operator-triggered **Ki
 env converges to `stopped`. Unlike the recovery backstop, it is never automatic.
 
 An environment counts against the admission gate when its status is `provisioning`, `starting` or
-`running` **or** it holds a pod object — **either** term, not both. The pod term takes **any** pod,
-whatever its phase: Running, Pending, Terminating, and a Failed corpse alike. A pod is what holds
-memory on the node and its lifecycle is independent of the status, so an `error`/`stopping`/
-`deleting` env whose pod is still scheduled keeps its slot until that pod is gone — anything on the
-node costs a slot, full stop ([D140](../../../KubeCoderSpecs/decisions.md#d140), the gate's fail-closed posture). The
-status term is what keeps a `provisioning` env that has no pod yet counted against the node it is
-heading for, so concurrent creates still serialise. Only an env that is **both** pod-less and in a
-non-counting status — a `stopped` env, or an `error` one whose pod is gone — counts zero
+`running` **or** it holds a pod object — **either** term, not both — unless it is capacity-exempt
+(`capabilities.capacityExempt`), which never counts. The pod term takes **any** pod, whatever its
+phase: Running, Pending, Terminating, and a Failed corpse alike. A pod is what holds memory on the
+node and its lifecycle is independent of the status, so an `error`/`stopping`/`deleting` env whose
+pod is still scheduled keeps its slot until that pod is gone
+([D140](../../../KubeCoderSpecs/decisions.md#d140), the gate's fail-closed posture). The status term
+is what keeps a `provisioning` env that has no pod yet counted against the node it is heading for,
+so concurrent creates still serialise. A non-exempt env counts zero only when it is **both** pod-less
+and in a non-counting status — a `stopped` env, or an `error` one whose pod is gone
 ([D066](../../../KubeCoderSpecs/decisions.md#d066)).
 
 ---
@@ -579,10 +580,10 @@ caller's `restart`. An env with no pod answers both lists empty.
 - `404 not-found` / `503 environment-unreadable` exactly as `GET /environments/{envId}`.
 
 ### `POST /environments/{envId}/stop`
-Tears the pod down, keeping the env folder, Service, LB IP, Secret and ConfigMap; the env's slot at
-the admission gate frees when its pod is **gone**, not when the op is recorded — a `stopping` env
-whose pod is still terminating still counts. `~/.claude` lives in the shared ZFS home, so there is
-nothing to archive ([D061](../../../KubeCoderSpecs/decisions.md#d061)). No request body. Also reachable in-pod by the
+Tears the pod down, keeping the env folder, Service, LB IP, Secret and ConfigMap; a non-exempt
+env's slot at the admission gate frees when its pod is **gone**, not when the op is recorded — a
+`stopping` one whose pod is still terminating still counts. `~/.claude` lives in the shared ZFS
+home, so there is nothing to archive ([D061](../../../KubeCoderSpecs/decisions.md#d061)). No request body. Also reachable in-pod by the
 env's own self-action principal (`stop` is on the self-action whitelist — see Authentication), so a
 dev can shut their environment down without leaving it; the answer is written before the teardown
 reaps the caller.
