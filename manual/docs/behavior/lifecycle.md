@@ -53,8 +53,11 @@ through, minus the parts that are already done:
 
 There has to be room on the node for it: a Start is refused if the environment cap is full, exactly
 as a create is. Only a scheduled [timer](timers.md#at-a-full-node-overflow-slots-and-the-wait) run
-may start one past a full cap, on an overflow slot the deployment sets aside for that. Starting an
-environment that is already running does nothing.
+may start one past a full cap, on an overflow slot the deployment sets aside for that. An
+environment whose project sets
+[`capabilities.capacityExempt`](../reference/config-yaml.md#capabilitiescapacityexempt) needs no
+room: it holds no slot, and its Start is never refused for one. Starting an environment that is
+already running does nothing.
 
 ## Reset
 
@@ -321,8 +324,8 @@ Only environments that **had a pod** come back. A **stopped** environment stays 
 in `error` stays in `error`, and nothing here is specific to a reboot — any environment whose pod
 goes missing in a drain, or while KubeCoder is not running, is treated this way.
 
-**It tries once.** Those starts are ordinary Starts, so there has to be room on the node for them,
-exactly as for a Start you press yourself ([above](#start)). An environment the cap refuses reads
+**It tries once.** Those starts are ordinary Starts, held to the environment cap exactly as a Start
+you press yourself is ([above](#start)). An environment the cap refuses reads
 `error` saying so — *the environment could not be brought back up* — and KubeCoder does not try a
 second time: Start it once there is room. An environment whose start *is* accepted and then fails to
 build ends up in `error` the way any failed build does, carrying that build's own explanation. And
@@ -389,10 +392,10 @@ an environment from a record that does not describe it.
 
 **An `error`ed environment keeps its slot for as long as its pod is there.** The environment cap
 counts every environment that is coming up or running, and every environment that still has a pod on
-the node whatever state it reads — the pod is what holds the node's memory, so that is what the cap
-follows. An environment in `error` with a stuck or dead pod still standing therefore goes on costing
-a slot, while one whose pod is gone costs nothing. Either way it is worth clearing out rather than
-leaving it sitting: fix it and Retry, or Delete it.
+the node whatever state it reads, a capacity-exempt one aside — the pod is what holds the node's
+memory, so that is what the cap follows. An environment in `error` with a stuck or dead pod still
+standing therefore goes on costing a slot, while one whose pod is gone costs nothing. Either way it
+is worth clearing out rather than leaving it sitting: fix it and Retry, or Delete it.
 
 **When a Retry cannot fix it.** If the build keeps failing because the *checkout itself* is wrecked —
 a clone that failed halfway and left the directory behind, say, which the next build will not clone

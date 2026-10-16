@@ -22,15 +22,17 @@ exactly as the plain stop is ([departure.md](departure.md)).
 ## At the cap, a refusal takes the rest of the pass with it
 
 The pass answers alike for every env it walks. A torn-down pod is **Terminating for its whole grace
-period** while the pass reaches the next env in milliseconds, and a terminating pod still
-[occupies its slot](admission.md#a-slot-is-held-by-a-counting-status-or-a-pod-d209); each env's own check
-excludes only its own slot (`start(exclude_env_id=…)`). So the count the gate answers for env N+1 is
-the count it answered for env N, and **the first refusal on a node at its cap refuses every env
-behind it** — each torn down and left in `error` under a bring-up op with its own loud event,
-awaiting a manual Start. A cap lowered below the node's env count therefore takes the whole pass,
-not the `running − limit` envs a per-env accounting would suggest. A deploy that *drops* the node's
-cap entry rather than lowering it refuses the same way (D140), for every env the pass tries to
-restart.
+period** while the pass reaches the next env in milliseconds, and a terminating pod still [occupies
+its slot](admission.md#a-slot-is-held-by-a-counting-status-or-a-pod-d209); each env's own check
+excludes only its own slot (`check_admission(env=…)`, inside `start()`). So the count the gate
+answers for env N+1 is the count it answered for env N, and **the first refusal on a node at its cap
+refuses every counted env behind it** — each torn down and left in `error` under a bring-up op with
+its own loud event, awaiting a manual Start. A capacity-exempt env is the one the cap never refuses:
+it holds no slot, so the pass restarts it wherever in the walk it falls
+([admission.md](admission.md#a-capacity-exempt-env-holds-no-slot-d290)). A cap lowered below the
+node's env count therefore takes the whole pass, not the `running − limit` envs a per-env accounting
+would suggest. A deploy that *drops* the node's cap entry rather than lowering it refuses the same
+way (D140), for every env the pass tries to restart.
 
 A node the pass would otherwise fit through can refuse too: an env the roll never touches — an
 `error` env with a Failed corpse, a `stopping` env whose pod is still terminating — holds a slot the

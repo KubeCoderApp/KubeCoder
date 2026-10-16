@@ -77,7 +77,7 @@ the root [`docs/`](../../docs/index.md).
 - [env-describe.md](env-describe.md) — `kc env describe`: the pod's own compose-time facts — the D147
   instruction feeds, the ports, the composed services, the memory limit, the DNS name, the image
   builder and the three composed capabilities — joined with the live env self-read, which also
-  carries the repos `config.yaml` declares now (D186).
+  carries the repos `config.yaml` declares now and its capacity exemption (D186).
 - [timer-cli.md](timer-cli.md) — `kc timer create` / `list` / `delete`: this env's own project's
   timers over the env-scoped routes, why they are CLI verbs and not in-pod MCP tools (D270), the
   prompt passed verbatim, the list's columns and verbatim JSON, and times in the timer's own zone

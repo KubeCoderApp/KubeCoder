@@ -53,14 +53,18 @@ under the count; and admission is a count cap that deliberately overcommits, so 
 figure may exceed the allocatable total.
 
 The **count row is the one row that states a limit**, and its numerator is the wire's own slot
-count, never the length of the list under it. While `overflowEnvironments` is above 0 the count
-names them as the bot does — `9 / 8 (1 on a timer overflow slot)`, `N on timer overflow slots` for
-more — so a count above the cap reads as the scheduled timer runs the gate let past it
-([admission.md](../../controller/docs/lifecycle/admission.md#the-timer-overflow-allowance-d283));
-the uncapped line carries no clause. It turns yellow and rewrites its hover in two cases:
+count, never the length of the list under it. A parenthetical after it names, as the bot does and
+each only while its figure is above 0, the environments on a timer overflow slot
+(`overflowEnvironments`) — `1 on a timer overflow slot`, `N on timer overflow slots` for more — so a
+count above the cap reads as the scheduled timer runs the gate let past it
+([admission.md](../../controller/docs/lifecycle/admission.md#the-timer-overflow-allowance-d283)),
+then the capacity-exempt environments on the node outside the count (`exemptEnvironments`):
+`5 / 5 (+2 exempt)`, `9 / 8 (1 on a timer overflow slot, +2 exempt)` (`besideTheCount`). The
+uncapped line carries no clause. It turns yellow and rewrites its hover in two cases:
 
 - **at the cap** — the admission gate refuses the next create or start until a slot frees up; only
-  a scheduled timer run's start may still take an overflow slot above it;
+  a scheduled timer run's start may still take an overflow slot above it, and a capacity-exempt
+  environment's start is not held to the count;
 - **with no configured cap at all** — which is *not* an absent limit. A node carrying no entry in
   the controller's node configuration has every create and start on it refused, so an uncapped
   reading is a warning rather than a licence.

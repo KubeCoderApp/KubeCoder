@@ -235,12 +235,15 @@ that is running, starting or stopping; stopped environments are not listed.
 
 While scheduled timer runs have started environments on
 [overflow slots](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait) above the cap,
-the count names them: *9 / 8 (1 on a timer overflow slot)*.
+the count names them: *9 / 8 (1 on a timer overflow slot)*. Environments whose project is
+[capacity-exempt](../reference/config-yaml.md#capabilitiescapacityexempt) hold no slot and are not
+in the count; while any is on the node, the count against the cap names them after it:
+*5 / 5 (+2 exempt)*.
 
 The count turns yellow at the cap — the next create or start will be refused until a slot frees up,
-though a scheduled timer run may still take an overflow slot — and also where the node has no
-configured limit at all, which is not the same as no limit: a node KubeCoder cannot size refuses
-every create and start on it.
+though a scheduled timer run may still take an overflow slot and a capacity-exempt environment still
+starts — and also where the node has no configured limit at all, which is not the same as no
+limit: a node KubeCoder cannot size refuses every create and start on it.
 
 Capacity is read only while the section is open, so collapsing it costs nothing. While it is open
 the figures keep themselves current: they are re-read every five minutes, and again whenever an

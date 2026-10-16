@@ -28,16 +28,18 @@ decides what belongs on the wire at all. The base classes themselves are
   is not zero but *unlimited*: null means the node carries no `maxEnvironments` entry, which is the
   state the admission gate refuses everything on (D140), so a consumer reading it as "no cap" would
   render the opposite of what it says. Its neighbours `running_environments`,
-  `overflow_environments` and `overflow_slots` are left **required** — the counts are always
-  knowable, and a defaulted zero would read as an idle node or no overflow.
+  `overflow_environments`, `overflow_slots` and `exempt_environments` are left **required** — the
+  counts are always knowable, and a defaulted zero would read as an idle node, no overflow or no
+  exempt environment.
 - A **tri-state** boolean — true, false, or unstated — is declared where the third state is
   load-bearing, and its carrier need not be a `bool | None` field. The manifest's kubeconfig grants
   (D085) are the worked example, and they are free-form `ManifestCapabilities` extras rather than
-  declared fields like `github` and `fleetAdmin` ([base-classes.md](base-classes.md)): a key absent from `.grants` inherits the
-  deployment's default for that grant while an explicit `true`/`false` forces it
-  ([the controller's kubeconfig projection](../../../controller/docs/kubernetes/secrets-and-kubeconfig.md)).
-  That is why an authored `false` is carried rather than dropped, and why a non-boolean value is
-  refused rather than coerced ([manifest-validation.md](manifest-validation.md)).
+  declared fields like `github`, `fleetAdmin` and `capacityExempt`
+  ([base-classes.md](base-classes.md)): a key absent from `.grants` inherits the deployment's
+  default for that grant while an explicit `true`/`false` forces it ([the controller's kubeconfig
+  projection](../../../controller/docs/kubernetes/secrets-and-kubeconfig.md)). That is why an
+  authored `false` is carried rather than dropped, and why a non-boolean value is refused rather
+  than coerced ([manifest-validation.md](manifest-validation.md)).
 - On the worker's persisted registry an absent optional reads as the safe answer, so that a row
   written before the field existed degrades to it. `SessionEntry.was_working` and
   `SessionEntry.nudge_queued` both read as "no" when absent, so such a row, or one whose evidence

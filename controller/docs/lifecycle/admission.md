@@ -16,6 +16,8 @@ the environments occupying a slot there, and refuses once that count has reached
 - **reset** applies the gate, because it ends in a running pod. A `stopped` env holds no slot —
   neither term below is true of it, its pod being gone is what `stopped` derives from — so this
   gates a genuine new slot rather than opening a backdoor around `maxEnvironments`.
+- **A capacity-exempt env** holds no slot at all and is admitted to start, restart and reset on any
+  count (D290, below). Its create is counted like any other.
 - **A scheduled timer run's start** is held to a higher cap, `maxEnvironments` plus
   `timers.overflowSlots` (D283, below). Every other start, create and reset is held to
   `maxEnvironments`.
@@ -32,7 +34,7 @@ lies about its memory.
 
 ## The timer overflow allowance (D283)
 
-`check_admission(exclude_env_id=…, overflow=…)` takes `overflow=True` for a scheduled timer run's
+`check_admission(env=…, overflow=…)` takes `overflow=True` for a scheduled timer run's
 start only — `EnvironmentService.start(env_id, overflow_timer=<timer id>)`, which the prompt runner
 passes for a run naming its scheduled timer
 ([runs.md](../timers/runs.md#a-scheduled-run-may-start-above-the-cap-on-a-lease-d283)). The cap that
@@ -44,17 +46,19 @@ the cap a scheduled run takes an ordinary slot, and its pod carries no lease: th
 above the cap, not a budget of their own, so a timer run below the cap still uses up a slot the
 operator's next start would have had.
 
-Which environments occupy a slot is unchanged: the allowance is on the cap comparison, never in
-`_occupies_a_slot`. A leased env is counted like any other, and the lease only says how many of the
+Which environments occupy a slot is unchanged: the allowance is on the cap comparison, never in the
+slot count itself. A leased env is counted like any other, and the lease only says how many of the
 counted envs sit above the cap: an env occupying a slot whose live pod carries the lease is one
 `overflowEnvironments` counts (`_slot_counts_on`, below). The overflow is judged per node, against
-that node's own cap.
+that node's own cap. A capacity-exempt env's start is never an overflow start, so its pod carries no
+lease, and a lease an exempt env's pod does carry is not in `overflowEnvironments` (D290).
 
 ## A slot is held by a counting status *or* a pod (D209)
 
-`_occupies_a_slot` is the one predicate, and the gate's per-node count, the `/capacity` view's own
-count and its committed-memory header total all go through it. An env occupies a slot when its
-**status** counts
+`_on_the_node` is the one predicate for which envs are on a node, and the gate's per-node count, the
+`/capacity` view's own count and its committed-memory header total all go through it; the slot
+count then leaves the capacity-exempt envs out (D290, below). An env is on the node — and, unless it
+is exempt, occupies a slot — when its **status** counts
 (`EnvStatus.counts_against_admission`: `provisioning | starting | running`) **or** it holds a **pod
 object** — either term, not both. The pod term takes any pod whatever its phase: Running, Pending,
 Terminating and a Failed corpse alike, since `Environment.pod` is non-null exactly when the watch
@@ -72,11 +76,56 @@ either term would alone.
 An env with a pod is attributed by that pod's `nodeName`; one without is attributed to the target
 node it is heading for.
 
+`_slot_counts_on` walks the store's envs once per node and returns all three figures the gate and
+`/capacity` report (`_NodeCounts`): the slot count, how many of those sit on a timer overflow slot,
+and the capacity-exempt envs on the node beside them.
+
 The stricter count bites the automated callers too, and that is accepted rather than bypassed: the
 boot [upgrade roll](upgrade-roll-failures.md#at-the-cap-a-refusal-takes-the-rest-of-the-pass-with-it)
 and the stuck-env pass's automatic bring-back ([stuck-env.md](stuck-env.md)) both re-check admission per
 env, so envs neither of them touches can refuse the starts they issue. Each records the refusal on
 the env it refused rather than working around it.
+
+## A capacity-exempt env holds no slot (D290)
+
+An env whose `.kubecoder/config.yaml` sets `capabilities.capacityExempt: true` stands outside its
+node's count. Some environments use almost no memory and must always be startable, even at a full
+node; the exemption is how such a project says so. `_slot_counts_on` leaves an exempt env out of
+the slot count whatever its status or pod, and `check_admission(env=…)` returns before the count
+comparison when the admitted `env` is exempt. So its start, restart and reset are never refused at
+the cap — nor are the boot upgrade roll's and the stuck-env pass's restarts of it, which reach the
+gate through `start()`. The exemption skips the **count** only: the no-cap check runs first, so on a
+node with no `nodes` entry an exempt env is refused like any other (D140, below) — a configuration
+fault, not a full node.
+
+**The repository's own word, read off its checkout.** The flag the gate reads is
+`Environment.capabilities.capacityExempt.enabled`, which the store projects from the env's
+**current** on-disk manifest (`ManifestCapabilities.capacity_exempt`), the way it reads the
+`fleetAdmin` ask — so an edit to the key applies to the gate from the next read, with no restart.
+No list of exempt projects lives in the controller config. The file must be there for the env to be
+exempt: a manifest-less env — recovery mode, or a `config.yaml` absent or invalid — reads `false`
+and is counted.
+
+**Create is not exempt.** `create()` gates with no `env` — before the environment exists and before
+the bring-up clones the checkout that would carry the key — so a create is counted like any other,
+and an exempt project's first environment is refused at a full node.
+
+**No count of its own.** Exempt envs are not bounded at all: they are meant to be small and always
+on, and sizing `maxEnvironments` for everything else is the operator's job. They are reported
+beside the count instead — `exemptEnvironments` on the at-cap refusal and on `/capacity` counts the
+exempt envs on the node by the same status-or-pod rule and attribution as the slot count, none of
+them in `runningEnvironments`. The admitted env the gate excludes from that walk is never exempt,
+since an exempt one returned before it.
+
+**It never wants a slot.** The early return answers "not an overflow start", so a scheduled timer
+run that starts an exempt env takes no overflow slot and its pod carries no lease (D283, above); and
+the prompt runner's first-in, first-out wait (D284) never makes such a run give way, nor lets it
+hold a waiting run back
+([runs.md](../timers/runs.md#a-scheduled-run-waits-for-a-slot-first-in-first-out-d284)).
+
+**Its memory still counts.** An exempt env's live pod is memory the node really carries, so it is in
+`/capacity`'s `committedMemory` (below): the exemption is applied on top of `_on_the_node` for the
+slot count alone.
 
 ## The gate fails closed on an uncapped node (D140)
 
@@ -102,9 +151,10 @@ map against the live nodes. A node that *is* in the map is unaffected.
 The gate runs on the API thread, ahead of any metadata write and any scheduled work, so a refusal is
 a `409 admission-blocked` on the request itself and never an env left asynchronously in `error`. An
 **at-cap** refusal carries `node` / `runningEnvironments` / `maxEnvironments` /
-`overflowEnvironments` / `overflowSlots` extensions — `maxEnvironments` the node's own cap, whatever
-cap the refused start was held to — which is what lets the bot's card and `kc`'s refusal line render
-a capacity refusal naming the numbers, and the overflow in use, rather than a bare conflict. The
+`overflowEnvironments` / `overflowSlots` / `exemptEnvironments` extensions — `maxEnvironments` the
+node's own cap, whatever cap the refused start was held to — which is what lets the bot's card and
+`kc`'s refusal line render a capacity refusal naming the numbers, the overflow in use and the exempt
+envs beside the count, rather than a bare conflict. The
 slug catalog is [architecture/errors.md](../architecture/errors.md).
 
 Resolving the target node is a live node list, and it has one hard failure: when **no** node matches
@@ -118,11 +168,11 @@ request, and it fails create, start and reset alike, ahead of the cap comparison
 does — and the view carries that count and the node's cap beside them, so the screen and a refusal
 name the same numbers. Four kinds of figure:
 
-- **The admission figures are the gate's own.** `runningEnvironments` and `overflowEnvironments` are
-  `_slot_counts_on` over the view's node — the same call and the same predicate the gate refuses on,
-  never `len(environments)`, which counts pod-less rows too — and `maxEnvironments` is that node's
-  `nodes` entry, **null** when it carries none. Null is *no entry*, the state the gate refuses
-  closed on (D140), never an unlimited node; the count still answers. `overflowSlots` is
+- **The admission figures are the gate's own.** `runningEnvironments`, `overflowEnvironments` and
+  `exemptEnvironments` are `_slot_counts_on` over the view's node — the same call the gate refuses
+  on, never `len(environments)`, which counts pod-less rows too — and `maxEnvironments` is that
+  node's `nodes` entry, **null** when it carries none. Null is *no entry*, the state the gate
+  refuses closed on (D140), never an unlimited node; the count still answers. `overflowSlots` is
   `timers.overflowSlots`. The wire names are the ones the at-cap refusal's extensions carry, so
   nothing was coined for the view.
 - **Usage is measured**, from the aggregated `metrics.k8s.io` API. The header `usedMemory` is the
@@ -144,12 +194,13 @@ labels both name the node holding `zpool5`
 gate would compute, and `CapacityView.node` needs no second resolution of its own.
 
 Committed is read per env row and totalled separately, and the **header total** applies the same
-`_occupies_a_slot` predicate the gate does — one predicate for the slot and for the memory. A
-**row** reports its pod's spec whenever a pod exists, whatever the status, and holding that pod is
-itself a slot, so an env winding down contributes its committed memory for as long as its pod
-stands. An env with **no** pod has no spec to read: its row falls back to the profile's memory
-limit as a prospective size, and it never reaches the total — committed reports what the cluster
-holds, not what a start would ask for. That fallback is the dev container's limit alone
+`_on_the_node` predicate the gate's count does, without the exemption: a capacity-exempt env holds
+no slot, but its pod holds memory, so it is summed. A **row** reports its pod's spec whenever a pod
+exists, whatever the status, and holding that pod puts the env on the node, so an env winding down
+contributes its committed memory for as long as its pod stands. An env with **no** pod has no spec
+to read: its row falls back to the profile's memory limit as a prospective size, and it never
+reaches the total — committed reports what the cluster holds, not what a start would ask for. That
+fallback is the dev container's limit alone
 ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md)), so a row's committed figure grows
 when the env starts and its sidecars are counted too.
 

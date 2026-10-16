@@ -95,7 +95,7 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
   session in a tool sidecar sees and can signal the dev container's processes and vice-versa, like a
   single-machine dev box. It is what makes tool-container parity a full likeness rather than a
   filesystem one ([sidecars.md](sidecars.md)), and being pod-wide it is also the one parity property
-  a service sidecar gets.
+  every service sidecar gets — beside the `/work` mount a service's `mountWork` adds.
 - **`enableServiceLinks: false`** (D105) — the kubelet injects no Docker-link-style variables
   (`<SVCNAME>_SERVICE_HOST`, `<SVCNAME>_PORT`, `<SVCNAME>_PORT_8080_TCP*`) for in-namespace Services.
   Nothing in KubeCoder reads them — the parts talk REST over DNS — so they are pure clutter that

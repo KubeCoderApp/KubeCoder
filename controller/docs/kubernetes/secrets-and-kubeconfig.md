@@ -115,8 +115,8 @@ declaration — `controllerConfig.kubeconfigs`, a list with one entry per file:
   verbatim and rendered into the env's CLAUDE.md ([env-configmap.md](env-configmap.md));
 - **`grant`** — optional `{name, default}`: the `capabilities.<name>` key an env's manifest opts in
   or out of, and what an env that says nothing gets. The name may not be one the manifest's
-  `capabilities` declares as a field of its own (`github` and `fleetAdmin`) — a manifest writing that
-  key sets the field, so no env could ever override the grant.
+  `capabilities` declares as a field of its own (`github`, `fleetAdmin` and `capacityExempt`) — a
+  manifest writing that key sets the field, so no env could ever override the grant.
 
 The controller names no file, no catalog key and no cluster of its own (D217,
 [toolchain-scope.md](../../../docs/conventions/toolchain-scope.md)), and the list defaults to

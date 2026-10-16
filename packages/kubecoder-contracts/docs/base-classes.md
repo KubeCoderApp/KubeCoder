@@ -17,12 +17,12 @@ ignored.
 in plain lowercase YAML, so this base sets `extra="forbid"` + `populate_by_name=True` and
 deliberately installs **no** alias generator. Its fields are used exactly as declared.
 
-`ManifestCapabilities` is the one model that reopens it, with `model_config = ConfigDict(extra="allow")`.
-Past its declared fields — `github` and `fleetAdmin`, KubeCoder's own built-ins — the block's keys
-are the deployment's kubeconfig **grants** (D085), named by `controllerConfig.kubeconfigs` entries —
-a set this package cannot see, so it cannot close over it. Declaring a field here is what makes a
-capability a built-in rather than a grant: the controller reserves the declared aliases against
-grant names, so no deployment can claim one.
+`ManifestCapabilities` is the one model that reopens it, with `model_config =
+ConfigDict(extra="allow")`. Past its declared fields — `github`, `fleetAdmin` and `capacityExempt`,
+KubeCoder's own built-ins — the block's keys are the deployment's kubeconfig **grants** (D085),
+named by `controllerConfig.kubeconfigs` entries — a set this package cannot see, so it cannot close
+over it. Declaring a field here is what makes a capability a built-in rather than a grant: the
+controller reserves the declared aliases against grant names, so no deployment can claim one.
 `.grants` returns the authored keys as a `dict[str, bool]`; what a grant key may hold, and who
 refuses a name no deployment declares, is [manifest-validation.md](manifest-validation.md).
 

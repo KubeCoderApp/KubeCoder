@@ -78,7 +78,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   `enabled` rather than presence is their switch (D219), the image-builder block and its required
   `executorFlags` (D199), the `exposure` block's own place in the file, and the startup guards.
 - [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
-  YAML with per-env `dataPath` (D029/D065), the `secrets:` map a service entry may declare and the
+  YAML with per-env `dataPath` (D029/D065) and the `mountWork` key that gives one `/work` (D289),
+  the `secrets:` map a service entry may declare and the
   capability-ungated sidecar projection it gets (D196), toolchains and the manifest's `{use:}`
   selector (D115), the load-time validators, and `description` (operator-facing) vs `instructions`
   (agent-facing, D183).
@@ -101,10 +102,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   off the tree together, and the lock-ordering rule that makes the gate's short lock a leaf.
 - [lifecycle/admission.md](lifecycle/admission.md) — the per-node environment **count** cap (D066,
   the successor to summed memory D013), the one predicate for which envs occupy a slot — a counting
-  status **or** a pod (D209) — a scheduled timer run's overflow allowance above the cap (D283), the
+  status **or** a pod (D209) — the capacity-exempt env that holds none and whose create is still
+  counted (D290), a scheduled timer run's overflow allowance above the cap (D283), the
   fail-closed refusal on a node with no cap entry (D140), refusals as a synchronous 409 (D023),
-  `/capacity` as a measured-usage + committed-limits view carrying the gate's own count-against-cap
-  and overflow figures (D190) — and why its node needs no resolution of its
+  `/capacity` as a measured-usage + committed-limits view carrying the gate's own count-against-cap,
+  overflow and exempt figures (D190) — and why its node needs no resolution of its
   own — and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about
   a repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up
@@ -248,7 +250,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   mounts and which are shared onward, its two conditional dev-only ones (the builder socket and the
   memory-backed sshd volume) and the `secretFiles` one shared onward, shared runtime scratch, where
   its `/tmp` sticky bit comes from and the exec sockets in it, service data, the shared-repo
-  overmounts (D122) and the three container classes that carry them, why no container holds a
+  overmounts (D122) and the four container classes that carry them, why no container holds a
   Kubernetes credential (D136), and disjoint-by-construction volume names.
 - [kubernetes/home-and-overlays.md](kubernetes/home-and-overlays.md) — the home stack as mounted: the
   three tiers and which dirs persist (D096/D115), the per-pod `.kube` the kubeconfigs land inside and
@@ -260,10 +262,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   secrets and plain values every env's dev container receives and the repo's precedence over them
   (D275, D280), the
   `KUBECODER_*` block
-  projected natively onto tool sidecars and how an existing env picks it up (D181), and the trust
-  boundary that draws.
+  projected natively onto tool sidecars and how an existing env picks it up (D181), the env id
+  alone on a service sidecar, and the trust boundary that draws.
 - [kubernetes/sidecars.md](kubernetes/sidecars.md) — sidecar composition and the init order: service
-  sidecars as raw container YAML (D029), the two tool-sidecar authoring forms (D078/D115) and the
+  sidecars as raw container YAML (D029) and what is composed onto them — `/work` for a `mountWork`
+  service, the env id on every one (D289) — the two tool-sidecar authoring forms (D078/D115) and the
   controller-authored exec-daemon command neither of them declares, tool-container parity (D117),
   the samba sidecar, and the image-builder sidecar (D199) — its two-key gate, its two-mount set and
   the `workingDir` pin that survives `--cleanup`.

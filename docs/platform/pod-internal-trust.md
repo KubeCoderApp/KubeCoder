@@ -23,7 +23,7 @@ container:
 | --- | :---: | :---: | :---: | :---: | :---: |
 | dev | ✓ | the manifest's, the deployment-wide ones, plus `GH_TOKEN` | ✓ | ✓ | ✓ |
 | tool / toolchain sidecar | ✓ | the manifest's `secretFiles`, as files | ✓ | ✓ | — |
-| catalog service sidecar | — | its own entry's `secrets:` | — | — | — |
+| catalog service sidecar | — | its own entry's `secrets:` | — | its entry's `mountWork` | — |
 | image-builder sidecar | — | — | — | — | — |
 | Samba sidecar | — | — | — | ✓ | — |
 | init containers | — | — | — | — | — |
@@ -45,7 +45,10 @@ reaches neither node disk nor a third-party image's mount namespace.
   ([pod-env.md](../../controller/docs/kubernetes/pod-env.md#the-kubecoder_-platform-block-on-tool-sidecars-d181)).
   Service, image-builder, Samba and init containers receive none, and `cexec` forwards none either —
   its env mirror drops the whole `KUBECODER_` prefix
-  ([cexec-env-mirror.md](../../worker/docs/cexec-env-mirror.md)).
+  ([cexec-env-mirror.md](../../worker/docs/cexec-env-mirror.md)). A service sidecar carries
+  `KUBECODER_ENVIRONMENT_ID` alone — the environment's id, an identifier rather than a credential —
+  and a catalog entry may declare no other `KUBECODER_` name (D289,
+  [sidecars.md](../../controller/docs/kubernetes/sidecars.md#a-service-may-mount-work-and-every-service-learns-its-env-id-d289)).
 - **The `fleetAdmin` pair** — the adapter endpoint and its bearer — reaches the **dev container
   only**, even though every tool sidecar carries the `KUBECODER_` block above: Claude runs nowhere
   else ([fleet-admin.md](fleet-admin.md)).
@@ -60,13 +63,16 @@ reaches neither node disk nor a third-party image's mount namespace.
   ESO catalog. That declaration is the operator's, in the chart, and is **not** gated on the
   selecting environment's `capabilities` — so a service entry naming `github-rw` hands its sidecar a
   GitHub write token in an environment whose own `capabilities.github` is `none`. What bounds it is
-  the operator's curation of the catalog, and the fact that a service sidecar is the container with
-  the least of everything else. The Samba sidecar carries its own dedicated single-key SMB credential
+  the operator's curation of the catalog, and the fact that a service sidecar holds no token and no
+  shared home. The Samba sidecar carries its own dedicated single-key SMB credential
   and nothing else.
 - **The shared home and `/work`** go to the dev container and the tool/toolchain sidecars, because a
   `cexec` into a tool sidecar is meant to look like the dev box (D117). Samba takes `/work` without
-  the home, as root; catalog service sidecars mount neither, only their own data volume. A project's
-  shared-repo clones ride the `/work` column wherever it is ticked
+  the home, as root. A catalog service sidecar mounts no home, and `/work` only where its catalog
+  entry sets `mountWork` — the operator's call, as its `secrets:` are — beside its own data volume.
+  A flagged service reads and writes every checkout, so its image's blast radius takes in the whole
+  source tree; one left unflagged sees none of it. A project's shared-repo clones ride the `/work`
+  column wherever it is ticked or flagged
   ([mounts.md](../../controller/docs/kubernetes/mounts.md)).
 - **The image-builder sidecar holds none of it, `/work` included.** Its whole mount set is the worker
   ImageVolume and its own socket `emptyDir`, so the work dataset is not in its mount namespace at any

@@ -23,19 +23,44 @@ a native sidecar, and k8s holds each init container until the preceding one repo
 ## Service sidecars are raw container YAML (D029)
 
 A catalog `ServiceConfig.container` is a raw Kubernetes container spec. The composer copies it,
-defaults `name` to the catalog key, sets `restartPolicy: Always`, appends the data mount when the
-entry declares a `dataPath` ([mounts.md](mounts.md)), and appends one `secretKeyRef` env var per
-entry in the catalog entry's own `secrets` map ([catalogs.md](../config/catalogs.md), D196) — after
-the container's authored `env`, so authoring order is preserved.
+defaults `name` to the catalog key, sets `restartPolicy: Always`, and composes onto it only what it
+owns ([catalogs.md](../config/catalogs.md)):
 
-Those declared secrets are the **only** thing the composer injects. A service sidecar gets **none**
-of the tool parity below — no home stack, no `HOME`, no `KUBECODER_*` block, no `envFrom`, no shared
-`/tmp` or `/run/user`, no `.local`, no `/dev/shm`, and no exec daemon, so it keeps its own image's
-command and is **not** a `cexec` target. It runs a real workload rather than idling, so hosting the
-daemon would mean supervising that workload rather than being it; `kubectl exec` from outside is how
-one is debugged. What still reaches it is what the pod spec sets pod-wide — `shareProcessNamespace`,
-and the env uid unless the entry's own `securityContext` overrides it
-([pod-composition.md](pod-composition.md)).
+- **mounts**, after any `volumeMounts` the catalog spec declares: `/work` read-write and each shared
+  repo's overmount inside it when the entry sets `mountWork` (D289, below), then the data mount when
+  the entry declares a `dataPath` ([mounts.md](mounts.md));
+- **env**: `KUBECODER_ENVIRONMENT_ID` first, then the container's authored `env`, then one
+  `secretKeyRef` env var per entry in the catalog entry's own `secrets` map (D196) — so authoring
+  order is preserved.
+
+A service sidecar gets **none** of the tool parity below but the `/work` mount `mountWork` adds — no
+home stack, no `HOME`, no token and no other member of the `KUBECODER_*` block, no `envFrom`, no
+shared `/tmp` or `/run/user`, no `.local`, no `/dev/shm`, no `/run/kubecoder`, and no exec daemon,
+so it keeps its own image's command and is **not** a `cexec` target. It runs a real workload rather
+than idling, so hosting the daemon would mean supervising that workload rather than being it;
+`kubectl exec` from outside is how one is debugged. What still reaches it is what the pod spec sets
+pod-wide — `shareProcessNamespace`, and the env uid unless the entry's own `securityContext`
+overrides it ([pod-composition.md](pod-composition.md)).
+
+### A service may mount `/work`, and every service learns its env id (D289)
+
+`mountWork` (default `false`) gives a service the environment's checkouts: the sidecar mounts the
+`work` volume at `/work` read-write, then `_shared_repo_mounts` overmounts each shared clone inside
+it — the samba sidecar's `/work`-only shape, and nothing else of tool parity. A service that works
+on the source tree on its environment's behalf, a sync daemon say, needs that tree; the operator,
+who curates the catalog, says which service may reach it. A raw catalog spec could already name the
+pod's `work` volume and the composer would copy it, but that volume name is internal, not a
+contract: nothing refuses it, and `mountWork` is the supported way. A toolchain has no such key —
+every tool sidecar mounts `/work` unconditionally, and a switch there could only break `cexec`,
+which runs in the caller's working directory under `/work`. What a flagged service writes there is
+owned by the pod-level uid, the dev user, unless the entry sets a `securityContext` user of its own.
+
+Every service sidecar, flagged or not, carries `KUBECODER_ENVIRONMENT_ID` as a plain value, so a
+service can name the environment it serves. It is the one platform variable a service holds — no
+control or self-action token, nothing else of the block — and no catalog entry can replace it or add
+another: a `KUBECODER_` name in a service's `container.env` or `secrets` refuses controller startup
+([config-model.md](../config/config-model.md)). `GET /catalog` says which services mount `/work`
+(`CatalogServiceView.mountWork`), and `kc catalog` prints a row for each that does.
 
 ## Tool sidecars come from two authoring forms (D078/D115)
 

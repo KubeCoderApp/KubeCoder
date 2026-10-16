@@ -162,8 +162,11 @@ also [an alert](#messages-the-bot-sends-on-its-own).
 If the node is full, the create is refused, and the refusal sits above the confirm — *Node X is at
 capacity (running/cap). Stop or delete an env, then try again.* While scheduled timer runs hold
 [overflow slots](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait) above the limit,
-the figures name them: *(9/8, 1 on a timer overflow slot)*. You stay in the flow, with **Yes, create**
-still there: free a slot and tap it again, or **« Back** to pick a different repository.
+the figures name them: *(9/8, 1 on a timer overflow slot)*, and they name the
+[capacity-exempt](../reference/config-yaml.md#capabilitiescapacityexempt) environments on the node,
+which the count leaves out: *(5/5, +2 exempt)*. A create is counted even for a project that is
+exempt. You stay in the flow, with **Yes, create** still there: free a slot and tap it again, or
+**« Back** to pick a different repository.
 
 A create is refused the same way when the node has no environment limit configured at all. Freeing a
 slot will not clear that one: the refusal names the node and the
@@ -454,13 +457,17 @@ node, the same pair a [refused create](#creating-an-environment) quotes. Memory 
 that decision, so a full node and a busy one are different things. While scheduled timer runs have
 started environments on [overflow
 slots](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait) above the limit, the line
-says how many: `Running environments: 9 / 8 (1 on a timer overflow slot)`.
+says how many: `Running environments: 9 / 8 (1 on a timer overflow slot)`. Environments whose
+project is [capacity-exempt](../reference/config-yaml.md#capabilitiescapacityexempt) hold no slot
+and are not in the count; while any is on the node the line names them after it: `Running
+environments: 5 / 5 (+2 exempt)`, or `Running environments: 9 / 8 (1 on a timer overflow slot, +2
+exempt)`.
 
-That count is not the number of lines below it. An environment holds a slot while it is
-provisioning, starting or running, and for as long as it has a pod at all — so a **stopped**
-environment is a line on this screen that costs the node nothing. Where the node has no limit
-configured, the line gives the count alone: there is no limit to state, and every create there is
-refused until one is added.
+That count is not the number of lines below it. An environment that is not exempt holds a slot
+while it is provisioning, starting or running, and for as long as it has a pod at all — so a
+**stopped** environment is a line on this screen that costs the node nothing. Where the node has no
+limit configured, the line gives the count without one: there is no limit to state, and every create
+there is refused until one is added.
 
 Then one line per environment — name, status, and memory — in the same order the
 [environment list](#the-environment-list-and-the-card) uses: by the name on the line, ignoring case

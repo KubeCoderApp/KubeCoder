@@ -49,8 +49,10 @@ curated operator-facing text, so it renders verbatim — with three exceptions.
 ## The three special cases
 
 - **`admission-blocked`** appends a concrete `Node X is at capacity (running/cap).` line when the
-  problem carries `node`, `runningEnvironments` and `maxEnvironments` — `(9/8, 1 on a timer overflow
-  slot)` while its `overflowEnvironments` is above 0, the capacity view's clause — and always
+  problem carries `node`, `runningEnvironments` and `maxEnvironments`, with the capacity view's
+  clauses after the figures, each while its extension is above 0 — `(9/8, 1 on a timer overflow
+  slot)` for `overflowEnvironments`, `(5/5, +2 exempt)` for `exemptEnvironments`, `(10/8, 2 on timer
+  overflow slots, +2 exempt)` for both; an extension the problem lacks adds no clause — and always
   appends `Stop or delete an env, then try again.` The gate's other refusal — a target node with no
   cap entry at all — carries `node` alone
   ([admission.md](../../../controller/docs/lifecycle/admission.md)), so it degrades to title plus

@@ -24,6 +24,10 @@ top-level manifest key rather than by a `tools:` selector
   **ephemeral** service: its writes land in the container layer and are lost on restart. Layout:
   [storage-and-metadata.md](../state/storage-and-metadata.md); the mounts:
   [mounts.md](../kubernetes/mounts.md).
+- **`mountWork`** — `false` unless set. `true` mounts the env's `/work` read-write, each shared
+  repo's overmount inside it, on the sidecar, and nothing else of tool parity comes with it
+  ([sidecars.md](../kubernetes/sidecars.md#a-service-may-mount-work-and-every-service-learns-its-env-id-d289),
+  D289). A toolchain has no such key: every tool sidecar mounts `/work`.
 - **`ports`** — `ServicePort` pairs of `port` plus an L4 `type` (default `tcp`). They are the
   catalog's declaration of what a port *is*: a repo exposes a service port by number, and the
   composer reads the type from here (`tcp` when the number is unlisted) to build the env Service's
@@ -64,7 +68,7 @@ turn into a per-environment bring-up failure, while the catalog is live where th
 — checking the key here would turn an operator's key removal into a controller that will not boot.
 
 Nothing about a service's secret declarations reaches `GET /catalog`: `CatalogServiceView` carries
-`name`/`description`/`ports` only (D182, D183).
+`name`/`description`/`ports` and `mountWork` only (D182, D183).
 
 ## Toolchains and the manifest's `{use:}` selector (D115)
 
@@ -80,11 +84,11 @@ per [home-and-overlays.md](../kubernetes/home-and-overlays.md). `ports` reuse `S
 resolved the same way, for the rare toolchain that listens.
 
 `GET /catalog` publishes `homeOverlays` and the container's `resources.limits.memory` on a toolchain
-entry, beside the three fields a service carries: both are what a repo author weighs before writing
-a `{use:}` selector — what the entry already supplies, so the repo need not declare the path itself,
-and the ceiling the sidecar will run under. Neither is a credential or an internal layout, so D182's
-exclusion list is unmoved (`CatalogServiceView` stays `name`/`description`/`ports`: both facts are
-the toolchain's).
+entry, beside the name, description and ports a service carries too: both are what a repo author
+weighs before writing a `{use:}` selector — what the entry already supplies, so the repo need not
+declare the path itself, and the ceiling the sidecar will run under. Neither is a credential or an
+internal layout, so D182's exclusion list is unmoved, and neither reaches `CatalogServiceView`: both
+facts are the toolchain's, as a service's `mountWork` is the service's.
 
 Its `container` is a raw k8s spec like a service's, with one carve-out: **a toolchain may not declare
 `command` or `args`.** The composer authors every tool sidecar's command itself — the exec daemon

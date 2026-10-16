@@ -1764,11 +1764,11 @@ class PodComposer:
         """Overmount each shared clone at ``/work/<path>`` (D122), over the per-env ``work``
         hostPath — the operator-chosen manifest ``path`` becomes visible as the project's ONE shared
         working tree. Carried by EVERY container class that mounts ``/work``: the dev container,
-        each tool/toolchain parity sidecar and the samba share, in each case after that container's
-        own ``/work`` mount, so the path resolves the checkout wherever ``/work`` is visible over
-        the empty dir the per-env ``work`` volume holds there. The volume (hostPath
-        ``<host>/<slug>/repos/<repo-slug>``) is added by :meth:`_volumes`; the clone is populated
-        before the pod starts (CT-06)."""
+        each tool/toolchain parity sidecar, the samba share and a ``mountWork`` catalog service, in
+        each case after that container's own ``/work`` mount, so the path resolves the checkout
+        wherever ``/work`` is visible over the empty dir the per-env ``work`` volume holds there.
+        The volume (hostPath ``<host>/<slug>/repos/<repo-slug>``) is added by :meth:`_volumes`; the
+        clone is populated before the pod starts (CT-06)."""
         return [
             {"name": _shared_repo_volume(slug), "mountPath": shared_repo_mount_path(path)}
             for path, slug, _url, _ref in normalized_shared_repos(

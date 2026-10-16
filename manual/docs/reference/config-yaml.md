@@ -46,7 +46,10 @@ wrote it — see [validation](#validation-and-where-the-errors-show-up).
 ## When an edit takes effect
 
 This is the half of the file that is not visible in the keys. An edit to `config.yaml` does **not**
-reach a running environment by itself, and there is exactly one thing that applies it.
+reach a running environment by itself, and there is exactly one thing that applies it. One key is
+the exception: [`capabilities.capacityExempt`](#capabilitiescapacityexempt) shapes nothing in the
+pod, and KubeCoder reads it from the checkout each time it decides whether the environment may
+start.
 
 ### A restart applies it — all of it
 
@@ -104,6 +107,7 @@ repos:
 capabilities:
   github: rw                # none | rw — `rw` projects a GitHub token into the environment
   fleetAdmin: true          # let this environment's agent drive the whole KubeCoder fleet. Default false
+  capacityExempt: true      # hold no slot under the node's environment cap. Default false
   <grant-name>: true        # a kubeconfig grant your deployment declares; absent = its default
 
 # Catalog services that run alongside your code, as sidecars in the same pod.
@@ -344,10 +348,38 @@ that one to whoever runs KubeCoder.
   `fleetAdmin` environment. There is no per-environment identity behind it, so nothing distinguishes
   one granted environment's actions from another's.
 
+#### `capabilities.capacityExempt`
+
+`true` | `false`, default `false`. It takes this project's environments out of the node's
+environment cap, [`nodes.<node>.maxEnvironments`](controller-yaml.md#nodes): an exempt environment
+holds no slot, and starting, restarting or resetting it is never refused because the node is full —
+nor is the restart a deploy gives it. It is for an environment that uses almost no memory and must
+always be startable.
+
+- **Creating an environment is not exempt.** The key is read from the environment's checkout, and a
+  new environment has none until it has been created, so a create counts against the cap like any
+  other and is refused at a full node.
+- **It covers the count, nothing else.** A node with no limit configured at all refuses an exempt
+  environment as it refuses every other.
+- **Exempt environments have no limit of their own.** They are left out of the count entirely, so
+  whoever sets `maxEnvironments` sizes it for the rest. The capacity views and the at-capacity
+  refusal name them beside the count: `Running environments: 5 / 5 (+2 exempt)`. Their memory is
+  still memory the node carries, and the committed-memory figure includes it.
+- **A scheduled [timer](../behavior/timers.md#starting-a-stopped-one) run needs no slot to start
+  one**: it does not queue behind runs waiting for a slot, and never takes an overflow slot for it.
+- **It applies without a restart.** KubeCoder reads the key from the environment's checkout on disk
+  each time it decides, so an edit there counts from that moment. A commit pushed elsewhere does
+  not: KubeCoder never pulls a checkout that exists, so the file in the environment's own checkout
+  has to carry the key.
+- **The file has to be there.** An environment whose `config.yaml` is missing or invalid, or one in
+  [recovery mode](../behavior/recovery-mode.md), is not exempt.
+- [`kc env describe`](cli/kc-env-describe.md) shows it as `capacity-exempt:` under
+  `capabilities:`.
+
 #### The kubeconfig grants
 
-Beside `github` and `fleetAdmin`, `capabilities` takes one key per **kubeconfig grant your
-deployment declares** —
+Beside `github`, `fleetAdmin` and `capacityExempt`, `capabilities` takes one key per **kubeconfig
+grant your deployment declares** —
 `<grant-name>: true` or `<grant-name>: false`. The names are not KubeCoder's and this manual cannot
 list them: each is declared by a [`kubeconfigs`](controller-yaml.md#kubeconfigs) entry in the
 deployment's controller config, next to the file that grant unlocks. Read that config, or ask
@@ -408,12 +440,15 @@ services:
 `expose` is what makes a service port reachable from **outside** the pod, on the environment's
 address. Inside the pod, a service is on `localhost` whether it is exposed or not.
 
-The names come from the deployment's [catalog](#names-that-come-from-the-catalog), and
-[`kc catalog`](cli/kc-catalog.md) lists them. Where the catalog gives a service a data folder, that
-data lives in the environment's own storage and survives a restart (a service the catalog declares
-no data folder for is ephemeral — its writes go with the pod). A name the catalog does not have
+The names come from the deployment's [catalog](#names-that-come-from-the-catalog), and [`kc
+catalog`](cli/kc-catalog.md) lists them. Where the catalog gives a service a data folder, that data
+lives in the environment's own storage and survives a restart (a service the catalog declares no
+data folder for is ephemeral — its writes go with the pod). A name the catalog does not have
 **refuses the file** ([a name the catalog does not have](#a-name-the-catalog-does-not-have)). A
-service you named **correctly** can refuse it too, for a reason that is not in this file at all —
+service sees your `/work` — shared repositories included — only where its catalog entry sets
+[`mountWork`](controller-yaml.md#services), and it can then read and write your checkouts; `kc
+catalog` shows `mounts /work read-write` under such a service. No other service sees `/work` at all.
+A service you named **correctly** can refuse it too, for a reason that is not in this file at all —
 see [a key the catalog is missing](#a-key-the-catalog-is-missing).
 
 Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the
@@ -961,9 +996,10 @@ The file is rejected in two places. Start here:
   another `env` name. A platform-owned name is **refused**, not quietly dropped — see [names you
   cannot use](#names-you-cannot-use).
 - `shmSize`, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
-- A [`capabilities`](#capabilities) key other than `github` and `fleetAdmin` is a **kubeconfig
-  grant**, and its value must be a boolean. A quoted `"true"` or a number there fails the file. *Which* names are
-  admissible is your deployment's, so that part is checked later — see below.
+- A [`capabilities`](#capabilities) key other than `github`, `fleetAdmin` and `capacityExempt` is a
+  **kubeconfig grant**, and its value must be a boolean. A quoted `"true"` or a number there fails
+  the file. *Which* names are admissible is your deployment's, so that part is checked later — see
+  below.
 - `sslOffload: true` is only valid on a `type: http` port.
 - `activationWrapper`, when present, must be a non-empty argv whose first element is not blank.
 - A `homeOverlays` entry must be a single home-relative directory name (no `/`, not absolute, not
@@ -1034,12 +1070,12 @@ gives every environment](../behavior/recovery-mode.md#what-a-recovery-environmen
 deployment's default profile. **Nothing you wrote applies** — no extra repositories, no services, no
 tool sidecars, no ports, no image builder, none of your `env`, `secrets`, `secretFiles`, `packages`,
 `setup` or `homeOverlays` — and the card reflects that, listing no services and no ports. It never
-grants **more** than you asked for either: a recovery environment's GitHub level is `none` and its
-fleet reach is off, whatever your file said and whatever the deployment defaults to, so
-[`kc env describe`](cli/kc-env-describe.md) never reports a credential the environment is not
-holding. Nothing under such an environment's own `/work` is offered for clean-up: with none of your
-`repos:` in effect, what is checked out there is what the environment is working in, not a leftover
-copy.
+grants **more** than you asked for either: a recovery environment's GitHub level is `none`, its
+fleet reach is off and it is not [capacity-exempt](#capabilitiescapacityexempt), whatever your file
+said and whatever the deployment defaults to, so [`kc env describe`](cli/kc-env-describe.md) never
+reports a credential the environment is not holding. Nothing under such an environment's own `/work`
+is offered for clean-up: with none of your `repos:` in effect, what is checked out there is what the
+environment is working in, not a leftover copy.
 
 Fix the file, then [**restart**](../behavior/restart.md) the environment, or Stop and Start it. The
 whole file was set aside when the pod was built, so only a new pod puts it back.

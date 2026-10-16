@@ -31,8 +31,8 @@ environments that were up with no pod left under them, and starts each one — n
 you to press. A **stopped** environment stays stopped and one already in `error` stays in `error`;
 only the ones that were actually running come back.
 
-**It tries once.** Those are ordinary [Starts](lifecycle.md#start), so there has to be room on the
-node for them. An environment the environment cap refuses reads `error` saying so — *the environment
+**It tries once.** Those are ordinary [Starts](lifecycle.md#start), held to the environment cap like
+any other. An environment the environment cap refuses reads `error` saying so — *the environment
 could not be brought back up* — and KubeCoder does not try a second time: Start it yourself once
 there is room. An environment whose start *is* accepted and then fails to build ends up in `error`
 the way any failed build does, carrying that build's own explanation.

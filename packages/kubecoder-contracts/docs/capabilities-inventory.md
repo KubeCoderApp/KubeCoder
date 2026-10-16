@@ -34,8 +34,9 @@ alone says what the block carries; the fixture records dispositions on top of it
 `capabilities:` is the one block `kc env describe` assembles from **two** sources. Three leaves —
 `github.level`, `fleetAdmin.enabled` and `samba.enabled` — are omitted from the self-read and still
 appear in the rundown, because the command reads those facts off the pod's own mounted env file
-instead ([env-describe.md](../../../worker/docs/env-describe.md)). Only the two lifecycle
-capabilities, code-tunnel and sshd, come off the wire.
+instead ([env-describe.md](../../../worker/docs/env-describe.md)). The two lifecycle
+capabilities, code-tunnel and sshd, come off the wire, and so does the capacity exemption, which no
+pod is composed from: the controller reads it from `config.yaml` as it stands now.
 
 Such a leaf carries a `composeTime` block on top of its `reason`:
 
@@ -76,10 +77,10 @@ until `kc env describe` carries it.
 ## What it does not catch
 
 **Values.** Each claimed slot is compared against its own source's sample, so an environment whose
-capabilities carry different values passes — only the field *set* is pinned. Today's three reshapes
+capabilities carry different values passes — only the field *set* is pinned. Today's four reshapes
 (`github.level` landing as a bare `github`, `samba.enabled` as a bare `samba`, `fleetAdmin.enabled`
-as a bare `fleetAdmin`) move a value without transforming it; one that transformed it would red here
-first and grow the fixture a field.
+as a bare `fleetAdmin`, `capacityExempt.enabled` as a bare `capacityExempt`) move a value without
+transforming it; one that transformed it would red here first and grow the fixture a field.
 
 Vacuity is guarded on both sides. The model half asserts both leaf sets non-empty and no duplicate
 `wirePath`, so the equality cannot be satisfied by an empty or self-shadowing set. The worker half

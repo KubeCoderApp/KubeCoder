@@ -159,7 +159,10 @@ When no environment is available, the run starts one. It takes the first environ
 order, that is `stopped`, in normal mode, has no [error](lifecycle.md#errors-and-warnings) recorded
 against it, and is not being started by another run. It is an ordinary
 [Start](lifecycle.md#start), held to the environment cap, so at a full node a run now and a prompt
-run are skipped for lack of capacity; a scheduled run gets the overflow slots and the wait below.
+run are skipped for lack of capacity; a scheduled run gets the overflow slots and the wait below. A
+[capacity-exempt](../reference/config-yaml.md#capabilitiescapacityexempt) environment needs no slot,
+so any run starts one even at a full node, and a scheduled run that does takes no overflow slot for
+it and does not queue behind runs waiting for one.
 
 The run then waits up to 15 minutes for the environment to come up and finish its setup, and checks
 it again as above. If something started working in it meanwhile, the run is skipped. When there is

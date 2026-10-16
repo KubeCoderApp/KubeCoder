@@ -1023,14 +1023,21 @@ nodes:
   that still has a pod on the node, whatever state it reads. What holds the node's memory is the
   pod, so that is what the cap follows — an environment in `error`, or one on its way down, keeps
   its slot until its pod is gone.
-- **A deploy's restarts are admitted the same way.** The roll a deploy fires
-  ([when an edit takes effect](#when-an-edit-takes-effect)) works through the node's environments one
-  after another, and each restart passes the gate exactly as a Start does, with no overflow slot. On
-  a node with no room to spare a restart can therefore be refused — because the cap here was lowered
-  below the number of environments on the node, or because an environment nobody is using is still
-  holding a pod there. A refused environment is left down and in `error`, saying so on its card; and
-  because the pod it just gave up takes a moment to go away, the environments behind it in the same
-  pass are normally refused with it. Free up room, then Start them again.
+- **A repository can exempt its environments** with
+  [`capabilities.capacityExempt`](config-yaml.md#capabilitiescapacityexempt). An exempt environment
+  holds no slot, and starting, restarting or resetting one is never refused for room; creating one
+  still is, because the key is read from a checkout a create has not made yet. Exempt environments
+  have no limit of their own, so size `maxEnvironments` for the rest. The refusal and the capacity
+  views name them beside the count: *5/5, +2 exempt*, or *9/8, 1 on a timer overflow slot, +2
+  exempt*. A node with no entry here refuses them like any other.
+- **A deploy's restarts are admitted the same way.** The roll a deploy fires ([when an edit takes
+  effect](#when-an-edit-takes-effect)) works through the node's environments one after another, and
+  each restart passes the gate exactly as a Start does, with no overflow slot. On a node with no
+  room to spare a restart of a counted environment can therefore be refused — because the cap here
+  was lowered below the number of environments on the node, or because an environment nobody is
+  using is still holding a pod there. A refused environment is left down and in `error`, saying so
+  on its card; and because the pod it just gave up takes a moment to go away, the environments
+  behind it in the same pass are normally refused with it. Free up room, then Start them again.
 - A node with **no entry here refuses everything** — creating, starting or resetting an environment
   there is turned away with a message naming the node and the `nodes.<node>.maxEnvironments` entry
   to add. The gate fails closed on purpose: it is the only capacity governor, so admitting on a
@@ -1083,7 +1090,7 @@ kubeconfigs:
 | `catalogKey` | **required** — the key of the **secret catalog** holding the file's contents. A DNS-1123 label: lowercase alphanumerics and `-`, starting and ending alphanumeric, at most 63 characters |
 | `description` | **required** — what this file grants, in your own words |
 | `grant` | optional — the capability a repository opts in or out of. Absent = every environment gets the file |
-| `grant.name` | **required** in a `grant` — the `capabilities.<name>` key a repository writes. Anything but `github` and `fleetAdmin`, which are repository capabilities of KubeCoder's own |
+| `grant.name` | **required** in a `grant` — the `capabilities.<name>` key a repository writes. Anything but `github`, `fleetAdmin` and `capacityExempt`, which are repository capabilities of KubeCoder's own |
 | `grant.default` | what an environment that says nothing gets. Default `false` |
 
 **Who gets a file.** An entry with no `grant` is projected into every environment and nothing a
@@ -1113,13 +1120,14 @@ is currently granted the file — see [what this file defines](#what-this-file-d
 
 **What start-up checks about this block.** Three shape rules: a `file` must be a bare file name, so
 that it lands in `~/.kube` and nowhere else; a `catalogKey` must be a DNS-1123 label, because it
-becomes the name of the pod volume the file is mounted from; and a `grant.name` may not be
-`github` or `fleetAdmin` — a repository parses either as the KubeCoder capability of that name
+becomes the name of the pod volume the file is mounted from; and a `grant.name` may not be `github`,
+`fleetAdmin` or `capacityExempt` — a repository parses each as the KubeCoder capability of that name
 ([`capabilities.github`](config-yaml.md#capabilitiesgithub),
-[`capabilities.fleetAdmin`](config-yaml.md#capabilitiesfleetadmin)), so an entry behind one could
-never be granted or refused by a repository and would sit on its `default` forever. And two uniqueness rules: no two
-entries may declare the same `file`, and no two may declare the same `catalogKey`. Every offending
-entry is listed at once.
+[`capabilities.fleetAdmin`](config-yaml.md#capabilitiesfleetadmin),
+[`capabilities.capacityExempt`](config-yaml.md#capabilitiescapacityexempt)), so an entry behind one
+could never be granted or refused by a repository and would sit on its `default` forever. And two
+uniqueness rules: no two entries may declare the same `file`, and no two may declare the same
+`catalogKey`. Every offending entry is listed at once.
 
 ### `sshd`
 
@@ -1216,7 +1224,8 @@ default.
   slot. A run that has to start a stopped environment first sends its prompt only once the
   environment is up, and the timeout starts then.
 - **`overflowSlots` and `queueMinutes` are for scheduled runs only.** A run now and a prompt run
-  are held to `maxEnvironments` and skipped at once at a full node.
+  are held to `maxEnvironments` and skipped at once at a full node — unless the environment they
+  would start is [capacity-exempt](config-yaml.md#capabilitiescapacityexempt), which needs no slot.
 - **An overflow slot is not a budget for timers.** Below the cap a scheduled run takes an ordinary
   slot like any other start; the overflow slots are used only once the node is full. An environment
   started on one is always stopped when its run ends, whoever is using it. The whole behavior, the

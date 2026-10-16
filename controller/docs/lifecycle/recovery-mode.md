@@ -88,6 +88,9 @@ not read at all:
 - **`capabilities.fleetAdmin.enabled` is `false`**, and no gap warning rides with it: the floor pod
   was composed from no manifest, so the env is not asking
   ([fleet-admin.md](../../../docs/platform/fleet-admin.md)).
+- **`capabilities.capacityExempt.enabled` is `false`**: there is no manifest to read the key from,
+  so a recovery env counts against its node's cap like any other
+  ([admission.md](admission.md#a-capacity-exempt-env-holds-no-slot-d290)).
 - **`capabilities.github` is `none`**, the grant the floor pod was actually composed with. The
   projection's grant is **two-way, not three**: a manifest it could read answers it, and every
   manifest-less env is `none`. Nothing re-derives a level from deployment configuration, so no

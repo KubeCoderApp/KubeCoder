@@ -109,7 +109,7 @@ around. Eight names, seven of them the repo's own:
 | each `secrets` **value** | the live catalog key set |
 | each `secretFiles` key | the live catalog key set |
 | the catalog key `capabilities.github`'s level needs | the live catalog key set |
-| every `capabilities` key but the built-ins `github` and `fleetAdmin` | the grant names `config.kubeconfigs` declares |
+| every `capabilities` key but the built-ins `github`, `fleetAdmin` and `capacityExempt` | the grant names `config.kubeconfigs` declares |
 | each catalog key a **selected service's own** entry declares (D196) | the live catalog key set |
 
 The last row is the one the operator's file does not spell out: selecting the service is what makes
@@ -124,12 +124,13 @@ as its `secrets` ([secrets.md](../../../docs/conventions/secrets.md), D176). A `
 names no key and reaches nothing.
 
 **A `capabilities` grant name is the deployment's**, declared by a `controllerConfig.kubeconfigs`
-entry and never one of `ManifestCapabilities`' own fields — `github` and `fleetAdmin`, KubeCoder's
-built-ins — which the config load refuses as a grant name ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). That set lives where
-the contracts package cannot see it, so `capabilities` is the one manifest model left open and a
-typo'd grant name is caught here rather than at parse — refused with the names this deployment does
-declare listed, or `none` where it declares no grant at all. Silently ignoring an unknown key is what
-that buys out: the env would come up without the access its file asks for and say nothing about why.
+entry and never one of `ManifestCapabilities`' own fields — `github`, `fleetAdmin` and
+`capacityExempt`, KubeCoder's built-ins — which the config load refuses as a grant name
+([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). That set lives where the
+contracts package cannot see it, so `capabilities` is the one manifest model left open and a typo'd
+grant name is caught here rather than at parse — refused with the names this deployment does declare
+listed, or `none` where it declares no grant at all. Silently ignoring an unknown key is what that
+buys out: the env would come up without the access its file asks for and say nothing about why.
 
 **One refusal names every miss.** The misses accumulate into one joined `ManifestInvalid`, so a file
 with three dangling names is fixed in one edit rather than one restart per name. That message is read

@@ -22,8 +22,9 @@ effort — and a label naming the run in log lines and in another run's judged d
    environment that has come available serves it at once. Waiting runs claim a freed slot first in,
    first out: a run with a stopped candidate to start does not start it while a run waiting longer
    has one too, and a scheduled run that would start one while such a run waits joins the back of
-   the queue instead. A run whose wait runs out is ``skipped / no-capacity``. A run now and a prompt
-   run never wait.
+   the queue instead. A capacity-exempt candidate holds no slot, so a run starting one gives way to
+   no waiting run, and no waiting run gives way to it. A run whose wait runs out is
+   ``skipped / no-capacity``. A run now and a prompt run never wait.
 
    **A scheduled run whose timer is deleted** before one of its attempts, the first included, ends
    ``skipped / no-capacity`` at that attempt, ahead of its pick: it starts nothing and sends

@@ -54,7 +54,9 @@ already puts at or above the node's own cap is an **overflow start**, and its po
 the annotation `kubecoder.local/overflow-lease`, whose value is the timer's id
 ([pod-composition.md](../kubernetes/pod-composition.md#the-pods-controller-internal-annotations)).
 The slots are overflow, not a budget of their own: below the cap a scheduled run's start takes an
-ordinary slot and its pod carries no lease.
+ordinary slot and its pod carries no lease. A capacity-exempt environment's start takes no slot at
+all: the gate admits it on any count and never as an overflow start, so its pod carries no lease
+either ([admission.md](../lifecycle/admission.md#a-capacity-exempt-env-holds-no-slot-d290)).
 
 **The lease keeps the slots free for timers.** An environment whose pod carries it is always stopped
 when a run on it ends — the forced stop, below — whoever has moved into it meanwhile. Nothing warns
@@ -84,11 +86,13 @@ finds no stopped candidate to start keeps waiting, since an environment may stil
 
 **First in, first out orders the claim on a freed slot, and nothing else.** `_waiting` lists the
 waiting runs, longest-waiting first, and each run's `wants_slot` records whether its last attempt
-found a stopped candidate. A run that waits does not start a candidate while a run ahead of it in
-`_waiting` wants a slot (`_behind`); a newly fired scheduled run in that case joins the back of the
-queue instead of taking the free slot. A waiting run whose own project's environment comes
-available takes it at once, behind nobody. A newly fired run with nothing to pick and nothing to
-start is still `skipped / in-use` at once.
+found a stopped candidate that would hold a slot — one that is not capacity-exempt. A run that waits
+does not start such a candidate while a run ahead of it in `_waiting` wants a slot (`_behind`); a
+newly fired scheduled run in that case joins the back of the queue instead of taking the free slot.
+A waiting run whose own project's environment comes available takes it at once, behind nobody, and
+so does a run whose stopped candidate is capacity-exempt: it wants no slot, so it starts that
+candidate without giving way, and no waiting run gives way to it. A newly fired run with nothing to
+pick and nothing to start is still `skipped / in-use` at once.
 
 The wait does not count toward `timers.runTimeoutMinutes`, which starts at the send. The run counts
 as running while it waits, so an occurrence due meanwhile is consumed as an overlap; a controller
@@ -146,7 +150,8 @@ returns, whatever the ending. `_claims` is touched on the event loop only.
 ## Starting a stopped one
 
 When `_pick` finds nothing, `_pick_stopped` claims the first candidate it may start, still under the
-lock. That candidate must be `stopped`, in `normal` mode and unclaimed, with no recorded error. The
+lock, and hands back the candidate itself, so the caller can read whether it is capacity-exempt.
+That candidate must be `stopped`, in `normal` mode and unclaimed, with no recorded error. The
 error is read off the record (`MetadataStore.read(...).has_error`), because a stopped env derives no
 `running` to imply there is none.
 

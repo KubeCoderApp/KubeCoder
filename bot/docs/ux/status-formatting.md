@@ -130,10 +130,14 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   `Environments:` because the env-row section header below already reads the latter, and the
   collision would invite reading the numerator as the row count. It is a **header** line, not part
   of the env section, so a node with no envs still states its pair where that section is omitted.
-  While `overflow_environments` is above 0 — environments a scheduled timer run started on an
-  overflow slot above the cap — the line adds `(1 on a timer overflow slot)` or `(N on timer
-  overflow slots)` (`_on_overflow`), so a count above the cap reads as intended: `Running
-  environments: 9 / 8 (1 on a timer overflow slot)`. At 0 it reads as before.
+  A parenthetical after the count, `_beside_the_count`'s, carries up to two clauses, each only while
+  its figure is above 0: how many of the counted environments a scheduled timer run started on an
+  overflow slot above the cap (`overflow_environments`) — `1 on a timer overflow slot` or `N on
+  timer overflow slots`, so a count above the cap reads as intended — then how many capacity-exempt
+  environments are on the node outside the count (`exempt_environments`), `+N exempt`. So `Running
+  environments: 5 / 5 (+2 exempt)` and `Running environments: 9 / 8 (1 on a timer overflow slot, +2
+  exempt)`; with both at 0 there is no parenthetical. An uncapped line carries it after the bare
+  count the same way.
 - **The capacity percentage.** The usage line's share of the node is not a wire field:
   `_percent_tail` computes it from the two parsed quantities, at one decimal. It returns an empty
   tail — leaving the line its figures alone — when either quantity is unparseable or the allocatable

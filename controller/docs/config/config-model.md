@@ -106,15 +106,15 @@ it. Two things follow:
   `409 capability-unavailable` is the right answer to an env config carrying no such block.
 - **The env `capabilities` object is live state and deployment switches, not a profile listing** —
   `codeTunnel.enabled` / `autoStart` / `state` / `url`, `github.level`, `fleetAdmin.enabled`,
-  `samba` (D170) and `sshd`.
+  `capacityExempt.enabled`, `samba` (D170) and `sshd`.
   `ProfileItem` on `GET /profiles` carries no capability array, and no
   entry here is a value-free boolean: `codeTunnel.enabled` and `sshd.enabled` mirror their
   deployment switches on samba's terms, and neither is the whole block — the worker-derived `state`
   and the projected `url` ride beside them.
 
 Two unrelated things share the word and are untouched: the **manifest's** own `capabilities` (the
-github level and the `fleetAdmin` switch, plus the deployment's kubeconfig grants, D085) and the
-**worker's** capability routes.
+github level and the `fleetAdmin` and `capacityExempt` switches, plus the deployment's kubeconfig
+grants, D085) and the **worker's** capability routes.
 
 ## The Samba block (D139)
 
@@ -215,20 +215,24 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   never requested. A disabled block with no keys is the resting default and refuses nothing.
 - **`assert_service_secret_env_names`** — a catalog service's `secrets` key becomes its sidecar's
   env-var name verbatim, so it must be a valid POSIX environment-variable name and must not repeat a
-  name that entry's own `container.env` already declares ([catalogs.md](catalogs.md), D196). The
-  collision rule exists because the API server does not catch it: the composer appends the
-  `secretKeyRef`s after the authored `env`, and a container carrying one name twice is accepted with
-  the last entry winning, silently replacing the authored value. The same guard is where a service's
-  `container.env` gets its **only** shape check: a service `container` is a raw unvalidated dict
-  (D029), unlike a toolchain's, whose model validates the list itself ([catalogs.md](catalogs.md)),
-  so an entry that is not a mapping — a bare scalar where the chart meant a name/value pair — carries
-  no name for the collision rule to read. It is refused and quoted in the message rather than
-  surfacing as an `AttributeError` traceback. That walk covers **every** service, not only the ones
-  declaring `secrets`, because the `container.env` read always did. Offenders accumulate per rule. The
-  catalog **key** the name maps to carries no shape rule at all, and is deliberately not checked
-  here: the catalog is live where this load is not, so a key the live catalog lacks refuses the
-  environments selecting that service, never the controller's own startup
-  ([manifest-guards.md](../lifecycle/manifest-guards.md)).
+  name that entry's own `container.env` already declares ([catalogs.md](catalogs.md), D196). Neither
+  a `secrets` key nor a `container.env` name may carry the `KUBECODER_` prefix (D106): the composer
+  sets `KUBECODER_ENVIRONMENT_ID` on every service sidecar, and that is the one platform variable a
+  service holds, so a catalog entry can neither replace it, duplicate it, nor add another
+  ([sidecars.md](../kubernetes/sidecars.md#a-service-may-mount-work-and-every-service-learns-its-env-id-d289),
+  D289). The collision rule exists because the API server does not catch it: the composer appends
+  the `secretKeyRef`s after the authored `env`, and a container carrying one name twice is accepted
+  with the last entry winning, silently replacing the authored value. The same guard is where a
+  service's `container.env` gets its **only** shape check: a service `container` is a raw
+  unvalidated dict (D029), unlike a toolchain's, whose model validates the list itself
+  ([catalogs.md](catalogs.md)), so an entry that is not a mapping — a bare scalar where the chart
+  meant a name/value pair — carries no name for the collision rule to read. It is refused and quoted
+  in the message rather than surfacing as an `AttributeError` traceback. That walk covers **every**
+  service, not only the ones declaring `secrets`, because the `container.env` read always did.
+  Offenders accumulate per rule. The catalog **key** the name maps to carries no shape rule at all,
+  and is deliberately not checked here: the catalog is live where this load is not, so a key the
+  live catalog lacks refuses the environments selecting that service, never the controller's own
+  startup ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 - **`assert_deployment_env_names`** — a deployment-wide `env` or `secrets` name becomes an env-var
   name on every env's dev container verbatim, so it must be a valid POSIX name, must not be
   platform-owned — the rule `assert_profile_env_names` applies, because these entries sit below the
@@ -245,21 +249,21 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   refuses startup rather than minting an untappable tunnel link or handing the env pod a base URL it
   cannot dial.
 - **A `kubeconfigs` entry names one file, one volume and no reserved grant** (D085) — each `file`
-  must be a bare name (no `/`, and neither `""`, `.` nor `..`), each `catalogKey` a DNS-1123 label of
-  at most 63 characters — `DNS1123_LABEL`, the one shared shape `podcomposer` also checks its own
+  must be a bare name (no `/`, and neither `""`, `.` nor `..`), each `catalogKey` a DNS-1123 label
+  of at most 63 characters — `DNS1123_LABEL`, the one shared shape `podcomposer` also checks its own
   derived names against, unbounded in itself so each caller pairs it with its own ≤63
   ([mounts.md](../kubernetes/mounts.md)) — no two entries may repeat a `file` or a `catalogKey`, and
   a `grant.name` may not be one of the fields `ManifestCapabilities` declares (`github`, and
-  `fleetAdmin` under either spelling — the reserved set is derived from the model's own field names
-  and aliases rather than written out, so a built-in added there tomorrow is reserved here with no
-  edit). Every offence in the list
-  accumulates into one message. The rules are what composition and the manifest need of the list:
-  an entry becomes a pod volume named after its catalog key **verbatim** and a subPath mount at
-  `~/.kube/<file>`, so a repeat or a key that is no legal volume name composes a pod the API server
-  refuses on every environment, and a separator in `file` mounts outside `~/.kube`; and a manifest
-  writing `capabilities.github` or `capabilities.fleetAdmin` sets that declared field rather than a
-  free-form grant, so an entry granted under a reserved name could never be overridden and would sit
-  on its deployment `default` forever — refused at load, where the deployment's own declaration is at fault
+  `fleetAdmin` and `capacityExempt` under either spelling — the reserved set is derived from the
+  model's own field names and aliases rather than written out, so a built-in added there tomorrow is
+  reserved here with no edit). Every offence in the list accumulates into one message. The rules are
+  what composition and the manifest need of the list: an entry becomes a pod volume named after its
+  catalog key **verbatim** and a subPath mount at `~/.kube/<file>`, so a repeat or a key that is no
+  legal volume name composes a pod the API server refuses on every environment, and a separator in
+  `file` mounts outside `~/.kube`; and a manifest writing a built-in such as `capabilities.github`
+  sets that declared field rather than a free-form grant, so an entry granted under a reserved name
+  could never be overridden and would sit on its deployment `default` forever — refused at load,
+  where the deployment's own declaration is at fault
   ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
 - **`github.cloneHost` is a bare host name** (D135) — a scheme, a path separator or whitespace
   refuses startup. Every reader concatenates it into `https://<host>/`, so a value carrying any of

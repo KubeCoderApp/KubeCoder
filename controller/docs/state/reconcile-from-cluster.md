@@ -89,10 +89,12 @@ fields: each block's `state` and `url` ride beside them from source 4, so a bloc
 "composed" and "up" and a consumer needs no reachability gate of its own
 ([ssh-transport.md](../../../docs/platform/ssh-transport.md)).
 
-Its two neighbours in `Capabilities` come from elsewhere and must not be assimilated to it, and both
-read the manifest: `github`, and `fleetAdmin`, which reads it **and** this deployment's own adapter
-reference — the resolved answer, so an env that asked on a deployment that can hand it none projects
-`false` here and takes the gap warning instead ([issues-channel.md](issues-channel.md)). The github
+Its neighbours that read the manifest come from elsewhere and must not be assimilated to it:
+`github`; `fleetAdmin`, which reads it **and** this deployment's own adapter reference — the
+resolved answer, so an env that asked on a deployment that can hand it none projects `false` here
+and takes the gap warning instead ([issues-channel.md](issues-channel.md)); and `capacityExempt`,
+the manifest's key alone with no deployment half, `false` on every manifest-less env
+([admission.md](../lifecycle/admission.md#a-capacity-exempt-env-holds-no-slot-d290)). The github
 grant is **two-way**: a manifest source 2 could read answers it,
 and every manifest-less env projects `none`. That is exact
 for an env in [recovery mode](../lifecycle/recovery-mode.md), whose floor pod was composed at

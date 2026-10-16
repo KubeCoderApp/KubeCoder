@@ -1,11 +1,11 @@
 # `kc env describe` — the per-env rundown
 
-`kc env describe` is the read-only command an agent runs to learn what its environment is and what it
-can do (D186). It **joins two halves, split by nature rather than by convenience**: every fact the
-pod was *composed* with comes off the pod's own mounted `env.json`, and only what the controller
-alone knows is self-read — that, and the repos the environment declares. Beside that self-read it
-makes one more read, the controller's image drift, which only ever adds a warning
-([below](#the-image-warning-a-container-on-an-older-digest)).
+`kc env describe` is the read-only command an agent runs to learn what its environment is and what
+it can do (D186). It **joins two halves, split by nature rather than by convenience**: every fact
+the pod was *composed* with comes off the pod's own mounted `env.json`, and only what the controller
+alone knows is self-read — that, and the repos the environment declares and its capacity exemption.
+Beside that self-read it makes one more read, the controller's image drift, which only ever adds a
+warning ([below](#the-image-warning-a-container-on-an-older-digest)).
 
 That split is what makes the rundown a uniform picture of **this pod**. The env ConfigMap is written
 only immediately before the pod that mounts it is created (D260,
@@ -14,7 +14,7 @@ projection re-reads the repo's `.kubecoder/config.yaml` on every read
 ([reconcile-from-cluster.md](../../controller/docs/state/reconcile-from-cluster.md), D045). So a
 config edit still waiting on a restart reaches the fleet-facing surfaces at once and this command's
 picture of the pod not at all: it reports what is running, never what is merely written down. The
-**declared repos** are the one block that reports the file instead, and they say so
+**declared repos** and the **capacity exemption** report the file instead
 ([below](#the-declared-repos-configyaml-as-it-stands-now)).
 
 ## The compose-time half: the pod's own `env.json`
@@ -85,13 +85,21 @@ projects it one-to-one: one `{url, dir, shared, ref}` entry per repo, the **prim
 **absolute in-pod checkout directory**, never the file's relative `path`; for a shared repo it is
 where the pod mounts the project's clone. `ref` is `null` where the file names none.
 
-This is the one block that is **not** a picture of this pod. The controller reads the list live off
+This block is **not** a picture of this pod, and neither is the capacity exemption below. The
+controller reads the list live off
 `config.yaml` on every read, so it answers "does this environment check out `github.com/o/r`?" the
 moment the file says so: after an edit it **runs ahead of the restart** that applies it, and can
 name a repo the pod does not check out yet — or no longer name one it still does. It is deliberately
 not the pod's composed `repoDirs`, which is what the remote project commands fan out over
 ([api/surface-3.md](api/surface-3.md)); in that window the two may differ. An environment with no
 readable `config.yaml` — recovery mode included — lists its primary repo alone.
+
+The **capacity exemption** — the self-read's `capabilities.capacityExempt.enabled` — is the same
+kind of fact. The controller resolves it from `config.yaml` as it stands now and composes no pod
+from it, so it is the value the admission gate applies at this moment, and an edit to the key shows
+from the next run with no restart
+([admission.md](../../controller/docs/lifecycle/admission.md#a-capacity-exempt-env-holds-no-slot-d290)).
+An environment with no readable `config.yaml` reads it `false`.
 
 ## The config.yaml warning: changed since startup
 
@@ -130,7 +138,8 @@ and last the `repos:` block — one line per repo, its `dir` and `url` followed 
 note carrying whichever of the two applies. `fleet-admin` renders as a bare `enabled`/`disabled` —
 composition already resolved the environment's ask against what the deployment can hand it, so one
 word is the whole answer
-([fleet-admin.md](../../docs/platform/fleet-admin.md)). The two worker-derived capabilities —
+([fleet-admin.md](../../docs/platform/fleet-admin.md)). `capacity-exempt`, on the line after it, is
+a bare `enabled`/`disabled` too. The two worker-derived capabilities —
 code-tunnel and sshd — share one projection, a
 lifecycle state plus the controller's https link where the snapshot carries one, so they render
 identically and `(none)` means the controller sent no such block at all. For sshd that is distinct
@@ -139,10 +148,11 @@ deliberately not decoded: the state already answers the in-pod reader's question
 would be two switches for one capability.
 
 `capabilities:` splits **leaf by leaf** across the two sources — the three composed grants off the
-file, the two lifecycle states off the wire — and each leaf's disposition, where it lands in both
-forms and which source supplies it, is recorded in a fixture shared with the contracts package, with
-a gate holding the command to it: a capability the contract gains cannot
-quietly stop appearing here, and neither form may carry anything the fixture does not claim
+file, the capacity exemption and the two lifecycle states off the wire — and each leaf's
+disposition, where it lands in both forms and which source supplies it, is recorded in a fixture
+shared with the contracts package, with a gate holding the command to it: a capability the contract
+gains cannot quietly stop appearing here, and neither form may carry anything the fixture does not
+claim
 ([capabilities-inventory.md](../../packages/kubecoder-contracts/docs/capabilities-inventory.md)).
 
 The three joined sections are the tool/service blurbs, the composed services with their state, and

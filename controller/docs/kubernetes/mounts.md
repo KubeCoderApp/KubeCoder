@@ -33,7 +33,8 @@ Four are shared onward. Every tool sidecar mounts `/work` identically, `/run/kub
 tool prompt can still read it — the worker ImageVolume read-only at the same `/opt/kubecoder/bin`,
 which is where its exec daemon comes from, and the env ConfigMap at the same `/etc/kubecoder`, byte
 for byte the dev container's mount, so the activation map a `cexec` resolves a target against is
-readable from inside a sidecar too ([sidecars.md](sidecars.md)). The vsix volume, `state`,
+readable from inside a sidecar too ([sidecars.md](sidecars.md)). A catalog service that sets
+`mountWork` takes `/work` as well, and none of the other three. The vsix volume, `state`,
 `/etc/claude-code` and the first two conditional mounts below reach nothing else.
 
 Two more reach the dev container and nothing else, each on its own condition.
@@ -106,14 +107,15 @@ hostPath-mounted at `/work/<path>`, an overmount on top of the per-env `work` vo
 the project then sees one working tree at the path the manifest chose. An ordinary extra clones in
 place under `work/<path>` and gets no overmount.
 
-**Three container classes carry the overmount**, each right after its own `/work` mount, off one
-derivation: the dev container, every tool/toolchain parity sidecar, and the samba share
-([sidecars.md](sidecars.md)). Wherever `/work` resolves to the env's tree, `/work/<path>` resolves
-to the shared checkout — a `cexec` into a sidecar and a browse over SMB see what the dev container
-sees. Without the overmount that path falls through to the per-env `work` volume, which holds
-nothing there: a shared repo is cloned outside every env's `work/`. A catalog service sidecar and the
-image-builder sidecar compose no `/work` at all — the builder's exact two-mount set is what makes a
-shared checkout unreachable from a build ([sidecars.md](sidecars.md)).
+**Four container classes carry the overmount**, each right after its own `/work` mount, off one
+derivation: the dev container, every tool/toolchain parity sidecar, the samba share, and a catalog
+service that sets `mountWork` ([sidecars.md](sidecars.md)). Wherever `/work` resolves to the env's
+tree, `/work/<path>` resolves to the shared checkout — a `cexec` into a sidecar and a browse over
+SMB see what the dev container sees. Without the overmount that path falls through to the per-env
+`work` volume, which holds nothing there: a shared repo is cloned outside every env's `work/`. A
+catalog service sidecar without `mountWork` and the image-builder sidecar compose no `/work` at all
+— the builder's exact two-mount set is what makes a shared checkout unreachable from a build
+([sidecars.md](sidecars.md)).
 
 `<repo-slug>` comes from `gitclient.repo_slug`, the same derivation the clone side uses, so the mount
 source is exactly the folder the controller populated; the clone is fully populated before the pod

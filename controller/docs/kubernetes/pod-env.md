@@ -1,8 +1,10 @@
 # Environment variables on the composed containers
 
-What the controller projects as `env` onto the dev container and onto tool sidecars. Two builders own
-it — `_dev_env` and `_tool_sidecar_env` — and between them they decide what a process in the pod can
-see without asking the control plane. The naming rule every KubeCoder-owned variable follows is
+What the controller projects as `env` onto the dev container and onto tool sidecars. Two builders
+own it — `_dev_env` and `_tool_sidecar_env` — and between them they decide what a process in the pod
+can see without asking the control plane. A catalog service sidecar gets one platform variable, the
+env id, composed in `_service_sidecar` ([sidecars.md](sidecars.md)); the trust boundary below covers
+it. The naming rule every KubeCoder-owned variable follows is
 [env-var-naming.md](../../../docs/conventions/env-var-naming.md) (D106).
 
 ## The dev container's platform block
@@ -152,6 +154,10 @@ container does, set by the kubelet rather than smuggled in through a shell. Its 
   per-env control Secret the dev container gets. The kubelet resolves them in-pod, so no token value
   is copied into a ConfigMap or the pod spec and the pod's ServiceAccount gains no RBAC.
 
+The block is the tool sidecars' alone. A catalog service sidecar carries its first member,
+`KUBECODER_ENVIRONMENT_ID`, and none of the rest (D289,
+[sidecars.md](sidecars.md#a-service-may-mount-work-and-every-service-learns-its-env-id-d289)).
+
 Each member **overrides** an author-declared variable of the same name, and the override is
 **total**: every member is emitted unconditionally, so the set dropped from the tool's declared env
 always equals the set emitted. An author entry named like a block member can therefore never survive
@@ -189,8 +195,10 @@ every running env's tool sidecars holding the old URL until each pod is recreate
 ## The trust boundary this draws
 
 The control token and the platform identity reach the **dev container** and **tool sidecars**
-natively, kubelet-set, so nothing running in a container can spoof them; **service sidecars** and the
-**image-builder sidecar** receive no `KUBECODER_*` from the controller — the builder carries no `env`
-list at all — and are forwarded none by `cexec`, which drops the whole prefix from its env mirror. That is the sidecar-env half of the
-pod-internal trust model — the mirror's half is [cexec.md](../../../worker/docs/cexec.md) and the
-model's root topic is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md) (D136).
+natively, kubelet-set, so nothing running in a container can spoof them. A **service sidecar**
+receives the env id alone — no token, no other member of the block, and a catalog entry may declare
+no `KUBECODER_` name of its own — and the **image-builder sidecar** receives no `KUBECODER_*` at
+all, carrying no `env` list; neither is forwarded any by `cexec`, which drops the whole prefix from
+its env mirror. That is the sidecar-env half of the pod-internal trust model — the mirror's half is
+[cexec.md](../../../worker/docs/cexec.md) and the model's root topic is
+[pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md) (D136).

@@ -99,10 +99,11 @@ How messages and buttons read to the operator.
   rows and the Timers list and detail — and the minimal-emoji rule.
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single
   header line, the warning triangle that displaces a running env's ✅ on its card and its list row
-  alike, the word that is always the env's own status, the display-label fallback and where it is resolved, and
-  the value formatters (the session title and its no-fallback rule, relative age, `/work`-relative
-  cwd D087, capacity `Gi`, the capacity view's admission pair, its overflow clause and its uncapped
-  case, and the render-side capacity percentage with the cases that drop it entirely).
+  alike, the word that is always the env's own status, the display-label fallback and where it is
+  resolved, and the value formatters (the session title and its no-fallback rule, relative age,
+  `/work`-relative cwd D087, capacity `Gi`, the capacity view's admission pair, its overflow and
+  exempt clauses and its uncapped case, and the render-side capacity percentage with the cases that
+  drop it entirely).
 - [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
   three gates — plus the three alerts built from an env's snapshot: the repo-cleanup alert with its
