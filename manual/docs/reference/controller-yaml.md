@@ -114,6 +114,9 @@ start — logging the problem and exiting — when:
   name, or one that entry's own `container.env` already declares. The *key* it maps to is not
   checked here — the catalog is live where this file is read once at start-up, so a key the catalog
   does not hold refuses the environments selecting that service, never the controller's own start-up;
+- any service `container.env` entry or [`secrets`](#services) entry names a variable starting with
+  `KUBECODER_`. KubeCoder sets `KUBECODER_ENVIRONMENT_ID` on every service sidecar itself, and a
+  service gets no other variable with that prefix;
 - any service `container.env` entry is not a mapping — a bare value written where a `name`/`value`
   pair belongs. The message quotes the offending entry back at you, and every malformed entry across
   every service is listed at once;
@@ -200,9 +203,9 @@ Two things around this are easy to get wrong:
   composes an environment from the catalog it is holding, so a
   [restart](../behavior/restart.md) — or a Stop and a Start — hands that environment everything that
   has changed here since its pod was built: a profile's `mainContainer` image, resources, memory
-  limit and `env`, a service's `container` and its [`secrets`](#services), every toolchain's
-  `container` and its [`homeOverlays`](#toolchains), the [`kubeconfigs`](#kubeconfigs) it projects
-  and the grant defaults an environment does not override itself, the [`env`](#env) and
+  limit and `env`, a service's `container`, its [`secrets`](#services) and its `mountWork`, every
+  toolchain's `container` and its [`homeOverlays`](#toolchains), the [`kubeconfigs`](#kubeconfigs)
+  it projects and the grant defaults an environment does not override itself, the [`env`](#env) and
   [`secrets`](#secrets) every environment gets, and the [`sshd`](#sshd) keys that may log in to it.
 
     You will not normally have to do that, because the deploy that delivered the change already
@@ -267,6 +270,7 @@ services:
       resources:
         limits: { memory: 512Mi }     # REQUIRED
     dataPath: /var/lib/postgresql/data   # omit and the sidecar is ephemeral
+    mountWork: false                  # true = the sidecar mounts the env's /work read-write
     ports:
       - { port: 5432, type: tcp }
     secrets:                          # ENV_VAR -> secret-catalog key, handed to THIS sidecar
@@ -582,6 +586,7 @@ none to select.
 | --- | --- |
 | `container` | the sidecar as a **raw Kubernetes container spec**. **Required**, and it **must** carry `resources.limits.memory` |
 | `dataPath` | the in-container path this service's data folder is mounted at. Absent = the sidecar is **ephemeral** |
+| `mountWork` | `true` = the sidecar mounts the environment's `/work` read-write, shared repositories included. Default: `false` |
 | `ports` | a list of `{port, type}` records. Default: empty |
 | `secrets` | `ENV_VAR: <catalog key>` pairs handed to this sidecar as environment variables. Default: empty |
 | `description` | a short catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
@@ -612,11 +617,16 @@ Four things to know before writing one:
   would otherwise gate. Write a service's `secrets` as a deployment-wide grant, because that is what
   it is.
 - **The environment-variable name is checked at startup.** It must be a well-formed name (a letter
-  or `_`, then letters, digits and `_`), and it must not repeat a name the same entry's
-  `container.env` already declares — the projected reference would silently replace the value you
-  wrote there. Either mistake **refuses controller startup**. The catalog *key* is deliberately not
-  checked: the catalog is live where this file is read once, so an absent key is the per-environment
-  refusal above rather than a deploy that will not come up.
+  or `_`, then letters, digits and `_`), it must not start with `KUBECODER_`, and it must not repeat
+  a name the same entry's `container.env` already declares — the projected reference would silently
+  replace the value you wrote there. Any of these mistakes **refuses controller startup**. The
+  catalog *key* is deliberately not checked: the catalog is live where this file is read once, so an
+  absent key is the per-environment refusal above rather than a deploy that will not come up.
+
+**Every service learns which environment it serves.** KubeCoder sets `KUBECODER_ENVIRONMENT_ID`, the
+environment's id, on every service sidecar, with or without `mountWork`. It is the one `KUBECODER_`
+variable a service gets: none of KubeCoder's credentials reach a service, and a `KUBECODER_` name in
+an entry's `container.env` or `secrets` **refuses controller startup**.
 
 **`description` and `instructions` are different surfaces, and it is worth writing both.**
 `description` is the short answer to *"what is this thing?"* that an operator sees when they run
@@ -635,6 +645,22 @@ it.
 data folder in that environment's storage, named after the service's own catalog name, but the
 folder is only mounted into the sidecar when `dataPath` says where. A service with no `dataPath`
 writes into its container layer, so its data is lost on every pod restart.
+
+**`mountWork: true` gives a service the environment's checkouts.** The sidecar mounts the
+environment's `/work` read-write, the same tree the dev container works in, with every [shared
+repository](config-yaml.md#repos) at its own `/work/<path>` inside it. A file the service writes
+there is the file the dev container reads, and the other way round. The mount is all the key adds.
+The sidecar gets no home directory, no `HOME`, none of KubeCoder's credentials, and none of the other
+directories a [tool sidecar](config-yaml.md#the-variables-every-tool-sidecar-carries) shares with
+the dev container. Left at `false`, the default, the sidecar does not see `/work` at all.
+[`kc catalog`](cli/kc-catalog.md) shows `mounts /work read-write` under a service that sets it, so
+whoever selects the service can see that it reaches their checkout.
+
+**What a service writes under `/work` belongs to the dev user**, [`storage.homeUid`](#storage), which
+every container in the pod runs as, unless the entry's `container` sets a `securityContext` user of
+its own. A service that runs as root, as [an image that looks its user up by
+id](#how-the-file-is-parsed) needs, writes root-owned files there, which the dev user cannot then
+edit.
 
 **`ports` supplies types, not permissions.** A repository decides which of a service's ports are
 published outside the pod, with `expose:` in its own `services:` entry. This list only tells the
