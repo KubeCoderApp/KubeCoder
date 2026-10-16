@@ -321,8 +321,8 @@ class CapacityView(CamelModel):
     # Whole-node measured usage (NodeMetrics) — everything on the node, so it may exceed the env
     # rows' sum; null when the metrics API is unavailable (D190).
     used_memory: str | None = None
-    # Summed container limits over admission-counting envs with a live pod. Never null, and may
-    # exceed allocatableMemory — the count cap is a deliberate overcommit (D066/D124).
+    # Summed container limits over every env with a live pod, capacity-exempt ones included. Never
+    # null, and may exceed allocatableMemory — the count cap is a deliberate overcommit (D066/D124).
     committed_memory: str
     # The admission gate's own slot count on `node` (D066) — never the length of `environments`: a
     # stopped, pod-less env is a row here that holds no slot.
