@@ -336,6 +336,9 @@ class CapacityView(CamelModel):
     # The deployment's timers.overflowSlots — the slots above `max_environments` that only a
     # scheduled timer run may take.
     overflow_slots: int
+    # The capacity-exempt envs on `node` that would otherwise hold a slot: counted by the same
+    # status-or-pod rule, left out of `running_environments` (slice 246).
+    exempt_environments: int
     environments: list[CapacityEnvironment] = Field(default_factory=list)
 
 

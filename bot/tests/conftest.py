@@ -980,6 +980,7 @@ def admission_error() -> ControllerError:
         node="srvk8s4",
         runningEnvironments=5,
         overflowEnvironments=0,
+        exemptEnvironments=0,
         overflowSlots=0,
         maxEnvironments=5,
     )

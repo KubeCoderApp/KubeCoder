@@ -48,6 +48,7 @@ export interface CapacityView {
   maxEnvironments?: number | null;
   overflowEnvironments: number;
   overflowSlots: number;
+  exemptEnvironments: number;
   environments?: CapacityEnvironment[];
 }
 

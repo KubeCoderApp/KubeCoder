@@ -433,6 +433,7 @@ def test_problem_json_maps_to_controller_error() -> None:
                 "maxEnvironments": 5,
                 "overflowEnvironments": 1,
                 "overflowSlots": 2,
+                "exemptEnvironments": 3,
             },
             headers={"content-type": "application/problem+json"},
         )
@@ -445,11 +446,18 @@ def test_problem_json_maps_to_controller_error() -> None:
         assert exc.problem.type == "admission-blocked"
         extra = exc.problem.model_extra or {}
         assert {
-            k: extra[k] for k in ("maxEnvironments", "overflowEnvironments", "overflowSlots")
+            k: extra[k]
+            for k in (
+                "maxEnvironments",
+                "overflowEnvironments",
+                "overflowSlots",
+                "exemptEnvironments",
+            )
         } == {
             "maxEnvironments": 5,
             "overflowEnvironments": 1,
             "overflowSlots": 2,
+            "exemptEnvironments": 3,
         }
 
 

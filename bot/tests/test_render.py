@@ -268,6 +268,7 @@ def test_capacity_view_backs_out_to_home() -> None:  # 211 V04
         committed_memory="8Gi",
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[],
@@ -1913,6 +1914,7 @@ def test_capacity_view_maps_labels_with_env_id_fallback() -> None:  # TS-02-08
         committed_memory="56Gi",
         running_environments=2,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[
@@ -2612,6 +2614,7 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
                 committed_memory="56Gi",
                 running_environments=0,
                 overflow_environments=0,
+                exempt_environments=0,
                 overflow_slots=0,
                 max_environments=5,
                 environments=[],
@@ -3324,6 +3327,7 @@ def test_capacity_renders_the_operator_format() -> None:  # R3 / CT-03 / card #5
         committed_memory="56Gi",
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[
@@ -3362,6 +3366,7 @@ def _capacity_of(*env_ids: str) -> CapacityView:
         committed_memory="56Gi",
         running_environments=len(env_ids),
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[
@@ -3408,6 +3413,7 @@ def test_capacity_usage_unavailable_keeps_the_total_and_the_limits() -> None:  #
         committed_memory="56Gi",
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[
@@ -3438,6 +3444,7 @@ def test_capacity_never_states_the_node_wide_commitment() -> None:  # card #508
         committed_memory="90Gi",
         running_environments=0,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
     )
@@ -3463,6 +3470,7 @@ def test_capacity_states_the_wires_count_not_the_row_count() -> None:  # slice 1
         committed_memory="8Gi",
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[
@@ -3486,6 +3494,7 @@ def test_capacity_uncapped_node_renders_the_count_with_no_denominator() -> None:
         committed_memory="8Gi",
         running_environments=2,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
     )
     text = render.capacity_view(cap, {}).text
@@ -3504,6 +3513,7 @@ def test_capacity_zero_total_omits_the_percentage() -> None:  # CT-14
         committed_memory="4Gi",
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
     )
@@ -3521,6 +3531,7 @@ def test_capacity_zero_usage_is_a_measurement() -> None:  # CT-16
         committed_memory="8Gi",
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[
@@ -3563,6 +3574,7 @@ def test_capacity_normalises_mixed_source_units_to_gi() -> None:  # R10
         committed_memory="57344Mi",  # 56 Gi expressed in Mi
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[
@@ -3591,6 +3603,7 @@ def test_capacity_unparseable_memory_does_not_raise() -> None:  # R10 / CT-14
         committed_memory="56Gi",
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=5,
         environments=[
@@ -3625,35 +3638,75 @@ def test_refusal_admission_renders_capacity_numbers_and_hint() -> None:
 
 
 @pytest.mark.parametrize(
-    ("overflow", "line"),
+    ("running", "overflow", "exempt", "line"),
     [
-        (1, "Running environments: <b>9</b> / <b>8</b> (1 on a timer overflow slot)"),
-        (2, "Running environments: <b>9</b> / <b>8</b> (2 on timer overflow slots)"),
+        (9, 1, 0, "Running environments: <b>9</b> / <b>8</b> (1 on a timer overflow slot)"),
+        (9, 2, 0, "Running environments: <b>9</b> / <b>8</b> (2 on timer overflow slots)"),
+        # slice 246 V11: the exempt envs follow inside the same parentheses, the overflow clause
+        # worded as it is without them.
+        (5, 0, 2, "Running environments: <b>5</b> / <b>8</b> (+2 exempt)"),
+        (
+            9,
+            1,
+            2,
+            "Running environments: <b>9</b> / <b>8</b> (1 on a timer overflow slot, +2 exempt)",
+        ),
+        (
+            10,
+            2,
+            1,
+            "Running environments: <b>10</b> / <b>8</b> (2 on timer overflow slots, +1 exempt)",
+        ),
     ],
 )
-def test_capacity_line_names_the_overflow_in_use(overflow: int, line: str) -> None:  # 240 V13
+def test_capacity_line_names_the_overflow_and_the_exempt_envs(
+    running: int, overflow: int, exempt: int, line: str
+) -> None:  # 240 V13 / 246 V11
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
         committed_memory="56Gi",
-        running_environments=9,
+        running_environments=running,
         overflow_environments=overflow,
         overflow_slots=2,
+        exempt_environments=exempt,
         max_environments=8,
         environments=[],
     )
     assert line in render.capacity_view(cap, {}).text.splitlines()
 
 
+def test_capacity_line_reads_r11s_verbatim_exempt_line() -> None:  # 246 V11
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        committed_memory="56Gi",
+        running_environments=5,
+        overflow_environments=0,
+        overflow_slots=0,
+        exempt_environments=2,
+        max_environments=5,
+        environments=[],
+    )
+    lines = render.capacity_view(cap, {}).text.splitlines()
+    assert "Running environments: <b>5</b> / <b>5</b> (+2 exempt)" in lines
+
+
 @pytest.mark.parametrize(
-    ("overflow", "line"),
+    ("overflow", "exempt", "line"),
     [
-        (0, "Node <b>srvk8s4</b> is at capacity (8/8)."),
-        (1, "Node <b>srvk8s4</b> is at capacity (9/8, 1 on a timer overflow slot)."),
-        (2, "Node <b>srvk8s4</b> is at capacity (10/8, 2 on timer overflow slots)."),
+        (0, 0, "Node <b>srvk8s4</b> is at capacity (8/8)."),
+        (1, 0, "Node <b>srvk8s4</b> is at capacity (9/8, 1 on a timer overflow slot)."),
+        (2, 0, "Node <b>srvk8s4</b> is at capacity (10/8, 2 on timer overflow slots)."),
+        # slice 246 V11: the exempt envs after the overflow clause, inside the same parentheses.
+        (0, 2, "Node <b>srvk8s4</b> is at capacity (8/8, +2 exempt)."),
+        (1, 2, "Node <b>srvk8s4</b> is at capacity (9/8, 1 on a timer overflow slot, +2 exempt)."),
+        (2, 2, "Node <b>srvk8s4</b> is at capacity (10/8, 2 on timer overflow slots, +2 exempt)."),
     ],
 )
-def test_refusal_admission_names_the_overflow_in_use(overflow: int, line: str) -> None:  # 240 V13
+def test_refusal_admission_names_the_overflow_and_the_exempt_envs(
+    overflow: int, exempt: int, line: str
+) -> None:  # 240 V13 / 246 V11
     problem = Problem(
         type="admission-blocked",
         title="Node at capacity",
@@ -3663,8 +3716,43 @@ def test_refusal_admission_names_the_overflow_in_use(overflow: int, line: str) -
         maxEnvironments=8,
         overflowEnvironments=overflow,
         overflowSlots=2,
+        exemptEnvironments=exempt,
     )
-    assert line in render.refusal(problem).splitlines()
+    lines = render.refusal(problem).splitlines()
+    assert line in lines
+    assert lines[-1] == "Stop or delete an env, then try again."
+
+
+def test_refusal_admission_reads_r11s_verbatim_exempt_line() -> None:  # 246 V11
+    problem = Problem(
+        type="admission-blocked",
+        title="Node at capacity",
+        status=409,
+        node="srvk8s4",
+        runningEnvironments=5,
+        maxEnvironments=5,
+        overflowEnvironments=0,
+        overflowSlots=0,
+        exemptEnvironments=2,
+    )
+    assert "Node <b>srvk8s4</b> is at capacity (5/5, +2 exempt)." in render.refusal(problem)
+
+
+def test_refusal_admission_without_the_exempt_extension_reads_as_today() -> None:  # 246 V11
+    # A controller that predates the extension sends none: the line is the count and overflow alone.
+    problem = Problem(
+        type="admission-blocked",
+        title="Node at capacity",
+        status=409,
+        node="srvk8s4",
+        runningEnvironments=9,
+        maxEnvironments=8,
+        overflowEnvironments=1,
+        overflowSlots=2,
+    )
+    assert "Node <b>srvk8s4</b> is at capacity (9/8, 1 on a timer overflow slot)." in (
+        render.refusal(problem)
+    )
 
 
 def test_refusal_generic_uses_title_and_detail() -> None:

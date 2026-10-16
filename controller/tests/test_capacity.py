@@ -357,7 +357,8 @@ def test_running_exempt_envs_hold_no_slot(
     assert store.get("e-exempt-new").status.counts_against_admission
 
     assert service.check_admission() is False
-    assert service._slot_counts_on("srvk8s4") == (1, 0)
+    # …and each of the five is still an env on the node, reported beside the count.
+    assert service._slot_counts_on("srvk8s4") == (1, 0, 5)
 
 
 def test_a_create_is_held_to_the_count_whatever_the_exempt_envs(
@@ -385,6 +386,47 @@ def test_an_exempt_env_is_still_refused_on_an_uncapped_node(
         assert (problem.status, problem.type) == (409, "admission-blocked")
         assert problem.model_dump(by_alias=True)["node"] == "srvk8s4"
         assert "runningEnvironments" not in problem.model_dump(by_alias=True)
+
+
+def _exempt_beside_a_full_node(metadata_store: MetadataStore, cache: LiveCache) -> None:
+    """Beside whatever fills the node: two exempt envs on srvk8s4 — one of them on an overflow
+    lease from before its manifest set the key — and two that are not on it: one stopped with no
+    pod, one whose pod is on another node."""
+    write_env(metadata_store, "e-exempt", "pvginkel/X", manifest=EXEMPT_MANIFEST)
+    cache.set_pod("e-exempt", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    write_env(metadata_store, "e-exempt-leased", "pvginkel/X", manifest=EXEMPT_MANIFEST)
+    cache.set_pod(
+        "e-exempt-leased",
+        LivePod(phase="Running", ready=True, node_name="srvk8s4", overflow_lease="t-nightly"),
+    )
+    write_env(
+        metadata_store, "e-exempt-stopped", "pvginkel/X", op=EnvOp.stop, manifest=EXEMPT_MANIFEST
+    )
+    write_env(metadata_store, "e-exempt-elsewhere", "pvginkel/X", manifest=EXEMPT_MANIFEST)
+    cache.set_pod("e-exempt-elsewhere", LivePod(phase="Running", ready=True, node_name="srvk8s9"))
+
+
+def test_the_at_cap_refusal_reports_the_exempt_envs_beside_the_count(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V11: the refusal carries how many exempt envs on the node would otherwise hold a slot —
+    # neither in the count nor in the overflow in use, a lease notwithstanding.
+    service, _store, cache = _gate_service(_with_overflow(config, 2), settings, metadata_store)
+    for i in range(2):
+        write_env(metadata_store, f"e-run{i}", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+        cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    _exempt_beside_a_full_node(metadata_store, cache)
+
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission()
+
+    extra = exc.value.problem.model_dump(by_alias=True)
+    assert (
+        extra["runningEnvironments"],
+        extra["maxEnvironments"],
+        extra["overflowEnvironments"],
+        extra["exemptEnvironments"],
+    ) == (2, 2, 0, 2)
 
 
 def test_target_node_unmatched_raises(
@@ -780,6 +822,7 @@ def test_an_empty_node_reports_zero_against_its_cap(
 
     assert (view.running_environments, view.max_environments) == (0, 2)
     assert (view.overflow_environments, view.overflow_slots) == (0, 0)
+    assert view.exempt_environments == 0
 
 
 def test_the_view_reports_the_overflow_in_use_and_the_budget(
@@ -801,3 +844,22 @@ def test_the_view_reports_the_overflow_in_use_and_the_budget(
         view.overflow_environments,
         view.overflow_slots,
     ) == (3, 2, 1, 2)
+
+
+def test_the_view_reports_the_exempt_envs_beside_the_count(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V11: the same figure the at-cap refusal carries, from the same count — and the count it sits
+    # beside leaves every exempt env out.
+    service, _core, cache = _capacity_service(_with_overflow(config, 2), settings, metadata_store)
+    write_env(metadata_store, "e-run", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    cache.set_pod("e-run", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    _exempt_beside_a_full_node(metadata_store, cache)
+
+    view = service.capacity()
+
+    assert (
+        view.running_environments,
+        view.overflow_environments,
+        view.exempt_environments,
+    ) == (1, 0, 2)

@@ -649,6 +649,7 @@ def _sample_capacity_view(
         committed_memory="72Gi",
         running_environments=1,
         overflow_environments=0,
+        exempt_environments=0,
         overflow_slots=0,
         max_environments=cap,
         environments=[
@@ -668,6 +669,7 @@ def test_capacity_view_serialises_camel_case() -> None:
     assert data["committedMemory"] == "72Gi"
     assert data["runningEnvironments"] == 1
     assert data["maxEnvironments"] == 5
+    assert data["exemptEnvironments"] == 0
     row = data["environments"][0]
     assert row["committedMemory"] == "9Gi"
     assert row["usedMemory"] == "1200Mi"
@@ -679,12 +681,14 @@ def test_capacity_view_serialises_camel_case() -> None:
         "runningEnvironments",  # slice 155 R3
         "overflowEnvironments",  # slice 240
         "overflowSlots",  # slice 240
+        "exemptEnvironments",  # slice 246
     ],
 )
 def test_capacity_admission_figures_are_required(field: str) -> None:
     # The gate's figures are what the screen renders; a default would let a producer that never
-    # filled one report an empty node or no overflow, and the suite would stay green. So none has a
-    # default anywhere on its path — never softened for the rollout skew window.
+    # filled one report an empty node, no overflow or no exempt env, and the suite would stay
+    # green. So none has a default anywhere on its path — never softened for the rollout skew
+    # window.
     wire = _sample_capacity_view(used="21Gi", env_used=None).model_dump(by_alias=True)
     del wire[field]
     with pytest.raises(ValidationError):
@@ -731,6 +735,7 @@ def test_capacity_view_rejects_the_removed_fields() -> None:
                 "committedMemory": "72Gi",
                 "runningEnvironments": 0,
                 "overflowEnvironments": 0,
+                "exemptEnvironments": 0,
                 "overflowSlots": 0,
                 "runningTotalMemory": "56Gi",
                 "environments": [],

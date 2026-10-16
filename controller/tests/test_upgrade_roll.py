@@ -769,7 +769,7 @@ def test_a_refusal_refuses_every_env_behind_it_in_the_pass(
     # The largest bite of slice 144/R2's accepted exposure, and the one an operator meets first: on
     # a node AT its cap, the first refusal in a boot roll refuses every env behind it. The refused
     # env's pod is deleted but Terminating for its whole grace period, so it goes on costing a slot
-    # (`capacity._occupies_a_slot`) while the pass — milliseconds per env — walks the rest. Before
+    # (`capacity._on_the_node`) while the pass — milliseconds per env — walks the rest. Before
     # the union rule its `error` released the slot the instant it derived, and the envs behind it
     # rolled; now the whole pass lands in `error` awaiting a manual Start. That is D140's posture
     # working as ruled rather than a regression — every one of them is loud, under a bring-up op,

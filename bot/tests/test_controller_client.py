@@ -82,6 +82,7 @@ def test_problem_json_maps_to_controller_error() -> None:
                 "node": "srvk8s4",
                 "runningEnvironments": 5,
                 "overflowEnvironments": 0,
+                "exemptEnvironments": 0,
                 "overflowSlots": 0,
                 "maxEnvironments": 5,
             },

@@ -2054,22 +2054,32 @@ def _environment_count_line(cap: CapacityView) -> str:
 
     A node with no configured cap has no denominator to render (D140 — the gate refuses everything
     there, so the missing entry is a misconfiguration the refusal names, not a limit this screen can
-    state); the count still renders. While any environment sits on a timer overflow slot, the line
-    says how many (slice 240)."""
+    state); the count still renders. The parenthetical after it is :func:`_beside_the_count`'s."""
     count = f"Running environments: <b>{cap.running_environments}</b>"
     if cap.max_environments is not None:
         count = f"{count} / <b>{cap.max_environments}</b>"
-    if cap.overflow_environments:
-        count = f"{count} ({_on_overflow(cap.overflow_environments)})"
+    clauses = _beside_the_count(cap.overflow_environments, cap.exempt_environments)
+    if clauses:
+        count = f"{count} ({', '.join(clauses)})"
     return count
 
 
-def _on_overflow(count: int) -> str:
-    """How many of the node's environments sit on a timer overflow slot (slice 240) — the clause
-    the capacity line and the at-capacity refusal both carry while any overflow is in use."""
-    if count == 1:
-        return "1 on a timer overflow slot"
-    return f"{count} on timer overflow slots"
+def _beside_the_count(overflow: object, exempt: object) -> list[str]:
+    """The clauses the capacity line and the at-capacity refusal both carry inside the count's
+    parentheses: how many of the counted environments sit on a timer overflow slot (slice 240), then
+    how many capacity-exempt environments are on the node outside the count (slice 246) — each only
+    while it is above zero. A refusal's figures are problem extensions, ``None`` where the problem
+    carries none."""
+    clauses: list[str] = []
+    if overflow:
+        clauses.append(
+            "1 on a timer overflow slot"
+            if overflow == 1
+            else f"{esc(overflow)} on timer overflow slots"
+        )
+    if exempt:
+        clauses.append(f"+{esc(exempt)} exempt")
+    return clauses
 
 
 def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
@@ -2157,10 +2167,14 @@ def refusal(problem: Problem) -> str:
         running = extra.get("runningEnvironments")
         cap = extra.get("maxEnvironments")
         if node is not None and running is not None and cap is not None:
-            figures = f"{esc(running)}/{esc(cap)}"
-            overflow = extra.get("overflowEnvironments")
-            if overflow:
-                figures = f"{figures}, {_on_overflow(overflow)}"
+            figures = ", ".join(
+                [
+                    f"{esc(running)}/{esc(cap)}",
+                    *_beside_the_count(
+                        extra.get("overflowEnvironments"), extra.get("exemptEnvironments")
+                    ),
+                ]
+            )
             lines.append(f"Node <b>{esc(node)}</b> is at capacity ({figures}).")
         lines.append("Stop or delete an env, then try again.")
     elif problem.type == "name-conflict":

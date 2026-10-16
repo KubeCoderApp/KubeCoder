@@ -6,9 +6,10 @@ and this count is the only capacity governor — a deliberate overcommit. The ca
 controller config as a ``nodes`` map (``{srvk8s4: {maxEnvironments: 5}}``); the controller resolves
 which node an env lands on from the **zpool topology read off node metadata** (the node whose labels
 satisfy the configured env placement). On create/start the gate blocks when the target node already
-runs ``maxEnvironments`` (counted by :func:`_occupies_a_slot`), returning ``409 admission-blocked``.
-An env whose manifest sets ``capabilities.capacityExempt`` stands outside that count (slice 246): it
-holds no slot, and its start, restart and reset are admitted on any count.
+runs ``maxEnvironments`` (counted by :meth:`CapacityService._slot_counts_on`), returning
+``409 admission-blocked``. An env whose manifest sets ``capabilities.capacityExempt`` stands
+outside that count (slice 246): it holds no slot, and its start, restart and reset are admitted on
+any count. The at-cap refusal and the view report how many exempt envs are on the node beside it.
 
 The gate **fails closed** (D140): a target node carrying no ``maxEnvironments`` entry at all — a
 node-key typo, a node rename, a second labelled node — is refused with that same
@@ -23,14 +24,15 @@ native init/sidecar containers, falling back to the profile's limit for an env w
 figures gate nothing — the count does, and the view carries that count and the node's cap beside
 them (``runningEnvironments`` / ``maxEnvironments``), from the gate's own predicate rather than from
 the row list, with how many of those environments sit on a timer overflow slot and the overflow
-budget (``overflowEnvironments`` / ``overflowSlots``, slice 240). The two metrics reads are
+budget (``overflowEnvironments`` / ``overflowSlots``, slice 240), and how many capacity-exempt
+environments are on the node outside that count (``exemptEnvironments``). The two metrics reads are
 tolerant: unavailable, the usage fields degrade to ``null`` and the rest of the view still answers;
 the core-apiserver reads (the node read, the pod list) keep their failing posture.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 from kubecoder_contracts import CapacityEnvironment, CapacityView, Environment, ProblemType
 
@@ -57,10 +59,15 @@ def _on_the_node(env: Environment) -> bool:
     return env.status.counts_against_admission or env.pod is not None
 
 
-def _occupies_a_slot(env: Environment) -> bool:
-    """Whether ``env`` costs an admission slot: it is on the node (:func:`_on_the_node`) and not
-    capacity-exempt. An exempt env's pod still holds memory, which ``/capacity`` sums."""
-    return _on_the_node(env) and not env.capabilities.capacity_exempt.enabled
+class _NodeCounts(NamedTuple):
+    """The envs on one node (:func:`_on_the_node`), as the gate and ``/capacity`` report them."""
+
+    # The slot count: the envs on the node that are not capacity-exempt.
+    running: int
+    # How many of ``running`` sit on a timer overflow slot — their live pod carries the lease.
+    overflow: int
+    # The capacity-exempt envs on the node, which hold no slot.
+    exempt: int
 
 
 def _pod_committed_bytes(pod: Any) -> int:
@@ -119,26 +126,29 @@ class CapacityService:
             )
         return names[0]
 
-    def _slot_counts_on(
-        self, node_name: str, *, exclude_env_id: str | None = None
-    ) -> tuple[int, int]:
-        """How many slot-occupying envs (:func:`_occupies_a_slot`) are on ``node_name``, and how
-        many of those sit on a timer overflow slot — their live pod carries the overflow lease. An
+    def _slot_counts_on(self, node_name: str, *, exclude_env_id: str | None = None) -> _NodeCounts:
+        """The envs on ``node_name`` (:func:`_on_the_node`), split into the slot count — the envs
+        that are not capacity-exempt — and the exempt ones, with how many of the slot count sit on
+        a timer overflow slot. An exempt env's overflow lease is not counted: it holds no slot. An
         env with a pod is attributed by that pod's nodeName; one without (still provisioning) is
         attributed to the placement target node it is heading for."""
         running = 0
         overflow = 0
+        exempt = 0
         for env in self._store.list().items:
-            if env.env_id == exclude_env_id or not _occupies_a_slot(env):
+            if env.env_id == exclude_env_id or not _on_the_node(env):
                 continue
             effective = env.pod.node_name if env.pod and env.pod.node_name else node_name
             if effective != node_name:
+                continue
+            if env.capabilities.capacity_exempt.enabled:
+                exempt += 1
                 continue
             running += 1
             live = self._store.live_pod(env.env_id)
             if live is not None and live.overflow_lease is not None:
                 overflow += 1
-        return running, overflow
+        return _NodeCounts(running, overflow, exempt)
 
     # --- admission gate (count cap) ----------------------------------------------------
 
@@ -173,27 +183,26 @@ class CapacityService:
             )
         if env is not None and env.capabilities.capacity_exempt.enabled:
             return False
-        running, in_overflow = self._slot_counts_on(
-            node, exclude_env_id=None if env is None else env.env_id
-        )
+        counts = self._slot_counts_on(node, exclude_env_id=None if env is None else env.env_id)
         overflow_slots = self._config.timers.overflow_slots
         cap = limit.max_environments
         if overflow:
             cap += overflow_slots
-        if running >= cap:
+        if counts.running >= cap:
             raise ProblemException(
                 409,
                 ProblemType.admission_blocked,
                 f"node {node} is at its environment limit",
                 extensions={
                     "node": node,
-                    "runningEnvironments": running,
+                    "runningEnvironments": counts.running,
                     "maxEnvironments": limit.max_environments,
-                    "overflowEnvironments": in_overflow,
+                    "overflowEnvironments": counts.overflow,
                     "overflowSlots": overflow_slots,
+                    "exemptEnvironments": counts.exempt,
                 },
             )
-        return running >= limit.max_environments
+        return counts.running >= limit.max_environments
 
     # --- /capacity (measured memory view — gates nothing, D190) ------------------------
 
@@ -253,15 +262,16 @@ class CapacityService:
         # which counts pod-less rows too) and the cap it is measured against, absent when the node
         # carries no entry (D140).
         limit = self._config.nodes.get(node)
-        running, in_overflow = self._slot_counts_on(node)
+        counts = self._slot_counts_on(node)
         return CapacityView(
             node=node,
             allocatable_memory=format_quantity(allocatable),
             used_memory=None if node_used is None else format_quantity(node_used),
             committed_memory=format_quantity(committed_total),
-            running_environments=running,
+            running_environments=counts.running,
             max_environments=None if limit is None else limit.max_environments,
-            overflow_environments=in_overflow,
+            overflow_environments=counts.overflow,
             overflow_slots=self._config.timers.overflow_slots,
+            exempt_environments=counts.exempt,
             environments=environments,
         )

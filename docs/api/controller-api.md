@@ -437,11 +437,13 @@ Synchronous validation, in order; each refuses with **no env created**:
    node's counted environments have reached its configured `maxEnvironments` — a per-node **count**
    cap, not a memory sum (env pods are composed with a 0 memory request, so the count is the only
    capacity governor — [D124](../../../KubeCoderSpecs/decisions.md#d124)); extensions `node`, `runningEnvironments`,
-   `maxEnvironments`, `overflowEnvironments` and `overflowSlots`. `maxEnvironments` is the node's
-   own cap even when a scheduled timer run's start is refused past its overflow allowance
-   ([How a timer runs](#how-a-timer-runs)); `overflowEnvironments` is how many of the counted
-   environments sit on a timer overflow slot — their pod carries the overflow lease — and
-   `overflowSlots` is the deployment's `timers.overflowSlots`. Or the target node has **no**
+   `maxEnvironments`, `overflowEnvironments`, `overflowSlots` and `exemptEnvironments`.
+   `maxEnvironments` is the node's own cap even when a scheduled timer run's start is refused past
+   its overflow allowance ([How a timer runs](#how-a-timer-runs)); `overflowEnvironments` is how
+   many of the counted environments sit on a timer overflow slot — their pod carries the overflow
+   lease; `overflowSlots` is the deployment's `timers.overflowSlots`; and `exemptEnvironments` is
+   how many capacity-exempt environments (`capabilities.capacityExempt`) are on the node by the
+   same status-or-pod rule, none of them in `runningEnvironments`. Or the target node has **no**
    `maxEnvironments` entry at all: the gate fails closed ([D140](../../../KubeCoderSpecs/decisions.md#d140)) rather than admitting past a cap that is not configured,
    and that refusal carries the `node` extension alone.
 
@@ -1389,6 +1391,7 @@ doesn't pretend to know. A repo without a `.kubecoder/config.yaml` is **not** re
   "maxEnvironments": 5,          // the node's configured cap; null when the node carries no entry (D140)
   "overflowEnvironments": 0,     // how many of runningEnvironments sit on a timer overflow slot
   "overflowSlots": 2,            // the deployment's timers.overflowSlots: slots above the cap for scheduled timer runs
+  "exemptEnvironments": 0,       // capacity-exempt envs on this node, none of them in runningEnvironments
   "environments": [
     { "envId": "pvginkel-designassistant-a3efb1", "status": "running",
       "committedMemory": "9Gi",  // every container's limit in the live pod spec (dev + sidecars)
@@ -1412,8 +1415,10 @@ the misconfiguration the gate refuses everything in ([D140](../../../KubeCoderSp
 answers. `overflowEnvironments` counts the environments among `runningEnvironments` whose pod
 carries the overflow lease — started by a scheduled timer run on one of the deployment's
 `overflowSlots` above the cap ([How a timer runs](#how-a-timer-runs)) — so `runningEnvironments`
-may exceed `maxEnvironments` by up to `overflowSlots`. Both figures are on the
-`409 admission-blocked` extensions too. The usage figures are **measured**, via the aggregated
+may exceed `maxEnvironments` by up to `overflowSlots`. `exemptEnvironments` counts the
+capacity-exempt environments on `node` — a status that counts against admission **or** a live pod,
+as the slot count has it — which `runningEnvironments` leaves out; no cap bounds it. The overflow
+pair and `exemptEnvironments` are on the `409 admission-blocked` extensions too. The usage figures are **measured**, via the aggregated
 `metrics.k8s.io` API ([D190](../../../KubeCoderSpecs/decisions.md#d190)): the header `usedMemory` is the **whole node's** — system pods
 included — so it may exceed the sum of the env rows. `committedMemory` sums **every** container's
 memory limit (dev container plus sidecars) in the live pod spec of every env on the node — a status

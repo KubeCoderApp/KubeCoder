@@ -281,6 +281,7 @@ def test_capacity(client: TestClient) -> None:
     # cluster lacks, and the two figures are read from different places.
     assert body["runningEnvironments"] == 1
     assert body["maxEnvironments"] == 2
+    assert body["exemptEnvironments"] == 0  # slice 246: the fixture env sets no capacityExempt
     row = body["environments"][0]
     assert row["committedMemory"] == "8Gi"  # no pod → the profile limit as prospective size
     assert row["usedMemory"] is None
