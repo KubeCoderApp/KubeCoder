@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Worker test gate — a deterministic pass/fail sweep for this module, run by
-humans directly (the pipeline gates on `kc project test`, the manifest's
-statements). Exit 0 = green, nonzero = red. Commands are the ones
+"""Worker test gate — a deterministic pass/fail sweep for this module, run
+where Go is on PATH (the pipeline gates on the `kc project` verbs, the
+manifest's statements). Exit 0 = green, nonzero = red. Commands are the ones
 worker/CLAUDE.md states, run from worker/. gofmt is special-cased: it exits 0
 even when files need formatting, so non-empty output is the failure signal.
 """
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,13 @@ GATES = [
 
 
 def main() -> int:
+    if shutil.which("gofmt") is None:
+        print(
+            "GATE RED: gofmt is not on PATH — run kc project lint|build|test --project worker",
+            flush=True,
+        )
+        return 1
+
     failed = []
 
     print("=== gofmt: gofmt -l .", flush=True)

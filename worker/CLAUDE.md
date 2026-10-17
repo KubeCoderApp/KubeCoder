@@ -54,16 +54,15 @@ Patterns and the real-implementation policy: [`docs/testing.md`](docs/testing.md
 
 ## Verification commands
 
-Run from `worker/` and ensure all four are clean before committing:
+The gate is the three `kc project` verbs, the statements the pipeline runs; ensure all three are
+clean before committing:
 
 ```bash
-gofmt -l .        # must print nothing — it exits 0 even when files need formatting
-go vet ./...
-go build ./...
-go test -race ./...
+kc project lint --project worker    # gofmt -l . (must print nothing) + go vet ./...
+kc project build --project worker   # go build ./...
+kc project test --project worker    # go test -race ./... + the contracts drift gate
 ```
 
-`python3 tools/run_tests.py` runs exactly these four and prints `GATE GREEN` / `GATE RED`. The
-pipeline splits them across three verbs — `kc project lint --project worker` is gofmt + `go vet`,
-`build` is `go build`, and `test` is `go test -race` plus the contracts drift gate — so the `test`
-verb alone is not the four above. There is no `golangci-lint` and no `go generate` in this module.
+`python3 tools/run_tests.py`, run from `worker/`, runs the four Go commands directly, for a shell
+with Go on PATH, and prints `GATE GREEN` / `GATE RED`. There is no `golangci-lint` and no
+`go generate` in this module.
