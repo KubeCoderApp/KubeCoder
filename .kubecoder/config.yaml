@@ -45,10 +45,6 @@ capabilities:
   kubePrdWrite: true
   fleetAdmin: true
 
-# Home Assistant's MCP server token, for sessions in this environment that drive it.
-secrets:
-  HOMEASSISTANT_MCP_TOKEN: homeassistant-mcp-token
-
 services: []
 
 tools:
