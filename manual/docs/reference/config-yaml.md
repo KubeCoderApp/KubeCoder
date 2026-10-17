@@ -731,6 +731,13 @@ your repository. [`kc catalog`](cli/kc-catalog.md) lists the catalog's key names
 A tool that reads its secret from a file rather than a variable takes the key under
 [`secretFiles`](#secretfiles) instead.
 
+**Name it something your app does not read itself**, such as `MY_API_KEY_SECRET`, and hand it over
+only where it is meant (`kc cexec <tool> sh -c 'MY_API_KEY=$MY_API_KEY_SECRET <command>'`): a
+projected secret reaches every command the environment runs, including
+[`kc cexec`](../behavior/cexec.md) and [`kc project test`](cli/kc-project-test.md), so under the
+app's own name a test that expects the fallback fails and prints the real value into its report, the
+log and the transcript.
+
 **Your deployment may already give every environment some.** Its operator can name secrets that
 reach every environment's dev container with no entry in this file (the controller config's
 [`secrets`](controller-yaml.md#secrets)). `kc catalog` marks each one with every variable it arrives
