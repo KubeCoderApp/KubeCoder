@@ -25,7 +25,8 @@ type streamScript struct {
 
 // fakeDriveClient is a scripted localclient.DriveClient: each method returns a canned value/error and
 // records its calls, and StreamResponse pops one streamScript per call (recording the offset) so the
-// reconnect and kill paths are driven deterministically without a real network.
+// reconnect and kill paths are driven deterministically without a real network. A bounded call — the
+// pre-send probe — plays probe instead, and a zero probe is a fresh session's: one `incomplete`.
 type fakeDriveClient struct {
 	createSnap  contracts.StatusSnapshot
 	createErr   error
@@ -35,6 +36,7 @@ type fakeDriveClient struct {
 	sendErr   error
 	sendMsgs  []string
 	sendNames []string
+	onSend    func()
 
 	interruptErr   error
 	interruptCalls []string
@@ -49,6 +51,10 @@ type fakeDriveClient struct {
 	streams       []streamScript
 	streamIdx     int
 	streamOffsets []int
+
+	probe        streamScript
+	probeOffsets []int
+	probeWaitMs  []int
 }
 
 func (f *fakeDriveClient) CreateHeadless(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
@@ -60,6 +66,9 @@ func (f *fakeDriveClient) CreateHeadless(req contracts.HeadlessCreateRequest) (c
 func (f *fakeDriveClient) SendHeadless(name, message string) error {
 	f.sendNames = append(f.sendNames, name)
 	f.sendMsgs = append(f.sendMsgs, message)
+	if f.onSend != nil {
+		f.onSend()
+	}
 	return f.sendErr
 }
 
@@ -78,13 +87,27 @@ func (f *fakeDriveClient) EndSession(name string) error {
 	return f.endErr
 }
 
-func (f *fakeDriveClient) StreamResponse(ctx context.Context, name string, offset int) (<-chan localclient.ResponseEvent, error) {
+func (f *fakeDriveClient) StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan localclient.ResponseEvent, error) {
+	if waitMs != nil {
+		f.probeOffsets = append(f.probeOffsets, offset)
+		f.probeWaitMs = append(f.probeWaitMs, *waitMs)
+		sc := f.probe
+		if sc.openErr == nil && sc.events == nil && !sc.blockUntilCancel {
+			sc.events = []localclient.ResponseEvent{incompleteEvent()}
+		}
+		return play(ctx, sc)
+	}
 	f.streamOffsets = append(f.streamOffsets, offset)
 	var sc streamScript
 	if f.streamIdx < len(f.streams) {
 		sc = f.streams[f.streamIdx]
 	}
 	f.streamIdx++
+	return play(ctx, sc)
+}
+
+// play opens one scripted connection: its open error, or a channel carrying its events.
+func play(ctx context.Context, sc streamScript) (<-chan localclient.ResponseEvent, error) {
 	if sc.openErr != nil {
 		return nil, sc.openErr
 	}
@@ -151,6 +174,10 @@ func resultEvent(text string, isErr, interrupted bool) localclient.ResponseEvent
 		re.Interrupted = &interrupted
 	}
 	return localclient.ResponseEvent{Kind: localclient.ResponseEventResult, Result: re}
+}
+
+func incompleteEvent() localclient.ResponseEvent {
+	return localclient.ResponseEvent{Kind: localclient.ResponseEventIncomplete, Status: contracts.HeadlessStatusIdle}
 }
 
 // --- create-headless ---
@@ -387,6 +414,102 @@ func TestSendReconnectsPastAMessageFrame(t *testing.T) {
 	}
 }
 
+// A send to a session with an earlier turn reads the stream at the end of that turn's log, found by a
+// bounded probe before the message goes out, so -v prints this turn's log lines alone.
+func TestSendVerboseSkipsEarlierTurns(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		probe: streamScript{events: []localclient.ResponseEvent{
+			logEvent("[text] turn one", 30), messageEvent("turn one, whole", 45), resultEvent("one", false, false),
+		}},
+		streams: []streamScript{{events: []localclient.ResponseEvent{logEvent("[text] turn two", 80), resultEvent("two", false, false)}}},
+	}
+	probedBeforeSend := false
+	f.onSend = func() { probedBeforeSend = len(f.probeOffsets) == 1 }
+	d, out, errb := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	if code := Send(d, "claude", "", "", true); code != 0 {
+		t.Fatalf("Send code = %d, want 0", code)
+	}
+	if !probedBeforeSend {
+		t.Error("the message was sent before the probe read the log")
+	}
+	if len(f.probeOffsets) != 1 || f.probeOffsets[0] != 0 || f.probeWaitMs[0] != 0 {
+		t.Errorf("probe offsets = %v, waitMs = %v, want one probe at offset 0 with waitMs 0", f.probeOffsets, f.probeWaitMs)
+	}
+	if len(f.streamOffsets) != 1 || f.streamOffsets[0] != 45 {
+		t.Errorf("stream offsets = %v, want [45] (the end of the earlier turn's log)", f.streamOffsets)
+	}
+	if errb.String() != "[text] turn two\n" {
+		t.Errorf("stderr = %q, want this turn's log line alone", errb.String())
+	}
+	if out.String() != "two\n" {
+		t.Errorf("stdout = %q, want this turn's result", out.String())
+	}
+}
+
+// A session with no turn yet probes to `incomplete` with no frame, so its stream starts at 0.
+func TestSendFirstTurnStartsAtZero(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		streams:    []streamScript{{events: []localclient.ResponseEvent{resultEvent("ok", false, false)}}},
+	}
+	d, _, _ := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	if code := Send(d, "claude", "", "", false); code != 0 {
+		t.Fatalf("Send code = %d, want 0", code)
+	}
+	if len(f.streamOffsets) != 1 || f.streamOffsets[0] != 0 {
+		t.Errorf("stream offsets = %v, want [0]", f.streamOffsets)
+	}
+}
+
+// A probe that fails exits nonzero before anything is sent, rather than reading from offset 0.
+func TestSendProbeFailureNeverSends(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		probe streamScript
+		code  int
+		say   string
+	}{
+		{"unknown", streamScript{openErr: localclient.ErrNotFound}, exitNoHeadless, `no headless session named "claude"`},
+		{"open error", streamScript{openErr: errors.New("connection refused")}, exitDriveFailure, `failed to read session "claude"'s log before sending`},
+		{"dropped", streamScript{events: []localclient.ResponseEvent{logEvent("[text] turn one", 30)}}, exitDriveFailure, `failed to read session "claude"'s log before sending`},
+	} {
+		f := &fakeDriveClient{statusSnap: headlessSnap(contracts.HeadlessStatusIdle), probe: tc.probe}
+		d, _, errb := driveDepsFor(f)
+		d.In = strings.NewReader("go")
+		if code := Send(d, "claude", "", "", false); code != tc.code {
+			t.Errorf("%s: Send code = %d, want %d", tc.name, code, tc.code)
+		}
+		if len(f.sendMsgs) != 0 || f.streamIdx != 0 {
+			t.Errorf("%s: sent %v and opened the stream %d times, want neither", tc.name, f.sendMsgs, f.streamIdx)
+		}
+		if !strings.Contains(errb.String(), tc.say) {
+			t.Errorf("%s: stderr = %q, want %q", tc.name, errb.String(), tc.say)
+		}
+	}
+}
+
+// A kill during the probe exits 130 having sent nothing, so there is no turn to interrupt.
+func TestSendKilledDuringProbe(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		probe:      streamScript{blockUntilCancel: true},
+	}
+	d, _, _ := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	sig := make(chan os.Signal, 1)
+	sig <- syscall.SIGINT
+	d.Signals = sig
+	if code := Send(d, "claude", "", "", false); code != exitSendKilled {
+		t.Fatalf("Send code = %d, want %d (killed)", code, exitSendKilled)
+	}
+	if len(f.sendMsgs) != 0 || len(f.interruptCalls) != 0 {
+		t.Errorf("sent %v, interrupted %v, want neither", f.sendMsgs, f.interruptCalls)
+	}
+}
+
 func TestSendKillFiresInterrupt(t *testing.T) {
 	f := &fakeDriveClient{
 		statusSnap: headlessSnap(contracts.HeadlessStatusBusy),
@@ -395,7 +518,7 @@ func TestSendKillFiresInterrupt(t *testing.T) {
 	d, _, errb := driveDepsFor(f)
 	d.In = strings.NewReader("go")
 	sig := make(chan os.Signal, 1)
-	sig <- syscall.SIGINT // pre-loaded: the watcher observes it and cancels
+	f.onSend = func() { sig <- syscall.SIGINT } // once the turn is sent: the watcher observes it and cancels
 	d.Signals = sig
 
 	if code := Send(d, "claude", "", "", false); code != 130 {

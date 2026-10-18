@@ -61,7 +61,7 @@ func TestStreamResponseBasic(t *testing.T) {
 	})
 	defer srv.Close()
 
-	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", 0)
+	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", nil, 0)
 	if err != nil {
 		t.Fatalf("StreamResponse: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestStreamResponseParsesMessageFrame(t *testing.T) {
 	})
 	defer srv.Close()
 
-	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", 0)
+	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", nil, 0)
 	if err != nil {
 		t.Fatalf("StreamResponse: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestStreamResponseForwardsOffset(t *testing.T) {
 	})
 	defer srv.Close()
 
-	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", 137)
+	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", nil, 137)
 	if err != nil {
 		t.Fatalf("StreamResponse: %v", err)
 	}
@@ -123,13 +123,49 @@ func TestStreamResponseForwardsOffset(t *testing.T) {
 	}
 }
 
+// TestStreamResponseForwardsWaitMs bounds the stream with waitMs when one is given, a zero included,
+// and leaves the parameter off when it is nil.
+func TestStreamResponseForwardsWaitMs(t *testing.T) {
+	zero := 0
+	for _, tc := range []struct {
+		name    string
+		waitMs  *int
+		present bool
+		want    string
+	}{
+		{"zero", &zero, true, "0"},
+		{"nil", nil, false, ""},
+	} {
+		gotWait := make(chan []string, 1)
+		srv := sseServer(t, func(w http.ResponseWriter, f http.Flusher, r *http.Request) {
+			gotWait <- r.URL.Query()["waitMs"]
+			frame(w, f, "incomplete", `"idle"`)
+		})
+
+		ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", tc.waitMs, 0)
+		if err != nil {
+			srv.Close()
+			t.Fatalf("%s: StreamResponse: %v", tc.name, err)
+		}
+		collect(ch, 5*time.Second)
+		srv.Close()
+		got := <-gotWait
+		if tc.present && (len(got) != 1 || got[0] != tc.want) {
+			t.Errorf("%s: server saw waitMs=%v, want [%s]", tc.name, got, tc.want)
+		}
+		if !tc.present && len(got) != 0 {
+			t.Errorf("%s: server saw waitMs=%v, want it absent", tc.name, got)
+		}
+	}
+}
+
 // TestStreamResponseNotFound maps a 404 at open to ErrNotFound, before any stream is returned.
 func TestStreamResponseNotFound(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
-	if _, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "nope", 0); !errors.Is(err, localclient.ErrNotFound) {
+	if _, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "nope", nil, 0); !errors.Is(err, localclient.ErrNotFound) {
 		t.Fatalf("StreamResponse(unknown) err = %v, want ErrNotFound", err)
 	}
 }
@@ -162,7 +198,7 @@ func TestStreamResponseSurvivesPastTenSeconds(t *testing.T) {
 	defer srv.Close()
 
 	start := time.Now()
-	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", 0)
+	ch, err := localclient.NewWithBaseURL(srv.URL).StreamResponse(context.Background(), "claude", nil, 0)
 	if err != nil {
 		t.Fatalf("StreamResponse: %v", err)
 	}
@@ -198,7 +234,7 @@ func TestStreamResponseIdleDeadline(t *testing.T) {
 
 	c := localclient.NewWithBaseURL(srv.URL)
 	c.SetStreamIdleTimeout(150 * time.Millisecond)
-	ch, err := c.StreamResponse(context.Background(), "claude", 0)
+	ch, err := c.StreamResponse(context.Background(), "claude", nil, 0)
 	if err != nil {
 		t.Fatalf("StreamResponse: %v", err)
 	}

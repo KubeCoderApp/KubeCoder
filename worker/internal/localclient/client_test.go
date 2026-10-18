@@ -103,7 +103,7 @@ func TestUnmappedStatusIsOneCuratedRefusal(t *testing.T) {
 		{"InterruptHeadless", func() error { return c.InterruptHeadless("claude") }},
 		{"StatusSession", func() error { _, err := c.StatusSession("claude"); return err }},
 		{"EndSession", func() error { return c.EndSession("claude") }},
-		{"StreamResponse", func() error { _, err := c.StreamResponse(context.Background(), "claude", 0); return err }},
+		{"StreamResponse", func() error { _, err := c.StreamResponse(context.Background(), "claude", nil, 0); return err }},
 	}
 	for _, op := range ops {
 		if err := op.call(); !errors.Is(err, localclient.ErrRequestFailed) {

@@ -71,16 +71,26 @@ synchronous path.
 2. **Confirm the target is headless** via a `GET /local/sessions/{name}` status precheck, so `send`
    acts **only** on a headless session and never touches the message endpoint for an interactive/unknown
    name ("never acts"), printing a distinct honest line for each.
-3. **POST the message** (`.../messages` → 202). A `409 session-busy` is a distinct nonzero exit — never a
+3. **Read where the log ends** — a log frame carries no turn, and the condensed log accumulates across
+   turns, so a stream read from offset 0 would replay every earlier turn's lines as this one's. A
+   bounded probe opens `.../response?offset=0&waitMs=0`, prints nothing, and keeps the last log or
+   message frame's offset; `waitMs=0` suffices because the worker replays the log to its current size
+   before the bound ends the stream, on the last turn's buffered `result` or, before any turn has
+   finished, on `incomplete`. An empty log yields no frame, so its end is 0. A probe that fails (a
+   `404`, an open error, a stream closed before either end frame) is a nonzero exit before anything
+   is sent. Two senders racing between the probe and the POST would shift the boundary; single-sender
+   use never does.
+4. **POST the message** (`.../messages` → 202). A `409 session-busy` is a distinct nonzero exit — never a
    silent success.
-4. **Consume the response SSE to the terminal result**: the answer prints to **stdout** (or
+5. **Consume the response SSE from the probed offset to the terminal result**: the answer prints to **stdout** (or
    `--response-file`); each condensed **log** line prints to **stderr only under `-v`** (`drainStream`'s
    `verbose`), and a **message** frame prints nothing at all. On a **dropped** stream it
    re-opens `.../response?offset=<last-seen>` and continues — the on-disk offset is the cursor, advanced
    past log and message frames alike, so no frame is lost or duplicated; a persistent failure exits
    nonzero rather than hanging.
-5. **On kill** (SIGINT/SIGTERM) it POSTs an **interrupt** before exiting so a killed send never strands a
-   busy turn (mirrors the `KeyboardInterrupt → _kill_process` path).
+6. **On kill** (SIGINT/SIGTERM) it POSTs an **interrupt** before exiting so a killed send never strands a
+   busy turn (mirrors the `KeyboardInterrupt → _kill_process` path); a kill during the probe has sent
+   nothing, so it exits without one.
 
 An **error/interrupted** terminal result writes to stderr and exits nonzero, and the `--response-file`
 is left unwritten (mirroring the Python script's non-zero-turn behaviour).
@@ -123,12 +133,14 @@ Every rendered field exists on the flat `StatusSnapshot` (which carries `name`/`
 
 See [cli-exit-codes.md](../cli-exit-codes.md#per-command-codes). In brief: **0** success · **1** a
 generic runtime failure · **2** usage · **3** (`send`) session-busy · **4** the name can't serve this op
-(unknown, or interactive for a headless-only op) · **130** (`send`) killed after firing an interrupt.
+(unknown, or interactive for a headless-only op) · **130** (`send`) killed, after firing an interrupt
+once the message is sent.
 
 ## Testing
 
 The decision logic is covered against a fake `localclient.DriveClient` (no real network): create prints
 the name; `send` is synchronous, errors on 409-busy and on an interactive/unknown name, reads the prompt
-from `--prompt-file` and stdin, reconnects from the last offset on a simulated drop, and fires an
-interrupt on a simulated kill; `status` renders both kinds and `--output=json`. The **real** streaming
+from `--prompt-file` and stdin, reads from the probed end of earlier turns' log and never sends
+when the probe fails, reconnects from the last offset on a simulated drop, and fires an interrupt on a
+simulated kill; `status` renders both kinds and `--output=json`. The **real** streaming
 consumer is exercised directly against `httptest` for the M-R3 pair. See [testing.md](../testing.md).

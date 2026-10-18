@@ -38,10 +38,12 @@ type DriveClient interface {
 	// unknown name is a 204 no-op → nil.
 	EndSession(name string) error
 	// StreamResponse opens the response SSE stream at offset (GET .../response?offset=M) and returns
-	// a channel of parsed events. An unknown/non-headless name errors (ErrNotFound) BEFORE any frame;
-	// a mid-stream drop / idle timeout closes the channel WITHOUT a terminal result event, so the
-	// caller reconnects with the last-seen offset. Implemented in stream.go on the dedicated client.
-	StreamResponse(ctx context.Context, name string, offset int) (<-chan ResponseEvent, error)
+	// a channel of parsed events. A non-nil waitMs bounds it (&waitMs=N), ending it with an
+	// `incomplete` frame instead of waiting for the result. An unknown/non-headless name errors
+	// (ErrNotFound) BEFORE any frame; a mid-stream drop / idle timeout closes the channel WITHOUT a
+	// terminal result event, so the caller reconnects with the last-seen offset. Implemented in
+	// stream.go on the dedicated client.
+	StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan ResponseEvent, error)
 }
 
 // CreateHeadless POSTs /local/sessions/headless with the create request and decodes the create-time

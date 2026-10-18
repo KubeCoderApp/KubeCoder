@@ -27,7 +27,8 @@ import (
 //   - 3   — (send) the session is busy with an in-flight turn (the 409 session-busy) — retry later.
 //   - 4   — the named session cannot serve this op: for send/interrupt/status it is unknown, and for
 //     send/interrupt it is interactive (these ops are headless-only).
-//   - 130 — (send) killed by SIGINT/SIGTERM after firing an interrupt on the in-flight turn.
+//   - 130 — (send) killed by SIGINT/SIGTERM, after firing an interrupt on the in-flight turn once the
+//     message is sent.
 const (
 	exitDriveFailure  = 1
 	exitSendBusy      = 3
@@ -83,10 +84,11 @@ func CreateHeadless(d DriveDeps, req contracts.HeadlessCreateRequest) int {
 }
 
 // Send is the SYNCHRONOUS send (CT-15): read the prompt (--prompt-file or stdin), confirm the target
-// is headless, POST the message, then consume the response SSE to the terminal result — response to
-// stdout (or --response-file), condensed logs to stderr ONLY under -v. It reconnects on a dropped
-// stream with the last-seen offset and, on a kill, POSTs an interrupt before exiting 130. It is
-// headless-only: an interactive / unknown name is a nonzero exit that never sends.
+// is headless, read where its log ends, POST the message, then consume the response SSE from that
+// offset to the terminal result — response to stdout (or --response-file), condensed logs to stderr
+// ONLY under -v. It reconnects on a dropped stream with the last-seen offset and, on a kill, POSTs an
+// interrupt before exiting 130. It is headless-only: an interactive / unknown name is a nonzero exit
+// that never sends.
 func Send(d DriveDeps, name, promptFile, responseFile string, verbose bool) int {
 	prompt, err := readPrompt(d, promptFile)
 	if err != nil {
@@ -114,6 +116,24 @@ func Send(d DriveDeps, name, promptFile, responseFile string, verbose bool) int 
 		}()
 	}
 
+	// A log frame carries no turn, so the stream is read from where the log ends before this send;
+	// from 0 it would replay every earlier turn's lines as this turn's.
+	start, err := logEnd(ctx, d, name)
+	if err != nil {
+		switch {
+		case ctx.Err() != nil:
+			// Killed before anything was sent: there is no turn of ours to interrupt.
+			fmt.Fprintln(d.Err, "Interrupted.")
+			return exitSendKilled
+		case errors.Is(err, localclient.ErrNotFound):
+			fmt.Fprintf(d.Err, "no headless session named %q\n", name)
+			return exitNoHeadless
+		default:
+			fmt.Fprintf(d.Err, "failed to read session %q's log before sending: %v\n", name, err)
+			return exitDriveFailure
+		}
+	}
+
 	if err := d.Client.SendHeadless(name, prompt); err != nil {
 		switch {
 		case errors.Is(err, localclient.ErrBusy):
@@ -128,7 +148,7 @@ func Send(d DriveDeps, name, promptFile, responseFile string, verbose bool) int 
 		}
 	}
 
-	code := consumeResponse(ctx, d, name, responseFile, verbose)
+	code := consumeResponse(ctx, d, name, start, responseFile, verbose)
 
 	if d.Signals != nil && ctx.Err() != nil {
 		// A killed send must not strand the in-flight turn (mirrors claude_session.py's
@@ -140,18 +160,44 @@ func Send(d DriveDeps, name, promptFile, responseFile string, verbose bool) int 
 	return code
 }
 
-// consumeResponse opens the response SSE and drives stdout/stderr to the terminal result, reconnecting
-// with the last-seen offset on a dropped stream (no lost / duplicated lines — the offset is the
-// on-disk cursor). A persistent failure (repeated no-progress opens/drops) exits nonzero rather than
-// hanging. It returns the send exit code.
-func consumeResponse(ctx context.Context, d DriveDeps, name, responseFile string, verbose bool) int {
-	offset := 0
+// logEnd reads the session's response stream once, bounded and printing nothing, and returns the
+// offset after its last log or message frame: where the turn about to be sent begins. waitMs=0 is
+// enough, because the worker replays the log up to its current size before the bound ends the stream;
+// it then ends on the last turn's buffered result, or on `incomplete` when no turn has finished. An
+// empty log carries no frame, so its end is 0. A stream that closes before either is an error.
+func logEnd(ctx context.Context, d DriveDeps, name string) (int, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	waitMs := 0
+	stream, err := d.Client.StreamResponse(ctx, name, &waitMs, 0)
+	if err != nil {
+		return 0, err
+	}
+	end := 0
+	for ev := range stream {
+		switch ev.Kind {
+		case localclient.ResponseEventLog:
+			end = ev.Log.Offset
+		case localclient.ResponseEventMessage:
+			end = ev.Message.Offset
+		case localclient.ResponseEventResult, localclient.ResponseEventIncomplete:
+			return end, nil
+		}
+	}
+	return 0, errors.New("the response stream closed before the end of the log")
+}
+
+// consumeResponse opens the response SSE at offset and drives stdout/stderr to the terminal result,
+// reconnecting with the last-seen offset on a dropped stream (no lost / duplicated lines — the offset
+// is the on-disk cursor). A persistent failure (repeated no-progress opens/drops) exits nonzero rather
+// than hanging. It returns the send exit code.
+func consumeResponse(ctx context.Context, d DriveDeps, name string, offset int, responseFile string, verbose bool) int {
 	attempts := 0
 	for {
 		if ctx.Err() != nil {
 			return exitDriveFailure // cancelled (killed) — the caller overrides to 130
 		}
-		stream, err := d.Client.StreamResponse(ctx, name, offset)
+		stream, err := d.Client.StreamResponse(ctx, name, nil, offset)
 		if err != nil {
 			if ctx.Err() != nil {
 				return exitDriveFailure

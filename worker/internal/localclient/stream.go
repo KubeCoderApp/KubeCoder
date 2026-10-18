@@ -52,15 +52,18 @@ type ResponseEvent struct {
 // fails promptly without a real long sleep. It never shrinks the buffered client's total timeout.
 func (c *HTTPClient) SetStreamIdleTimeout(d time.Duration) { c.streamIdle = d }
 
-// StreamResponse opens the response SSE stream at offset and returns a channel of parsed events.
-// It uses the DEDICATED streaming client (c.stream, http.Client.Timeout == 0), NEVER the shared 10 s
+// StreamResponse opens the response SSE stream at offset and returns a channel of parsed events,
+// bounded by waitMs when it is non-nil. It uses the DEDICATED streaming client (c.stream, http.Client.Timeout == 0), NEVER the shared 10 s
 // buffered client (M-R3). An unknown/non-headless name is ErrNotFound BEFORE any frame; only a 200
 // opens the stream. The channel closes on: the terminal result frame, a read error, a context
 // cancel, or an idle timeout (no bytes for streamIdle). The caller distinguishes a clean end (it saw
 // a ResponseEventResult) from a drop (channel closed without one) and reconnects with the last offset.
-func (c *HTTPClient) StreamResponse(ctx context.Context, name string, offset int) (<-chan ResponseEvent, error) {
+func (c *HTTPClient) StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan ResponseEvent, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 	url := fmt.Sprintf("%s/local/sessions/headless/%s/response?offset=%d", c.baseURL, name, offset)
+	if waitMs != nil {
+		url += fmt.Sprintf("&waitMs=%d", *waitMs)
+	}
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, url, nil)
 	if err != nil {
 		cancel()
