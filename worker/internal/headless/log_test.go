@@ -1,14 +1,29 @@
 package headless
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
-func TestLogStoreAppendReadLinesOffsets(t *testing.T) {
+// linesIn is every line eachLine hands out over [from, to).
+func linesIn(t *testing.T, l *logStore, from, to int64) []lineAt {
+	t.Helper()
+	var lines []lineAt
+	if err := l.eachLine(from, to, func(la lineAt) bool { lines = append(lines, la); return true }); err != nil {
+		t.Fatalf("eachLine: %v", err)
+	}
+	return lines
+}
+
+func TestLogStoreAppendEachLineOffsets(t *testing.T) {
 	useStateDir(t)
 	l, err := newLogStore("claude")
 	if err != nil {
@@ -23,19 +38,102 @@ func TestLogStoreAppendReadLinesOffsets(t *testing.T) {
 		size += int64(n)
 	}
 	// "abc\n" = 4 bytes → offset 4; "de\n" = 3 bytes → offset 7.
-	lines, err := l.readLines(0, size)
-	if err != nil {
-		t.Fatalf("readLines: %v", err)
-	}
-	if len(lines) != 2 ||
-		lines[0].text != "abc" || lines[0].offset != 4 ||
-		lines[1].text != "de" || lines[1].offset != 7 {
-		t.Fatalf("readLines = %+v, want [{abc 4} {de 7}]", lines)
+	if lines := linesIn(t, l, 0, size); !slices.Equal(lines, []lineAt{{"abc", 4}, {"de", 7}}) {
+		t.Fatalf("eachLine = %+v, want [{abc 4} {de 7}]", lines)
 	}
 	// Partial-range read from a mid-file offset resumes exactly.
-	rest, _ := l.readLines(4, size)
-	if len(rest) != 1 || rest[0].text != "de" || rest[0].offset != 7 {
-		t.Fatalf("partial readLines = %+v, want [{de 7}]", rest)
+	if rest := linesIn(t, l, 4, size); !slices.Equal(rest, []lineAt{{"de", 7}}) {
+		t.Fatalf("partial eachLine = %+v, want [{de 7}]", rest)
+	}
+	if none := linesIn(t, l, size, size); none != nil {
+		t.Fatalf("empty-range eachLine = %+v, want none", none)
+	}
+}
+
+// eachLine stops at the first line fn declines.
+func TestEachLineStopsWhenFnDeclines(t *testing.T) {
+	body := []byte("a\nb\nc\n")
+	var got []string
+	err := eachLineIn(bytes.NewReader(body), 0, int64(len(body)), func(la lineAt) bool {
+		got = append(got, la.text)
+		return la.text != "b"
+	})
+	if err != nil || !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("eachLineIn = %q, %v; want a and b, then stop", got, err)
+	}
+}
+
+// readSizes is an io.ReaderAt that records the size of every read asked of it.
+type readSizes struct {
+	r     io.ReaderAt
+	sizes []int
+}
+
+func (r *readSizes) ReadAt(p []byte, off int64) (int, error) {
+	r.sizes = append(r.sizes, len(p))
+	return r.r.ReadAt(p, off)
+}
+
+// A range many chunks long is read a chunk at a time — never whole — and a line three chunks long
+// still comes out whole, in one piece, between the lines around it.
+func TestEachLineReadsInBoundedChunks(t *testing.T) {
+	var body bytes.Buffer
+	var want []lineAt
+	add := func(line string) {
+		body.WriteString(line + "\n")
+		want = append(want, lineAt{line, int64(body.Len())})
+	}
+	for i := 0; body.Len() < 8*streamReadChunk; i++ {
+		add(fmt.Sprintf(`{"type":"stream_event","n":%d}`, i))
+	}
+	add(strings.Repeat("x", 3*streamReadChunk))
+	for i := 0; i < 100; i++ {
+		add(fmt.Sprintf(`{"type":"assistant","n":%d}`, i))
+	}
+
+	r := &readSizes{r: bytes.NewReader(body.Bytes())}
+	var got []lineAt
+	if err := eachLineIn(r, 0, int64(body.Len()), func(la lineAt) bool { got = append(got, la); return true }); err != nil {
+		t.Fatalf("eachLineIn: %v", err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("eachLineIn handed %d lines, want %d, each with its post-line offset", len(got), len(want))
+	}
+	if len(r.sizes) < body.Len()/streamReadChunk {
+		t.Errorf("%d reads for %d bytes, want one per chunk at least", len(r.sizes), body.Len())
+	}
+	for _, n := range r.sizes {
+		if n > streamReadChunk {
+			t.Fatalf("a read asked for %d bytes, more than a chunk (%d)", n, streamReadChunk)
+		}
+	}
+}
+
+// A line as long as the engine's stdout reader takes from `claude` comes back from the file whole.
+func TestEachLineCarriesALineAtTheReadersCap(t *testing.T) {
+	useStateDir(t)
+	long := `{"type":"stream_event","text":"` + strings.Repeat("y", 16*1024*1024-34) + `"}`
+	read := make(chan string, 2)
+	streamLines(strings.NewReader(long+"\nafter\n"), read)
+	if got := <-read; got != long {
+		t.Fatalf("the stdout reader cut a %d-byte line to %d bytes", len(long), len(got))
+	}
+
+	l, err := newRawStore("claude")
+	if err != nil {
+		t.Fatalf("newRawStore: %v", err)
+	}
+	var size int64
+	for _, line := range []string{"before", long, "after"} {
+		n, err := l.append(line)
+		if err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		size += int64(n)
+	}
+	lines := linesIn(t, l, 0, size)
+	if len(lines) != 3 || lines[1].text != long || lines[1].offset != int64(len("before\n")+len(long)+1) || lines[2].text != "after" {
+		t.Fatalf("eachLine handed %d lines, want before, the %d-byte line whole, after", len(lines), len(long))
 	}
 }
 

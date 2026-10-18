@@ -545,6 +545,132 @@ func TestLocalResponseSSE(t *testing.T) {
 	}
 }
 
+// responseDoors are the two front doors of the response route — the token-wrapped ③ route and the
+// unauthenticated localhost one, which share the handler — each GETting the query given.
+var responseDoors = []struct {
+	name string
+	get  func(t *testing.T, fd *internaltest.FakeDrive, query string) *httptest.ResponseRecorder
+}{
+	{"surface3", func(t *testing.T, fd *internaltest.FakeDrive, query string) *httptest.ResponseRecorder {
+		return do(t, server.New(readyDrive(fd)), "GET", "/sessions/headless/claude/response"+query, authToken)
+	}},
+	{"local", func(t *testing.T, fd *internaltest.FakeDrive, query string) *httptest.ResponseRecorder {
+		return do(t, localDrive(fd), "GET", "/local/sessions/headless/claude/response"+query, "")
+	}},
+}
+
+// With `format` absent or `condensed`, the stream is the condensed one, framed as it always was: each
+// frame's JSON payload alone, no `id:` field.
+func TestResponseSSECondensedFormatIsTheDefault(t *testing.T) {
+	events := []runtime.StreamEvent{
+		{Kind: runtime.StreamEventLog, Log: contracts.LogEvent{Line: "[init] started", Offset: 15}},
+		{Kind: runtime.StreamEventMessage, Message: contracts.MessageEvent{Text: "Hi.", Final: true, Turn: 1, Offset: 60}},
+		{Kind: runtime.StreamEventResult, Result: contracts.ResultEvent{Turn: 1}},
+	}
+	want := "event: log\ndata: {\"line\":\"[init] started\",\"offset\":15}\n\n" +
+		"event: message\ndata: {\"final\":true,\"offset\":60,\"text\":\"Hi.\",\"turn\":1}\n\n" +
+		"event: result\ndata: {\"turn\":1}\n\n"
+	for _, door := range responseDoors {
+		for _, query := range []string{"", "?format=condensed", "?format="} {
+			t.Run(door.name+"/"+query, func(t *testing.T) {
+				fd := &internaltest.FakeDrive{StreamEvents: events}
+				rec := door.get(t, fd, query)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200", rec.Code)
+				}
+				if fd.StreamOpened != "condensed" {
+					t.Errorf("opened the %q stream, want the condensed one", fd.StreamOpened)
+				}
+				if body := rec.Body.String(); body != want {
+					t.Errorf("body = %q, want %q", body, want)
+				}
+			})
+		}
+	}
+}
+
+// `format=raw` opens the raw stream: each raw frame's `data:` is its line as it is — a blank line
+// included — and its `id:` the raw offset after the line; the result and incomplete frames are framed
+// as in the condensed stream, and waitMs + offset reach the Drive as there.
+func TestResponseSSERawFormat(t *testing.T) {
+	line := `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":" a \"b\""}}}`
+	text := "done"
+	for _, door := range responseDoors {
+		t.Run(door.name, func(t *testing.T) {
+			fd := &internaltest.FakeDrive{StreamEvents: []runtime.StreamEvent{
+				{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: line, Offset: 120}},
+				{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: "", Offset: 121}},
+				{Kind: runtime.StreamEventResult, Result: contracts.ResultEvent{Turn: 2, Result: &text}},
+			}}
+			rec := door.get(t, fd, "?format=raw&waitMs=250&offset=42")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "text/event-stream" {
+				t.Errorf("content-type = %q, want text/event-stream", ct)
+			}
+			if fd.StreamOpened != "raw" {
+				t.Errorf("opened the %q stream, want the raw one", fd.StreamOpened)
+			}
+			want := "event: raw\nid: 120\ndata: " + line + "\n\n" +
+				"event: raw\nid: 121\ndata: \n\n" +
+				"event: result\ndata: {\"result\":\"done\",\"turn\":2}\n\n"
+			if body := rec.Body.String(); body != want {
+				t.Errorf("body = %q, want %q", body, want)
+			}
+			if fd.StreamOffset != 42 || fd.StreamWaitMs == nil || *fd.StreamWaitMs != 250 {
+				t.Errorf("forwarded offset = %d, waitMs = %v; want 42 and 250", fd.StreamOffset, fd.StreamWaitMs)
+			}
+		})
+	}
+
+	fd := &internaltest.FakeDrive{StreamEvents: []runtime.StreamEvent{
+		{Kind: runtime.StreamEventIncomplete, Status: contracts.HeadlessStatusBusy},
+	}}
+	rec := responseDoors[0].get(t, fd, "?format=raw&waitMs=0")
+	if want := "event: incomplete\ndata: \"busy\"\n\n"; rec.Body.String() != want {
+		t.Errorf("bounded raw body = %q, want %q", rec.Body.String(), want)
+	}
+}
+
+// Any other `format` is refused 400 validation-error before a stream opens, on both front doors —
+// never streamed as either format.
+func TestResponseSSERejectsAnUnknownFormat(t *testing.T) {
+	for _, door := range responseDoors {
+		for _, format := range []string{"RAW", "json", "raw,condensed", "%20raw"} {
+			t.Run(door.name+"/"+format, func(t *testing.T) {
+				fd := &internaltest.FakeDrive{StreamEvents: []runtime.StreamEvent{
+					{Kind: runtime.StreamEventResult, Result: contracts.ResultEvent{Turn: 1}},
+				}}
+				rec := door.get(t, fd, "?format="+format)
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d, want 400", rec.Code)
+				}
+				var p contracts.Problem
+				decode(t, rec, &p)
+				if p.Type != string(contracts.ProblemTypeValidationError) || !strings.Contains(p.Title, "format") {
+					t.Errorf("problem = %+v, want validation-error naming the format", p)
+				}
+				if fd.StreamOpened != "" {
+					t.Errorf("opened the %q stream, want none", fd.StreamOpened)
+				}
+			})
+		}
+	}
+}
+
+// An unknown name on the raw stream is the same clean 404 problem as on the condensed one.
+func TestResponseSSERawUnknown404(t *testing.T) {
+	fd := &internaltest.FakeDrive{StreamErr: headless.ErrUnknownSession}
+	rec := responseDoors[0].get(t, fd, "?format=raw")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("content-type = %q, want problem+json (no SSE body)", ct)
+	}
+}
+
 // The bind is the boundary: a /local/* headless path against the surface-③ pod-IP mux is 404 (never
 // mounted there), and a ③ headless path against the localhost mux is 404.
 func TestHeadlessBindBoundary(t *testing.T) {

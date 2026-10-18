@@ -51,21 +51,31 @@ type EventKind string
 const (
 	EventLog        EventKind = "log"
 	EventMessage    EventKind = "message"
+	EventRaw        EventKind = "raw"
 	EventResult     EventKind = "result"
 	EventIncomplete EventKind = "incomplete"
 )
 
 // Event is one response-stream frame. Kind selects which payload field is meaningful: Log for a log
 // event (a condensed line + its post-line byte offset), Message for a message event (one main-thread
-// assistant message's whole text, its final flag, its turn + its post-line byte offset), Result for
-// the terminal turn result (the monotonic turn + outcome), Status for the bounded-poll `incomplete`
-// end marker (the current HeadlessStatus scalar).
+// assistant message's whole text, its final flag, its turn + its post-line byte offset), Raw for a
+// raw event (one raw-file line + its post-line byte offset), Result for the terminal turn result
+// (the monotonic turn + outcome), Status for the bounded-poll `incomplete` end marker (the current
+// HeadlessStatus scalar).
 type Event struct {
 	Kind    EventKind
 	Log     contracts.LogEvent
 	Message contracts.MessageEvent
+	Raw     RawFrame
 	Result  contracts.ResultEvent
 	Status  contracts.HeadlessStatus
+}
+
+// RawFrame is one line of a session's raw file, as `claude` printed it, and the raw-file byte offset
+// after that line (the raw stream's reconnect cursor).
+type RawFrame struct {
+	Line   string
+	Offset int
 }
 
 // sessionState is one headless session's in-memory state (process-lifetime; never persisted, does
@@ -556,10 +566,40 @@ func (e *Engine) Interrupt(name string) error {
 }
 
 // StreamResponse returns a channel of typed events (log / message / result / incomplete) for a
-// session's response, replayed from byte offset and framed by Task 03 as SSE. The engine owns the
-// event sequencing + offset bookkeeping. An unknown name is ErrUnknownSession. The returned channel is
-// closed when the stream ends (terminal result, waitMs bound, or ctx cancel).
+// session's response, replayed from the condensed log's byte offset and framed by Task 03 as SSE. The
+// engine owns the event sequencing + offset bookkeeping. An unknown name is ErrUnknownSession. The
+// returned channel is closed when the stream ends (terminal result, waitMs bound, or ctx cancel).
 func (e *Engine) StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan Event, error) {
+	return e.openStream(ctx, name, waitMs, offset, condensedStream)
+}
+
+// StreamRawResponse is StreamResponse over the raw file: a raw event per raw-file line from the raw
+// file's byte offset, then the same result or incomplete end.
+func (e *Engine) StreamRawResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan Event, error) {
+	return e.openStream(ctx, name, waitMs, offset, rawStream)
+}
+
+// streamSource is the file a response stream replays and the frame each of its lines becomes. file
+// and size are read under e.mu.
+type streamSource struct {
+	file  func(*sessionState) (*logStore, int64)
+	frame func(lineAt) (Event, error)
+}
+
+var (
+	condensedStream = streamSource{
+		file:  func(s *sessionState) (*logStore, int64) { return s.log, s.size },
+		frame: lineEvent,
+	}
+	rawStream = streamSource{
+		file: func(s *sessionState) (*logStore, int64) { return s.raw, s.rawSize },
+		frame: func(la lineAt) (Event, error) {
+			return Event{Kind: EventRaw, Raw: RawFrame{Line: la.text, Offset: int(la.offset)}}, nil
+		},
+	}
+)
+
+func (e *Engine) openStream(ctx context.Context, name string, waitMs *int, offset int, src streamSource) (<-chan Event, error) {
 	e.mu.Lock()
 	s, ok := e.sessions[name]
 	if !ok {
@@ -570,16 +610,16 @@ func (e *Engine) StreamResponse(ctx context.Context, name string, waitMs *int, o
 	e.mu.Unlock()
 
 	out := make(chan Event)
-	go e.streamLoop(ctx, s, waitMs, int64(offset), out)
+	go e.streamLoop(ctx, s, waitMs, int64(offset), src, out)
 	return out, nil
 }
 
-// streamLoop is StreamResponse's producer. It emits, in order: a log or message event per line from
-// `offset` up to the current on-disk size (replay), then live as the turn appends them, then the
+// streamLoop is the response streams' producer. It emits, in order: an event per line of src's file
+// from `offset` up to the file's current size (replay), then live as the turn appends them, then the
 // terminal result event — OR, if waitMs is set, ends at the bound with a non-terminal `incomplete`
-// marker. A turn that already finished replays the log then delivers the buffered result
+// marker. A turn that already finished replays the file then delivers the buffered result
 // immediately. ctx cancellation ends the stream promptly.
-func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, offset int64, out chan<- Event) {
+func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, offset int64, src streamSource, out chan<- Event) {
 	defer close(out)
 
 	var waitCh <-chan time.Time
@@ -589,29 +629,33 @@ func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, o
 
 	for {
 		e.mu.Lock()
-		size := s.size
+		file, size := src.file(s)
 		term := s.terminal
 		res := s.result
 		n := s.notify
 		e.mu.Unlock()
 
 		if size > offset {
-			lines, err := s.log.readLines(offset, size)
-			if err != nil {
-				slog.Error("headless response read failed", "name", s.name, "error", err)
-			}
-			for _, la := range lines {
-				offset = la.offset
-				ev, err := lineEvent(la)
+			gone := false
+			err := file.eachLine(offset, size, func(la lineAt) bool {
+				ev, err := src.frame(la)
 				if err != nil {
 					slog.Error("headless response line unreadable", "name", s.name, "error", err)
-					continue
+					return true
 				}
 				select {
 				case out <- ev:
+					return true
 				case <-ctx.Done():
-					return
+					gone = true
+					return false
 				}
+			})
+			if gone {
+				return
+			}
+			if err != nil {
+				slog.Error("headless response read failed", "name", s.name, "error", err)
 			}
 			offset = size
 		}

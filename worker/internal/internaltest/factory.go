@@ -307,10 +307,11 @@ type DriveSend struct {
 
 // FakeDrive is a scripted runtime.Drive for the server-layer headless-route tests: it drives the HTTP
 // framing (status codes, problem+json, SSE) and error mapping without a real engine or subprocess.
-// Each method returns its scripted value / error and records what it received; StreamResponse emits
-// the scripted events then closes (or, with StreamHold, stays open until ctx is done so a test can
-// observe keepalives / a client-disconnect / a shutdown drain). The cross-kind DISPATCH itself
-// (headless vs interactive) is unit-tested against a real drive.Coordinator, not this fake.
+// Each method returns its scripted value / error and records what it received; StreamResponse and
+// StreamRawResponse emit the scripted events then close (or, with StreamHold, stay open until ctx is
+// done so a test can observe keepalives / a client-disconnect / a shutdown drain). The cross-kind
+// DISPATCH itself (headless vs interactive) is unit-tested against a real drive.Coordinator, not
+// this fake.
 type FakeDrive struct {
 	CreateSnap contracts.StatusSnapshot
 	CreateErr  error
@@ -325,6 +326,9 @@ type FakeDrive struct {
 	StreamName   string
 	StreamWaitMs *int
 	StreamOffset int
+	// StreamOpened is the stream the handler opened: "condensed" (StreamResponse) or "raw"
+	// (StreamRawResponse); empty when it opened none.
+	StreamOpened string
 
 	LogResp  contracts.SessionLogResponse
 	LogErr   error
@@ -364,6 +368,16 @@ func (f *FakeDrive) Send(name, message string) error {
 }
 
 func (f *FakeDrive) StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan runtime.StreamEvent, error) {
+	f.StreamOpened = "condensed"
+	return f.stream(ctx, name, waitMs, offset)
+}
+
+func (f *FakeDrive) StreamRawResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan runtime.StreamEvent, error) {
+	f.StreamOpened = "raw"
+	return f.stream(ctx, name, waitMs, offset)
+}
+
+func (f *FakeDrive) stream(ctx context.Context, name string, waitMs *int, offset int) (<-chan runtime.StreamEvent, error) {
 	f.StreamName = name
 	f.StreamWaitMs = waitMs
 	f.StreamOffset = offset

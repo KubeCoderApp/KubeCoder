@@ -1,6 +1,7 @@
 package headless
 
 import (
+	"bufio"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,12 +13,13 @@ import (
 // logStore is one of a session's two on-disk files (slice 075): the condensed log, or the raw file.
 // The condensed log is the file the default response stream replays from by byte offset and get_log
 // reads head/tail; beside the condensed lines it holds one message line per settled assistant
-// message (message.go). The raw file holds the turns' stdout lines as `claude` printed them, less the
-// main thread's lines of the nudge's own turn (turnTracker.observeLine), with offsets of its own.
+// message (message.go). The raw file, which the raw response stream replays, holds the turns' stdout
+// lines as `claude` printed them, less the main thread's lines of the nudge's own turn
+// (turnTracker.observeLine), with offsets of its own.
 // Neither is a ring buffer — each accumulates across turns so offsets are monotonic and a
 // reconnecting reader always resumes exactly; the 1h reaper (and end) deletes both. Not internally
-// locked — every access is under the engine mutex, which also guards the session's cached byte
-// sizes.
+// locked — appends and removal run under the engine mutex, which also guards the session's cached
+// byte sizes; a response stream reads outside it, never past a size it read under it.
 type logStore struct {
 	path string
 }
@@ -55,57 +57,50 @@ func (l *logStore) append(line string) (int, error) {
 	return f.Write([]byte(line + "\n"))
 }
 
-// lineAt is one log line paired with the file byte offset AFTER it (what a LogEvent or MessageEvent
-// carries; a reconnecting reader passes it back as its resume offset).
+// lineAt is one line of a file paired with the file byte offset AFTER it (what a LogEvent,
+// MessageEvent or RawFrame carries; a reconnecting reader passes it back as its resume offset).
 type lineAt struct {
 	text   string
 	offset int64
 }
 
-// readLines returns the complete lines in the byte range [from, to) with their post-line offsets.
-// Because appends are whole `line\n` units and `to` is always a size snapshot at a line boundary,
-// every line in range is complete (a trailing partial, defensively, is left for the next read).
-func (l *logStore) readLines(from, to int64) ([]lineAt, error) {
+// streamReadChunk bounds one read of a file a response stream replays.
+const streamReadChunk = 64 * 1024
+
+// eachLine hands fn the complete lines in the byte range [from, to) in order, each with its
+// post-line offset, and stops early when fn returns false. The range is read streamReadChunk bytes at
+// a time, so no read allocates it whole; a line longer than a chunk is gathered whole before fn gets
+// it.
+func (l *logStore) eachLine(from, to int64, fn func(lineAt) bool) error {
 	if to <= from {
-		return nil, nil
+		return nil
 	}
 	f, err := os.Open(l.path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
-	buf := make([]byte, to-from)
-	n, err := f.ReadAt(buf, from)
-	if err != nil && err != io.EOF {
-		return nil, err
-	}
-	return splitLines(buf[:n], from), nil
+	return eachLineIn(f, from, to, fn)
 }
 
-// splitLines splits a byte buffer into complete newline-terminated lines, tagging each with the
-// absolute file offset just past its newline (base + bytes consumed).
-func splitLines(buf []byte, base int64) []lineAt {
-	var out []lineAt
-	pos := 0
+// eachLineIn is eachLine over r. A trailing partial line — none in practice: appends are whole
+// `line\n` units and `to` is a size snapshot — is not handed to fn.
+func eachLineIn(r io.ReaderAt, from, to int64, fn func(lineAt) bool) error {
+	br := bufio.NewReaderSize(io.NewSectionReader(r, from, to-from), streamReadChunk)
+	offset := from
 	for {
-		nl := indexByte(buf[pos:], '\n')
-		if nl < 0 {
-			break // trailing partial (none in practice) — left for the next read
+		line, err := br.ReadBytes('\n')
+		if err == io.EOF {
+			return nil
 		}
-		text := string(buf[pos : pos+nl])
-		pos += nl + 1
-		out = append(out, lineAt{text: text, offset: base + int64(pos)})
-	}
-	return out
-}
-
-func indexByte(b []byte, c byte) int {
-	for i := range b {
-		if b[i] == c {
-			return i
+		if err != nil {
+			return err
+		}
+		offset += int64(len(line))
+		if !fn(lineAt{text: string(line[:len(line)-1]), offset: offset}) {
+			return nil
 		}
 	}
-	return -1
 }
 
 // headTail reads the whole condensed log and returns at most head condensed lines from the start

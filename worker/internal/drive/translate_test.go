@@ -24,6 +24,10 @@ func TestTranslateCarriesEveryFrameKind(t *testing.T) {
 			runtime.StreamEvent{Kind: runtime.StreamEventMessage, Message: contracts.MessageEvent{Text: "whole", Final: true, Turn: 2, Offset: 40}},
 		},
 		{
+			headless.Event{Kind: headless.EventRaw, Raw: headless.RawFrame{Line: `{"type":"result"}`, Offset: 77}},
+			runtime.StreamEvent{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: `{"type":"result"}`, Offset: 77}},
+		},
+		{
 			headless.Event{Kind: headless.EventResult, Result: contracts.ResultEvent{Turn: 2, Result: &text}},
 			runtime.StreamEvent{Kind: runtime.StreamEventResult, Result: contracts.ResultEvent{Turn: 2, Result: &text}},
 		},

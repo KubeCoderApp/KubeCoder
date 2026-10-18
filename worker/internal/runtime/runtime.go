@@ -217,6 +217,7 @@ type StreamEventKind string
 const (
 	StreamEventLog        StreamEventKind = "log"
 	StreamEventMessage    StreamEventKind = "message"
+	StreamEventRaw        StreamEventKind = "raw"
 	StreamEventResult     StreamEventKind = "result"
 	StreamEventIncomplete StreamEventKind = "incomplete"
 )
@@ -226,22 +227,31 @@ const (
 // headless package imports session, which imports runtime, so runtime cannot import headless to reuse
 // its Event without an import cycle. The Drive coordinator translates the engine's Event into this at
 // the seam. Kind selects the meaningful payload: Log for a `log` frame, Message for a `message`
-// frame, Result for the terminal `result` frame, Status for the bounded-poll `incomplete` end marker.
+// frame, Raw for a `raw` frame, Result for the terminal `result` frame, Status for the bounded-poll
+// `incomplete` end marker.
 type StreamEvent struct {
 	Kind    StreamEventKind
 	Log     contracts.LogEvent
 	Message contracts.MessageEvent
+	Raw     RawFrame
 	Result  contracts.ResultEvent
 	Status  contracts.HeadlessStatus
 }
 
+// RawFrame is a `raw` frame's payload: one line of the session's raw file, which the frame's `data:`
+// carries as it is, and the raw-file byte offset after it, which its `id:` carries.
+type RawFrame struct {
+	Line   string
+	Offset int
+}
+
 // Drive is the cross-kind session-drive seam both worker front doors (surface ③ and the localhost
 // sub-path) reach through — one coordinator over the single headless engine and the tmux manager, so
-// there is no second implementation. The headless-only ops (Create/Send/StreamResponse/GetLog/
-// Interrupt) forward to the engine; the unified ops (Status/End/List) dispatch by which kind owns the
-// name. The concrete impl is drive.Coordinator (wired in main.go); the errors returned are the raw
-// engine/manager sentinels the server maps (headless.IsBusy → 409, headless/session.IsUnknownSession
-// → 404).
+// there is no second implementation. The headless-only ops (Create/Send/StreamResponse/
+// StreamRawResponse/GetLog/Interrupt) forward to the engine; the unified ops (Status/End/List)
+// dispatch by which kind owns the name. The concrete impl is drive.Coordinator (wired in main.go);
+// the errors returned are the raw engine/manager sentinels the server maps (headless.IsBusy → 409,
+// headless/session.IsUnknownSession → 404).
 type Drive interface {
 	// Create registers a headless session and returns its status snapshot (name assigned, status
 	// starting→idle, sessionId the `resume` id when one was given, else empty until the first turn).
@@ -253,6 +263,9 @@ type Drive interface {
 	// an incomplete marker at waitMs), replayed from byte offset. The unknown-session sentinel for an
 	// unknown/non-headless name (returned BEFORE any frame, so the server writes a 404).
 	StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan StreamEvent, error)
+	// StreamRawResponse is StreamResponse over the raw file: raw events → terminal result, or an
+	// incomplete marker at waitMs, replayed from the raw file's byte offset.
+	StreamRawResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan StreamEvent, error)
 	// GetLog reads the condensed log head/tail (condensed lines only).
 	GetLog(name string, head, tail int) (contracts.SessionLogResponse, error)
 	// Interrupt kills a headless session's in-flight turn (no-op-safe on idle).

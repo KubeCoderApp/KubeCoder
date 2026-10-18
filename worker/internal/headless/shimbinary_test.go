@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -193,5 +194,54 @@ func TestShimBinaryErrorTurnLandsInErrorStatus(t *testing.T) {
 	}
 	if after.Status == nil || *after.Status != contracts.HeadlessStatusError {
 		t.Errorf("status after the error turn = %v, want error", after.Status)
+	}
+}
+
+// TestShimBinaryRawStream is the raw stream end to end: a real process's stdout comes back one raw
+// frame per line, as the raw file holds it — the partial message carrying the answer, a prompt
+// several read chunks long, whole in one frame; claude's own result line — then the worker's result.
+// The prompt itself is never echoed. A reconnect at a frame's offset resumes with the next line, and
+// the next turn's stream, opened at the last frame's offset, frames that turn alone.
+func TestShimBinaryRawStream(t *testing.T) {
+	e := shimEngine(t)
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	prompt := "count the beans " + strings.Repeat("b", 2*streamReadChunk)
+	sendThroughTheShim(t, e, snap.Name, prompt)
+
+	frames, end := rawFramesOf(t, rawStreamFrom(t, e, snap.Name, 0))
+	requireLines(t, "the raw stream", frameLines(frames), rawFileLines(t, e, snap.Name))
+	if r := requireResult(t, end, 1); r.Result == nil || *r.Result != prompt {
+		t.Errorf("the worker's result is not the echoed prompt")
+	}
+	firstResultAt(t, frameLines(frames))
+	answered := false
+	for _, f := range frames {
+		obj, _ := parseObj(f.Line)
+		kind := getStr(obj, "type")
+		if kind == "stream_event" && getStr(getMap(getMap(obj, "event"), "delta"), "text") == prompt {
+			answered = true
+		}
+		if strings.Contains(f.Line, prompt) && kind != "stream_event" && kind != "assistant" && kind != "result" {
+			t.Errorf("the prompt reached the raw stream in a %q line", kind)
+		}
+	}
+	if !answered {
+		t.Error("no partial message carried the answer whole")
+	}
+
+	mid := len(frames) / 2
+	resumed, resumedEnd := rawFramesOf(t, rawStreamFrom(t, e, snap.Name, frames[mid].Offset))
+	if !slices.Equal(resumed, frames[mid+1:]) || resumedEnd != end {
+		t.Errorf("a reconnect at frame %d's offset resumed with %d frames, want the %d after it, then the same result", mid, len(resumed), len(frames)-mid-1)
+	}
+
+	sendThroughTheShim(t, e, snap.Name, "and again")
+	second, end := rawFramesOf(t, rawStreamFrom(t, e, snap.Name, frames[len(frames)-1].Offset))
+	requireLines(t, "the second turn's raw stream", frameLines(second), rawFileLines(t, e, snap.Name)[len(frames):])
+	if r := requireResult(t, end, 2); r.Result == nil || *r.Result != "and again" {
+		t.Errorf("the second turn's result = %v, want the second prompt", r.Result)
 	}
 }

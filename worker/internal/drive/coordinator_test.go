@@ -9,6 +9,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/drive"
 	"github.com/pvginkel/KubeCoder/worker/internal/headless"
+	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
@@ -318,4 +319,38 @@ func mustCreate(t *testing.T, engine *headless.Engine) string {
 		t.Fatalf("engine.Create: %v", err)
 	}
 	return snap.Name
+}
+
+// TestStreamsReachTheEngine proves both response streams open on a headless session through the
+// engine — a fresh session's stream bounded at 0 ms ends on the incomplete marker carrying its idle
+// status — and an unknown name errors before any frame.
+func TestStreamsReachTheEngine(t *testing.T) {
+	c, engine, _ := newCoordinator(t, &fakeInteractive{})
+	name := mustCreate(t, engine)
+	for _, open := range []struct {
+		name   string
+		stream func(ctx context.Context, name string, waitMs *int, offset int) (<-chan runtime.StreamEvent, error)
+	}{
+		{"condensed", c.StreamResponse},
+		{"raw", c.StreamRawResponse},
+	} {
+		t.Run(open.name, func(t *testing.T) {
+			waitMs := 0
+			ch, err := open.stream(context.Background(), name, &waitMs, 0)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			var got []runtime.StreamEvent
+			for ev := range ch {
+				got = append(got, ev)
+			}
+			want := runtime.StreamEvent{Kind: runtime.StreamEventIncomplete, Status: contracts.HeadlessStatusIdle}
+			if len(got) != 1 || got[0] != want {
+				t.Errorf("frames = %+v, want only %+v", got, want)
+			}
+			if _, err := open.stream(context.Background(), "ghost", nil, 0); !headless.IsUnknownSession(err) {
+				t.Errorf("open(ghost) err = %v, want ErrUnknownSession", err)
+			}
+		})
+	}
 }

@@ -79,6 +79,20 @@ func (c *Coordinator) StreamResponse(ctx context.Context, name string, waitMs *i
 	if err != nil {
 		return nil, err
 	}
+	return relay(ctx, in), nil
+}
+
+// StreamRawResponse is StreamResponse over the engine's raw stream.
+func (c *Coordinator) StreamRawResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan runtime.StreamEvent, error) {
+	in, err := c.engine.StreamRawResponse(ctx, name, waitMs, offset)
+	if err != nil {
+		return nil, err
+	}
+	return relay(ctx, in), nil
+}
+
+// relay translates an engine stream's events until it closes or ctx is done.
+func relay(ctx context.Context, in <-chan headless.Event) <-chan runtime.StreamEvent {
 	out := make(chan runtime.StreamEvent)
 	go func() {
 		defer close(out)
@@ -90,7 +104,7 @@ func (c *Coordinator) StreamResponse(ctx context.Context, name string, waitMs *i
 			}
 		}
 	}()
-	return out, nil
+	return out
 }
 
 // translate maps one engine Event to its runtime.StreamEvent framing counterpart.
@@ -100,6 +114,8 @@ func translate(ev headless.Event) runtime.StreamEvent {
 		return runtime.StreamEvent{Kind: runtime.StreamEventLog, Log: ev.Log}
 	case headless.EventMessage:
 		return runtime.StreamEvent{Kind: runtime.StreamEventMessage, Message: ev.Message}
+	case headless.EventRaw:
+		return runtime.StreamEvent{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: ev.Raw.Line, Offset: ev.Raw.Offset}}
 	case headless.EventResult:
 		return runtime.StreamEvent{Kind: runtime.StreamEventResult, Result: ev.Result}
 	default: // headless.EventIncomplete

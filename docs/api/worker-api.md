@@ -441,13 +441,17 @@ Delivered to the engine as one stream-json user envelope; flips `status` to `bus
 before returning. `202 Accepted`, **no body**; `409 session-busy` if already busy (**no enqueue**).
 
 ### Response stream (SSE)
-`GET /sessions/headless/{name}/response?waitMs=N&offset=M` → an SSE stream
-(`Content-Type: text/event-stream`). The `event:` field names the frame type; each `data:` payload
-is its own flat model:
+`GET /sessions/headless/{name}/response?waitMs=N&offset=M&format=F` → an SSE stream
+(`Content-Type: text/event-stream`). `format` picks which of the session's two files the stream
+replays: absent or `condensed`, the **condensed log**, as `log` and `message` frames; `raw`, the
+**raw file** — `claude`'s own stream-json stdout — as `raw` frames. Any other value is a
+`400 validation-error`, before the stream opens. Either format ends on the same `result` or
+`incomplete` frame. The `event:` field names the frame type; each `data:` payload is its own flat
+model, save a `raw` frame's:
 - `event: log` → a **log event** `{ "line": "…", "offset": 12345 }` — one condensed log line and
-  the on-disk condensed-log file **byte offset after that line**. Emitted **unconditionally**; a
-  reconnecting client passes its last-seen `offset` back as `?offset=M` to resume exactly (`offset`
-  default `0` replays the already-written log from disk).
+  the on-disk condensed-log file **byte offset after that line**. Emitted **unconditionally** in the
+  condensed format; a reconnecting client passes its last-seen `offset` back as `?offset=M` to
+  resume exactly.
 - `event: message` → a **message event** `{ "text": "…", "final": true, "turn": 3, "offset": 12400 }`
   — one main-thread assistant message of turn `turn`, its text whole (a `log` frame carries an
   80-rune `[text]` cut of it), framed once — save a text block the message carries after its own
@@ -463,12 +467,26 @@ is its own flat model:
   known to answer the nudge, and one whose whole text is `WAITING` once a nudge has been written.
   `offset` is the log's byte offset after the frame's line, as for a `log` frame, so a reconnect at
   it resumes exactly.
+- `event: raw` → in the raw format, one line of the raw file, `id:` and `data:` but no JSON model:
+  `event: raw\nid: 12345\ndata: <line>\n\n`. `data:` is the line exactly as `claude` printed it to
+  stdout — a stream-json event, the partial-message `stream_event` lines among them (a headless
+  turn runs with `--include-partial-messages`), or a blank or non-JSON line it printed there. `id:`
+  is the raw file's **byte offset after that line**; a reconnecting client passes its last-seen `id:`
+  back as `?offset=M` to resume exactly (no `Last-Event-ID` header is read). The raw file holds every
+  line the session's turns printed, in order, less the main thread's lines of the turn answering the
+  worker's nudge — from that turn's first line through its `result` line — of which it keeps
+  `claude`'s task-status `system` notices and a sub-agent's own lines (`parent_tool_use_id` set).
+  Neither a sent message nor the nudge is a line of it: `claude` does not run with
+  `--replay-user-messages`. No frame carries a turn number.
 - `event: result` → a terminal **result event** `{ "turn": 3, "result": "…", "isError": false,
   "interrupted": false }` — the monotonic turn number (output-side freshness) and the turn outcome;
   `result` is the turn's whole text, every result the turn produced joined in order, blank-line
   separated, less the worker's own system interactions with the session: a result the worker knows
   answers its nudge about background tasks left running is left out, as is any result whose whole
-  text is `WAITING` once a nudge has been written. Ends an unbounded stream.
+  text is `WAITING` once a nudge has been written. Ends an unbounded stream, in the raw format too:
+  there it follows the `raw` frame of `claude`'s own `result` line, when one was printed, and alone
+  carries an outcome of the worker's — an interrupt, a spawn failure, a session ending before a
+  terminal result.
 - `event: incomplete` → the bounded-poll non-terminal end marker carrying the current
   `HeadlessStatus` (a scalar, no object model), telling the caller to re-open.
 - `: keepalive` comment heartbeats hold the connection open through quiet stretches (heartbeat
@@ -476,12 +494,16 @@ is its own flat model:
 
 `waitMs` **optional** and **uncapped** here (a dedicated streaming client): omitted ⇒ unbounded to
 the terminal `result` (the CLI path); present ⇒ bounded, ending with a non-terminal `incomplete` (the
-MCP path). The name resolves before any header is written, so an unknown name is a clean `404` and
-only a `200` opens the stream.
+MCP path). `offset` indexes the file the format replays — the condensed log's bytes for `condensed`,
+the raw file's for `raw`, so an offset from one format means nothing in the other — and defaults to
+`0`, which replays the file from its start, every earlier turn of the session included. The format
+and the name resolve before any header is written, so a bad `format` is a clean `400` and an
+unknown name a clean `404`; only a `200` opens the stream.
 
-A stream opened after the turn ended (a reconnect, or a first open that comes late) replays the log
-from `offset`, both its `log` and `message` frames, then delivers that turn's `result` at once and
-ends, bounded or not. The result stays buffered until the next `POST …/messages`.
+A stream opened after the turn ended (a reconnect, or a first open that comes late) replays its file
+from `offset` — the log's `log` and `message` frames, or the raw file's `raw` frames — then delivers
+that turn's `result` at once and ends, bounded or not. The result stays buffered until the next
+`POST …/messages`.
 
 ### Read the condensed log
 `GET /sessions/headless/{name}/log?head=N&tail=N` → `200` a **session log response**
@@ -761,7 +783,7 @@ malformed/empty body reads as `""` — a clear):
 | `200` | read; tunnel state; sshd status; session list; session start op result; status snapshot; session log; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
 | `202` | headless turn accepted (`…/messages`) — no body |
 | `204` | tunnel stopped; session ended; turn interrupted; env-name updated/cleared; sshd host identity accepted |
-| `400` | `validation-error` — a headless create whose `env` carries a `KUBECODER_`-prefixed NAME |
+| `400` | `validation-error` — a headless create whose `env` carries a `KUBECODER_`-prefixed NAME; a headless `response` stream whose `format` is neither `condensed` nor `raw` |
 | `401` | bad/absent per-env control token (every route except the two probes) |
 | `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops); unknown project `{verb}` or component |
 | `409` | capability not enabled (`capability-unavailable`); headless send to a busy session (`session-busy`) |

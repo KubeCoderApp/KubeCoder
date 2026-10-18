@@ -149,13 +149,15 @@ func endUnified(rt *runtime.Runtime) http.HandlerFunc {
 // the EXACT pattern of notifyHandler / openEventsHandler — the http.Flusher check + writeInternal
 // fallback, the text/event-stream / no-cache / keep-alive headers + initial flush, a 20 s keepalive
 // ticker (sseKeepaliveInterval), ctx.Done() for client disconnect, and the shutdown-drain channel —
-// but streams the engine's typed events instead of a hub subscription: `event: log`(LogEvent) and
-// `event: message`(MessageEvent) frames, then a terminal `event: result`(ResultEvent), or
-// `event: incomplete`(status) at a bounded waitMs.
+// but streams the engine's typed events instead of a hub subscription. `format` picks the file it
+// replays: absent or `condensed`, the condensed log as `event: log`(LogEvent) and
+// `event: message`(MessageEvent) frames; `raw`, the raw file as `event: raw` frames. Either ends on
+// a terminal `event: result`(ResultEvent), or `event: incomplete`(status) at a bounded waitMs.
 // Heartbeats replace any fixed poll ceiling — the connection stays open through a quiet turn.
 //
-// Unlike the buffered JSON endpoints, this NEVER buffers. An unknown/non-headless name errors from
-// StreamResponse BEFORE any header is written, so it is a clean 404; only a 200 opens the stream.
+// Unlike the buffered JSON endpoints, this NEVER buffers. Any other `format` is a 400
+// validation-error, and an unknown/non-headless name errors from the Drive, both BEFORE any header is
+// written, so each is a clean problem; only a 200 opens the stream.
 func responseSSE(rt *runtime.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
@@ -164,12 +166,26 @@ func responseSSE(rt *runtime.Runtime) http.HandlerFunc {
 			return
 		}
 
+		open := rt.Drive.StreamResponse
+		switch format := r.URL.Query().Get("format"); format {
+		case "", "condensed":
+		case "raw":
+			open = rt.Drive.StreamRawResponse
+		default:
+			problem.Write(w, problem.New(
+				http.StatusBadRequest,
+				contracts.ProblemTypeValidationError,
+				fmt.Sprintf("invalid format %q: want condensed or raw", format),
+			))
+			return
+		}
+
 		name := r.PathValue("name")
 		waitMs := parseOptionalInt(r.URL.Query().Get("waitMs")) // optional; NO cap (dedicated stream)
 		offset := clampNonNeg(parseIntDefault(r.URL.Query().Get("offset"), 0))
 
 		ctx := r.Context()
-		events, err := rt.Drive.StreamResponse(ctx, name, waitMs, offset)
+		events, err := open(ctx, name, waitMs, offset)
 		if err != nil {
 			if headless.IsUnknownSession(err) {
 				writeNotFound(w, "no headless session with that name")
@@ -212,14 +228,22 @@ func responseSSE(rt *runtime.Runtime) http.HandlerFunc {
 	}
 }
 
-// writeStreamEvent frames one runtime.StreamEvent as an SSE `event: <type>\ndata: <json>\n\n` block,
-// marshaling the Task-01 contract payload exactly as notify.go frames its forward. It returns false
-// only on a write error (the client is gone → end the stream); a marshal error skips the one frame
-// and keeps the stream (a background-loop swallow, per code-style).
+// writeStreamEvent frames one runtime.StreamEvent as an SSE block: a `raw` frame as
+// `event: raw\nid: <offset>\ndata: <line>\n\n`, the line as it is; every other kind as
+// `event: <type>\ndata: <json>\n\n`, marshaling the Task-01 contract payload exactly as notify.go
+// frames its forward. It returns false only on a write error (the client is gone → end the stream);
+// a marshal error skips the one frame and keeps the stream (a background-loop swallow, per
+// code-style).
 func writeStreamEvent(w http.ResponseWriter, ev runtime.StreamEvent) bool {
 	var eventType string
 	var payload any
 	switch ev.Kind {
+	case runtime.StreamEventRaw:
+		if _, err := fmt.Fprintf(w, "event: raw\nid: %d\ndata: %s\n\n", ev.Raw.Offset, ev.Raw.Line); err != nil {
+			slog.Error("write response stream event", "error", err)
+			return false
+		}
+		return true
 	case runtime.StreamEventLog:
 		eventType, payload = "log", ev.Log
 	case runtime.StreamEventMessage:
