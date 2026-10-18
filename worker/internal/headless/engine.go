@@ -108,6 +108,9 @@ type sessionState struct {
 	log  *logStore
 	size int64 // on-disk condensed-log byte size == the latest LogEvent offset
 
+	raw     *logStore
+	rawSize int64 // on-disk raw-file byte size == the latest raw offset
+
 	// notify is closed (and replaced) on every state change (log append, status flip, terminal), so
 	// response streams and wake-on-idle waiters re-evaluate. Snapshotting it before waiting means a
 	// concurrent change closes the snapshotted channel — no missed wakeup.
@@ -191,10 +194,10 @@ func (e *Engine) signal(s *sessionState) {
 	s.notify = make(chan struct{})
 }
 
-// Create registers a headless session (status starting → idle) and allocates its empty on-disk log;
-// no subprocess is spawned yet. It returns the status snapshot (the assigned name; sessionId the
-// `resume` id when one was given, else empty until the first turn). The name comes from the
-// cross-kind authority so it never collides with a tmux session.
+// Create registers a headless session (status starting → idle) and allocates its empty condensed log
+// and raw file; no subprocess is spawned yet. It returns the status snapshot (the assigned name;
+// sessionId the `resume` id when one was given, else empty until the first turn). The name comes
+// from the cross-kind authority so it never collides with a tmux session.
 func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
 	cwd := e.cfg.LaunchCwd()
 	if req.Cwd != nil && *req.Cwd != "" {
@@ -204,6 +207,14 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 	name := e.authority.Allocate(contracts.SessionModeHeadless)
 	log, err := newLogStore(name)
 	if err != nil {
+		e.authority.Release(name)
+		return contracts.StatusSnapshot{}, err
+	}
+	raw, err := newRawStore(name)
+	if err != nil {
+		if rmErr := log.remove(); rmErr != nil {
+			slog.Error("headless log delete failed", "name", name, "error", rmErr)
+		}
 		e.authority.Release(name)
 		return contracts.StatusSnapshot{}, err
 	}
@@ -222,6 +233,7 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 		status:                      contracts.HeadlessStatusIdle,
 		lastRequest:                 e.now(),
 		log:                         log,
+		raw:                         raw,
 		notify:                      make(chan struct{}),
 	}
 	if req.Resume != nil {
@@ -298,10 +310,10 @@ func (e *Engine) turnMCPConfig(s *sessionState) []string {
 	return append([]string{fleet}, s.mcpConfig...)
 }
 
-// runTurn drives one turn: spawn claude, stream stdout → condense → append to the log, detect the
-// terminal result, capture the session id, then close stdin/reap and resolve. Runs off the lock;
-// only the per-line append + the resolution touch mu (short critical sections). turn is the number
-// the turn's message lines carry.
+// runTurn drives one turn: spawn claude, stream stdout → condense → append to the log and the raw
+// file, detect the terminal result, capture the session id, then close stdin/reap and resolve. Runs
+// off the lock; only the per-line append + the resolution touch mu (short critical sections). turn
+// is the number the turn's message lines carry.
 func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, passthroughEnv []string, message string, turn int) {
 	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(passthroughEnv), message)
 	if err != nil {
@@ -349,18 +361,18 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		}
 		// A message a line settles is logged ahead of the line's own condensed lines.
 		var logged []string
-		if obj, parsed := parseObj(line); parsed {
+		obj, _ := parseObj(line)
+		if obj != nil {
 			if sid := extractSessionID(obj); sid != "" {
 				e.setSessionID(s, sid)
 			}
 			omit := tracker.omitsFromReply(obj)
 			result.observe(obj, omit)
 			logged = messages.observe(obj, omit, tracker)
-			if tracker.observe(obj) {
-				terminal = true
-			}
 		}
-		e.appendLog(s, append(logged, processor.processLine(line)...))
+		var kept bool
+		terminal, kept = tracker.observeLine(obj)
+		e.appendLog(s, rawLine(line, kept), append(logged, processor.processLine(line)...))
 		if terminal {
 			break
 		}
@@ -369,10 +381,13 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 	if terminal {
 		// Terminal result reached: close stdin so the still-alive process exits, reap it (SIGTERM
 		// now + SIGKILL after the grace window bounds a lingering process), then drain any trailing
-		// stdout to EOF so the reader goroutine exits (post-terminal output is ignored).
+		// stdout to EOF so the reader goroutine exits. Post-terminal output reaches the raw file alone.
 		_ = proc.CloseStdin()
 		proc.Kill()
-		for range proc.Lines() {
+		for line := range proc.Lines() {
+			obj, _ := parseObj(line)
+			_, kept := tracker.observeLine(obj)
+			e.appendLog(s, rawLine(line, kept), nil)
 		}
 	} else {
 		// EOF without a terminal result: the process exited on its own (crash, or killed by an
@@ -385,7 +400,7 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		result.isError = true
 	}
 	// Logged before finishTurn buffers the result, so every message frame precedes the result frame.
-	e.appendLog(s, messages.end(tracker))
+	e.appendLog(s, nil, messages.end(tracker))
 	e.finishTurn(s, result.text(), result.isError)
 }
 
@@ -397,7 +412,7 @@ func (e *Engine) nudge(s *sessionState, proc process, processor *streamProcessor
 		ids[i] = k.id
 	}
 	slog.Info("headless turn nudged", "name", s.name, "tasks", ids)
-	e.appendLog(s, []string{processor.nudgeLine(tasks)})
+	e.appendLog(s, nil, []string{processor.nudgeLine(tasks)})
 	if err := proc.WriteMessage(nudgeMessage(tasks)); err != nil {
 		slog.Error("headless nudge write failed", "name", s.name, "error", err)
 	}
@@ -458,17 +473,35 @@ func (e *Engine) finishTurn(s *sessionState, resultText string, isError bool) {
 	slog.Info("headless turn resolved", "name", s.name, "turn", s.turn, "error", isError, "interrupted", interrupted)
 }
 
-// appendLog appends the condensed lines to the on-disk log, advances the cached byte size, resets
-// the idle clock (turn activity), and wakes streams. A write error is logged and skipped
-// (background-loop swallow, per code-style — the reaper deletes the log anyway).
-func (e *Engine) appendLog(s *sessionState, lines []string) {
-	if len(lines) == 0 {
+// rawLine is what one stdout line puts in the raw file: the line itself, or nothing when the raw file
+// leaves it out.
+func rawLine(line string, kept bool) []string {
+	if !kept {
+		return nil
+	}
+	return []string{line}
+}
+
+// appendLog appends stdout lines to the raw file and condensed lines to the condensed log, advances
+// each file's cached byte size, resets the idle clock (turn activity), and wakes streams. A write
+// error is logged and skipped (background-loop swallow, per code-style — the reaper deletes both
+// files anyway).
+func (e *Engine) appendLog(s *sessionState, raw, lines []string) {
+	if len(raw) == 0 && len(lines) == 0 {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if s.detached {
-		return // ended/reaped mid-turn: never re-create the deleted log or write under a reused name
+		return // ended/reaped mid-turn: never re-create a deleted file or write under a reused name
+	}
+	for _, ln := range raw {
+		n, err := s.raw.append(ln)
+		if err != nil {
+			slog.Error("headless raw append failed", "name", s.name, "error", err)
+			continue
+		}
+		s.rawSize += int64(n)
 	}
 	for _, ln := range lines {
 		n, err := s.log.append(ln)
@@ -669,8 +702,8 @@ func (e *Engine) GetSession(ctx context.Context, name string, waitMs *int) (cont
 	}
 }
 
-// End tears down a session: kill any in-flight process, drop the entry, delete the on-disk log, and
-// release the name. Idempotent — an unknown name is a no-op (returns nil).
+// End tears down a session: kill any in-flight process, drop the entry, delete the condensed log and
+// the raw file, and release the name. Idempotent — an unknown name is a no-op (returns nil).
 func (e *Engine) End(name string) error {
 	e.mu.Lock()
 	s, ok := e.sessions[name]
@@ -683,7 +716,7 @@ func (e *Engine) End(name string) error {
 	s.detached = true // neutralise any in-flight turn's writes before the name is released (below)
 	cancel := s.turnCancel
 	proc := s.proc
-	log := s.log
+	files := []*logStore{s.log, s.raw}
 	delete(e.sessions, name)
 	e.signal(s)
 	e.mu.Unlock()
@@ -694,8 +727,10 @@ func (e *Engine) End(name string) error {
 	if proc != nil {
 		proc.Kill()
 	}
-	if err := log.remove(); err != nil {
-		slog.Error("headless log delete failed", "name", name, "error", err)
+	for _, f := range files {
+		if err := f.remove(); err != nil {
+			slog.Error("headless log delete failed", "name", name, "path", f.path, "error", err)
+		}
 	}
 	e.authority.Release(name)
 	slog.Info("headless session ended", "name", name)
@@ -814,8 +849,9 @@ func (e *Engine) snapshotLocked(s *sessionState) contracts.StatusSnapshot {
 }
 
 // ReapIdle reaps every session idle for ≥ the idle TTL (per the injected clock): teardown + drop the
-// entry + delete the on-disk log + release the name. A busy/interrupting session is never reaped (a
-// turn is in flight — not reaped mid-turn); any request resets a session's idle clock.
+// entry + delete the condensed log and the raw file + release the name. A busy/interrupting session
+// is never reaped (a turn is in flight — not reaped mid-turn); any request resets a session's idle
+// clock.
 func (e *Engine) ReapIdle() {
 	e.mu.Lock()
 	var reaped []*sessionState
@@ -841,8 +877,10 @@ func (e *Engine) ReapIdle() {
 		if s.proc != nil {
 			s.proc.Kill()
 		}
-		if err := s.log.remove(); err != nil {
-			slog.Error("headless reap: log delete failed", "name", s.name, "error", err)
+		for _, f := range []*logStore{s.log, s.raw} {
+			if err := f.remove(); err != nil {
+				slog.Error("headless reap: log delete failed", "name", s.name, "path", f.path, "error", err)
+			}
 		}
 		e.authority.Release(s.name)
 		slog.Info("headless session reaped (idle)", "name", s.name)

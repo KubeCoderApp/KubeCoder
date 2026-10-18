@@ -98,12 +98,14 @@ func TestSweepLogsDeletesOrphansLeavesRegistry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteRegistry: %v", err)
 	}
-	// Orphan logs in the dedicated subdir.
-	if _, err := newLogStore("claude"); err != nil {
-		t.Fatalf("newLogStore: %v", err)
-	}
-	if _, err := newLogStore("claude-2"); err != nil {
-		t.Fatalf("newLogStore: %v", err)
+	// Orphan logs and raw files in the dedicated subdir.
+	for _, name := range []string{"claude", "claude-2"} {
+		if _, err := newLogStore(name); err != nil {
+			t.Fatalf("newLogStore: %v", err)
+		}
+		if _, err := newRawStore(name); err != nil {
+			t.Fatalf("newRawStore: %v", err)
+		}
 	}
 
 	if err := SweepLogs(); err != nil {

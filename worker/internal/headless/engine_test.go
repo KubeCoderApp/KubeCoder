@@ -669,9 +669,11 @@ func TestListViewsCarryHeadlessMode(t *testing.T) {
 func TestEndTearsDownAndDeletesLog(t *testing.T) {
 	e, _ := newTestEngine(t)
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	logPath := filepath.Join(session.HeadlessLogDir(), snap.Name+".log")
-	if _, err := os.Stat(logPath); err != nil {
-		t.Fatalf("log should exist after create: %v", err)
+	paths := []string{filepath.Join(session.HeadlessLogDir(), snap.Name+".log"), rawPath(snap.Name)}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s should exist after create: %v", p, err)
+		}
 	}
 	if err := e.End(snap.Name); err != nil {
 		t.Fatalf("End: %v", err)
@@ -679,8 +681,10 @@ func TestEndTearsDownAndDeletesLog(t *testing.T) {
 	if hasSession(e, snap.Name) {
 		t.Error("session still listed after End")
 	}
-	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
-		t.Errorf("log not deleted after End (stat err = %v)", err)
+	for _, p := range paths {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s not deleted after End (stat err = %v)", p, err)
+		}
 	}
 	// Idempotent.
 	if err := e.End(snap.Name); err != nil {
@@ -695,7 +699,7 @@ func TestEndTearsDownAndDeletesLog(t *testing.T) {
 
 // TestEndDuringInFlightTurnDoesNotCorruptReusedLog is the regression for the round-1 finding: End on
 // a session with a turn still in flight must neutralise the orphaned turn's writes BEFORE releasing
-// the name, so a fresh Create that reuses that name gets an uncorrupted (empty) log.
+// the name, so a fresh Create that reuses that name gets an uncorrupted (empty) log and raw file.
 func TestEndDuringInFlightTurnDoesNotCorruptReusedLog(t *testing.T) {
 	e, _ := newTestEngine(t)
 	spawnStarted := make(chan struct{})
@@ -723,24 +727,28 @@ func TestEndDuringInFlightTurnDoesNotCorruptReusedLog(t *testing.T) {
 	if snap2.Name != snap.Name {
 		t.Fatalf("expected name reuse, got %q (freed %q)", snap2.Name, snap.Name)
 	}
-	logPath := filepath.Join(session.HeadlessLogDir(), snap2.Name+".log")
+	paths := []string{filepath.Join(session.HeadlessLogDir(), snap2.Name+".log"), rawPath(snap2.Name)}
 
-	close(resumeSpawn) // let the orphaned (ended) turn proceed — it must NOT touch snap2's log
+	close(resumeSpawn) // let the orphaned (ended) turn proceed — it must NOT touch snap2's files
 
-	// The new session's log must stay empty throughout the orphan's wind-down.
+	// The new session's files must stay empty throughout the orphan's wind-down.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if fi, err := os.Stat(logPath); err == nil && fi.Size() != 0 {
-			t.Fatalf("orphaned ended-session turn corrupted the reused log: %d bytes", fi.Size())
+		for _, p := range paths {
+			if fi, err := os.Stat(p); err == nil && fi.Size() != 0 {
+				t.Fatalf("orphaned ended-session turn corrupted the reused %s: %d bytes", p, fi.Size())
+			}
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	fi, err := os.Stat(logPath)
-	if err != nil {
-		t.Fatalf("stat reused log: %v", err)
-	}
-	if fi.Size() != 0 {
-		t.Fatalf("reused log = %d bytes, want 0 (uncorrupted)", fi.Size())
+	for _, p := range paths {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat reused %s: %v", p, err)
+		}
+		if fi.Size() != 0 {
+			t.Fatalf("reused %s = %d bytes, want 0 (uncorrupted)", p, fi.Size())
+		}
 	}
 }
 
@@ -768,7 +776,7 @@ func TestReaperReapsIdleAndRequestResetsClock(t *testing.T) {
 	e.now = clk.now
 
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	logPath := filepath.Join(session.HeadlessLogDir(), snap.Name+".log")
+	paths := []string{filepath.Join(session.HeadlessLogDir(), snap.Name+".log"), rawPath(snap.Name)}
 
 	// A request resets the idle clock: 50m idle, request, another 50m — not yet 1h since the request.
 	clk.advance(50 * time.Minute)
@@ -779,14 +787,16 @@ func TestReaperReapsIdleAndRequestResetsClock(t *testing.T) {
 		t.Fatal("session reaped before 1h since its last request")
 	}
 
-	// ≥1h with no request → reap: entry dropped, log deleted, name released.
+	// ≥1h with no request → reap: entry dropped, log and raw file deleted, name released.
 	clk.advance(61 * time.Minute)
 	e.ReapIdle()
 	if hasSession(e, snap.Name) {
 		t.Fatal("idle session not reaped after ≥1h")
 	}
-	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
-		t.Errorf("reaped log not deleted (stat err = %v)", err)
+	for _, p := range paths {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("reaped %s not deleted (stat err = %v)", p, err)
+		}
 	}
 	if _, err := e.GetSession(context.Background(), snap.Name, nil); !IsUnknownSession(err) {
 		t.Errorf("reaped session still resolvable: %v", err)

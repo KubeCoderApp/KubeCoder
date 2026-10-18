@@ -253,6 +253,43 @@ func (t *turnTracker) omitsFromReply(obj map[string]any) bool {
 	return t.nudgeTurn || (t.nudged && strings.TrimSpace(getStr(obj, "result")) == nudgeWaiting)
 }
 
+// observeLine feeds one stdout line to the tracker — obj its parse, nil for a line that is not a
+// stream-json event — and returns whether it is a terminal `result` and whether the raw file keeps
+// it. The raw file leaves out the main thread's lines of the turn known to be the nudge's, decided
+// by position alone: from the opener at which observe identifies that turn through the `result` at
+// which observe ends it. Inside that span it keeps what keptInNudgeTurn names.
+func (t *turnTracker) observeLine(obj map[string]any) (terminal, rawKept bool) {
+	if obj == nil {
+		return false, !t.nudgeTurn
+	}
+	inNudgeTurn := t.nudgeTurn
+	terminal = t.observe(obj)
+	if !inNudgeTurn && !t.nudgeTurn {
+		return terminal, true
+	}
+	return terminal, keptInNudgeTurn(obj)
+}
+
+// taskNotices are the `system` subtypes that report a task's state.
+var taskNotices = map[string]bool{
+	"task_started":             true,
+	"task_progress":            true,
+	"task_updated":             true,
+	"task_notification":        true,
+	"background_tasks_changed": true,
+}
+
+// keptInNudgeTurn reports a line of the nudge's own turn the raw file still keeps: a task-status
+// notice, without which a reader would show a task the nudge stopped as running for good, or a
+// background sub-agent's own line — one carrying its `parent_tool_use_id` — which is that
+// sub-agent's transcript, not the nudge's exchange.
+func keptInNudgeTurn(obj map[string]any) bool {
+	if getStr(obj, "parent_tool_use_id") != "" {
+		return true
+	}
+	return getStr(obj, "type") == "system" && taskNotices[getStr(obj, "subtype")]
+}
+
 // opensTurn reports an event that shows a turn under way: its opener — `system`/`init`, or the
 // `command_lifecycle` with `state: started` a wakeup's turn emits ahead of its `init` — or one of the
 // conversation's own messages. Bookkeeping trails a `result` (`task_updated`,
