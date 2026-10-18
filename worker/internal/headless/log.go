@@ -18,8 +18,8 @@ import (
 // (turnTracker.observeLine), with offsets of its own.
 // Neither is a ring buffer — each accumulates across turns so offsets are monotonic and a
 // reconnecting reader always resumes exactly; the 1h reaper (and end) deletes both. Not internally
-// locked — appends and removal run under the engine mutex, which also guards the session's cached
-// byte sizes; a response stream reads outside it, never past a size it read under it.
+// locked — appends run under the engine mutex, which also guards the session's cached byte sizes;
+// a response stream reads outside it, never past a size it read under it.
 type logStore struct {
 	path string
 }

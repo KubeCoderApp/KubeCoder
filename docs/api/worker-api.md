@@ -443,9 +443,9 @@ before returning. `202 Accepted`, **no body**; `409 session-busy` if already bus
 ### Response stream (SSE)
 `GET /sessions/headless/{name}/response?waitMs=N&offset=M&format=F` → an SSE stream
 (`Content-Type: text/event-stream`). `format` picks which of the session's two files the stream
-replays: absent or `condensed`, the **condensed log**, as `log` and `message` frames; `raw`, the
-**raw file** — `claude`'s own stream-json stdout — as `raw` frames. Any other value is a
-`400 validation-error`, before the stream opens. Either format ends on the same `result` or
+replays: absent, empty or `condensed`, the **condensed log**, as `log` and `message` frames;
+`raw`, the **raw file** — `claude`'s own stream-json stdout — as `raw` frames. Any other value is
+a `400 validation-error`, before the stream opens. Either format ends on the same `result` or
 `incomplete` frame. The `event:` field names the frame type; each `data:` payload is its own flat
 model, save a `raw` frame's:
 - `event: log` → a **log event** `{ "line": "…", "offset": 12345 }` — one condensed log line and
