@@ -1,6 +1,6 @@
 // Unit coverage over lib/viewers.ts (slice 108): the viewer-presence reporter's payload,
-// its heartbeat, its window probe, its disposal, and every failure path it has to
-// survive. Real localhost servers on ephemeral ports, the fixture pattern the rest of the
+// its heartbeat, its window probe and answer horizon, its disposal, and every failure path
+// it has to survive. Real localhost servers on ephemeral ports, the fixture pattern the rest of the
 // suite uses.
 
 import { test } from 'node:test';
@@ -14,6 +14,7 @@ import {
   windowProbe,
   DEFAULT_INTERVAL_MS,
   DEFAULT_PROBE_TIMEOUT_MS,
+  DEFAULT_ANSWER_HORIZON_MS,
 } from '../lib/viewers';
 import type { ViewerPanel, ViewerReport } from '../lib/viewers';
 
@@ -55,10 +56,12 @@ function startServer(handler: http.RequestListener): Promise<StartedServer> {
 
 // A server that records every viewer report and answers the worker's 204. A recorded
 // report is typed as ViewerReport because lib/viewers.ts is the sole writer of that
-// shape, and what these tests assert is that it wrote it.
+// shape, and what these tests assert is that it wrote it. `arrivals` takes the
+// performance.now() at which each report landed.
 function startViewerServer(
   reports: ViewerReport[],
-  requests: RecordedRequest[]
+  requests: RecordedRequest[],
+  arrivals: number[] = []
 ): Promise<StartedServer> {
   return startServer((req, res) => {
     let raw = '';
@@ -69,6 +72,7 @@ function startViewerServer(
     req.on('end', () => {
       requests.push({ method: req.method, url: req.url, headers: req.headers });
       reports.push(JSON.parse(raw));
+      arrivals.push(performance.now());
       res.writeHead(204);
       res.end();
     });
@@ -212,6 +216,11 @@ test('the default heartbeat is 5s — six reports inside the worker grace window
 // Above VS Code's 3 s unresponsive threshold, under the worker's 30 s grace window.
 test('the window probe waits 8s for its answer', () => {
   assert.strictEqual(DEFAULT_PROBE_TIMEOUT_MS, 8000);
+});
+
+// Two missed once-a-minute wake-ups of a background window, and no more.
+test('the window counts as connected for 3 minutes after its last answer', () => {
+  assert.strictEqual(DEFAULT_ANSWER_HORIZON_MS, 180000);
 });
 
 // The wire shape: POST {"pids":[…]} and no credential.
@@ -685,11 +694,14 @@ test('a report that gives up on a slow panel drops its waiter', async () => {
 });
 
 // ---------------------------------------------------------------------------
-// The window probe (slice 243)
+// The window probe (slice 243) and its answer horizon (slice 248)
 // ---------------------------------------------------------------------------
 
+// Long enough that no probe test below outlives it unless it sets its own.
+const LONG_HORIZON_MS = 60000;
+
 test('a window that answers its probe answers the report', async () => {
-  const probe = windowProbe(answers, 50);
+  const probe = windowProbe(answers, 50, LONG_HORIZON_MS);
   assert.strictEqual(await probe(), null);
 });
 
@@ -697,7 +709,7 @@ test('a window that answers its probe answers the report', async () => {
 // resends it on reconnect. Hours of heartbeats must not each add a call to that queue.
 test('a probe the window never answers gives up at its deadline and is sent once', async () => {
   const held = heldProbe();
-  const probe = windowProbe(held.call, 20);
+  const probe = windowProbe(held.call, 20, LONG_HORIZON_MS);
   const first = probe();
   const second = probe();
   assert.strictEqual(held.calls, 1);
@@ -714,17 +726,36 @@ test('a probe the window never answers gives up at its deadline and is sent once
   assert.strictEqual(held.calls, 1);
 });
 
-// The replay on reconnect answers a call whose reports have all given up. It answers
-// none of them, and the report after it asks the window afresh.
-test('an answer after the deadline settles nothing; the next report asks again', async () => {
+// The queued call a throttled window answers at its wake-up, and the replay on reconnect,
+// land after every report waiting on them gave up. They answer none of those reports, but
+// they are the window answering: the report after one asks the window again, and counts
+// it connected on that answer although its own call goes unanswered — as does the report
+// after that, which gives up on the outstanding call at once rather than sending another.
+test('an answer after the deadline answers no report, and keeps the window connected', async () => {
   const held = heldProbe();
-  const probe = windowProbe(held.call, 20);
+  const probe = windowProbe(held.call, 20, LONG_HORIZON_MS);
   assert.strictEqual(await probe(), 'window did not answer within 20ms');
 
   held.answer();
-  held.answering = true;
   await sleep(0);
   assert.strictEqual(await probe(), null);
+  assert.strictEqual(held.calls, 2);
+  assert.strictEqual(await probe(), null);
+  assert.strictEqual(held.calls, 2);
+});
+
+// The horizon runs from the window's last answer: inside it a report counts the window
+// connected whatever became of its own call, and past it a report is unanswered again.
+test('the window stops counting as connected once the horizon passes without an answer', async () => {
+  const held = heldProbe();
+  held.answering = true;
+  const probe = windowProbe(held.call, 20, 150);
+  assert.strictEqual(await probe(), null);
+
+  held.answering = false;
+  assert.strictEqual(await probe(), null);
+  await sleep(200);
+  assert.strictEqual(await probe(), 'window did not answer within 20ms');
   assert.strictEqual(held.calls, 2);
 });
 
@@ -732,7 +763,7 @@ test('an answer after the deadline settles nothing; the next report asks again',
 // rather than sending their own, and its answer answers all of them.
 test('reports in flight together share one call and its answer', async () => {
   const held = heldProbe();
-  const probe = windowProbe(held.call, 1000);
+  const probe = windowProbe(held.call, 1000, LONG_HORIZON_MS);
   const waiting = [probe(), probe(), probe()];
   assert.strictEqual(held.calls, 1);
   held.answer();
@@ -742,10 +773,14 @@ test('reports in flight together share one call and its answer', async () => {
 test('a probe call that rejects or throws is not an answer, and never throws', async () => {
   let fail: () => unknown = () => Promise.reject(new Error('host disposed'));
   let calls = 0;
-  const probe = windowProbe(() => {
-    calls++;
-    return fail();
-  }, 1000);
+  const probe = windowProbe(
+    () => {
+      calls++;
+      return fail();
+    },
+    1000,
+    LONG_HORIZON_MS
+  );
   assert.strictEqual(await probe(), 'window probe failed: host disposed');
 
   fail = () => {
@@ -755,9 +790,29 @@ test('a probe call that rejects or throws is not an answer, and never throws', a
   assert.strictEqual(calls, 2);
 });
 
-// Every report is gated, the heartbeat's and report()'s alike: a window that does not
-// answer posts nothing, collects nothing, and is named once however long it is gone.
-test('a window that never answers its probe sends no report', async () => {
+// A rejection inside the horizon still counts the window connected on its earlier answer,
+// but it is no answer itself: the horizon keeps running from that answer. Had the
+// rejection at ~200ms refreshed it, the one at ~400ms would still fall inside it.
+test('a rejected probe does not refresh the horizon', async () => {
+  let answering = true;
+  const probe = windowProbe(
+    () => (answering ? Promise.resolve() : Promise.reject(new Error('host disposed'))),
+    1000,
+    300
+  );
+  assert.strictEqual(await probe(), null);
+
+  answering = false;
+  await sleep(200);
+  assert.strictEqual(await probe(), null);
+  await sleep(200);
+  assert.strictEqual(await probe(), 'window probe failed: host disposed');
+});
+
+// Before the window has answered once there is nothing to lean on. Every report is asked,
+// the heartbeat's and report()'s alike: a window that has never answered posts nothing,
+// collects nothing, and is named once however long it is gone.
+test('a window that has never answered its probe sends no report', async () => {
   const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
@@ -791,9 +846,10 @@ test('a window that never answers its probe sends no report', async () => {
   }
 });
 
-// The replay on reconnect lands after the report that sent the probe gave up: it posts
-// nothing on its own, and the next report sends a fresh probe and posts on its answer.
-test('a late answer to the probe sends no report; the next report does', async () => {
+// The late answer posts nothing on its own, but it is the window answering: the next
+// report — report()'s here, off the heartbeat — claims the window's panels on it although
+// its own call goes unanswered.
+test('a late answer to the probe posts nothing itself; the next report claims on it', async () => {
   const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
@@ -812,13 +868,103 @@ test('a late answer to the probe sends no report; the next report does', async (
     await sleep(50);
     assert.deepStrictEqual(reports, []);
 
-    held.answering = true;
     await reporter.report();
     assert.deepStrictEqual(reports, [{ pids: [4102] }]);
     assert.strictEqual(held.calls, 2);
   } finally {
     reporter.stop();
     warn.restore();
+    await srv.close();
+  }
+});
+
+// A window that is truly gone — its client machine died or went to standby — answers
+// nothing more. Its heartbeat goes on claiming its panels for the horizon after its last
+// answer, then falls silent, warned once, with the one call it sent since still the only
+// one outstanding.
+test('claims stop once the window has gone the horizon without answering', async () => {
+  const reports: ViewerReport[] = [];
+  const srv = await startViewerServer(reports, []);
+  const warn = captureWarn();
+  const held = heldProbe();
+  held.answering = true;
+  const reporter = startViewerReporter({
+    probe: held.call,
+    host: '127.0.0.1',
+    port: srv.port,
+    probeTimeoutMs: 20,
+    intervalMs: 10,
+    answerHorizonMs: 150,
+    collect: () => [pidPanel(4102)],
+  });
+  // The first report's call is made inside startViewerReporter, so it alone is answered.
+  held.answering = false;
+  try {
+    await waitFor(() => reports.length >= 4);
+    assert.deepStrictEqual(warn.lines, []);
+
+    await waitFor(() => warn.lines.length >= 1);
+    await sleep(50);
+    const seen = reports.length;
+    await sleep(100);
+    assert.strictEqual(reports.length, seen);
+    assert.ok(reports.every((report) => report.pids.length === 1 && report.pids[0] === 4102));
+    assert.deepStrictEqual(warn.lines, [
+      '[kubecoder-session-restore] viewer report failed: window did not answer within 20ms',
+    ]);
+    assert.strictEqual(held.calls, 2);
+  } finally {
+    reporter.stop();
+    warn.restore();
+    await srv.close();
+  }
+});
+
+// A window left in the background is woken once a minute and answers only then, so most
+// of its calls are answered late. Scaled down 200 times — the 5s heartbeat, the 8s probe
+// deadline, the 3-minute horizon and a 4s wake-up each minute — its claims must never go
+// the worker's 30s grace window without a report, over a run longer than the horizon
+// plus that grace.
+test('a throttled window answering once a minute never lets its claims lapse', async () => {
+  const second = 5;
+  const reports: ViewerReport[] = [];
+  const arrivals: number[] = [];
+  const srv = await startViewerServer(reports, [], arrivals);
+  const held = heldProbe();
+  held.answering = true;
+  const reporter = startViewerReporter({
+    probe: held.call,
+    host: '127.0.0.1',
+    port: srv.port,
+    intervalMs: 5 * second,
+    probeTimeoutMs: 8 * second,
+    answerHorizonMs: 180 * second,
+    collect: () => [pidPanel(4102)],
+  });
+  // The window was in front when the first report asked it, and is hidden from then on.
+  held.answering = false;
+  const wakeUps = setInterval(() => {
+    held.answering = true;
+    held.answer();
+    setTimeout(() => {
+      held.answering = false;
+    }, 4 * second);
+  }, 60 * second);
+  try {
+    await sleep(240 * second);
+    reporter.stop();
+    const stoppedAt = performance.now();
+
+    assert.ok(reports.every((report) => report.pids.length === 1 && report.pids[0] === 4102));
+    const gaps = arrivals.slice(1).map((at, i) => at - arrivals[i]);
+    gaps.push(stoppedAt - arrivals[arrivals.length - 1]);
+    assert.ok(
+      Math.max(...gaps) < 30 * second,
+      'claims lapsed: ' + Math.round(Math.max(...gaps)) + 'ms between reports'
+    );
+  } finally {
+    clearInterval(wakeUps);
+    reporter.stop();
     await srv.close();
   }
 });

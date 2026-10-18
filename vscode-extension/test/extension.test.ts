@@ -2204,10 +2204,11 @@ test('the viewer reporter is wired to the worker localhost surface', async () =>
     assert.strictEqual(options.port, 44556);
     assert.strictEqual(options.path, '/local/viewers');
     assert.strictEqual(options.timeoutMs, 1500);
-    // The ruled 5s heartbeat and 8s probe timeout are lib/viewers.ts's own, not a second
-    // home for them here.
+    // The ruled 5s heartbeat, 8s probe timeout and 3-minute answer horizon are
+    // lib/viewers.ts's own, not a second home for them here.
     assert.strictEqual(options.intervalMs, undefined);
     assert.strictEqual(options.probeTimeoutMs, undefined);
+    assert.strictEqual(options.answerHorizonMs, undefined);
 
     // Activation reports at once rather than one heartbeat late. This window has no
     // panels open yet, and an empty snapshot claims nothing.
@@ -2223,11 +2224,11 @@ test('the viewer reporter is wired to the worker localhost surface', async () =>
   });
 });
 
-// The extension host keeps running while its window is gone, so the window's own answer
-// is what each report waits on: unanswered, neither the heartbeat nor the panel open
-// event posts, and the reports wait on the one probe already sent rather than sending
-// more.
-test('a window that has not answered its probe sends no viewer report', async () => {
+// The extension host keeps running while its window is gone, so the window's answer is
+// what each report waits on: until the window has answered once, neither the heartbeat
+// nor the panel open event posts, and the reports wait on the one probe already sent
+// rather than sending more.
+test('a window that has never answered its probe sends no viewer report', async () => {
   await withHarness({}, async (harness) => {
     let answer: (() => void) | null = null;
     const held = new Promise<void>((resolve) => {

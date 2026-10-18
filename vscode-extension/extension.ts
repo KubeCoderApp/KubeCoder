@@ -1119,9 +1119,10 @@ export function activate(context: vscode.ExtensionContext): Promise<unknown> {
   // stop, and that silence is what lets the worker detach a phantom client instead of
   // leaving the session reporting itself connected to nobody. This extension host runs on
   // after its window is gone, so what stops the reports is `probe`: a command the renderer
-  // executes, which each report waits for the window to answer. It is background work
-  // whose only consequence is a state change in the worker, which is what D095 admits —
-  // reporting carrying no operator-visible action of its own (docs/conventions.md).
+  // executes, and the reports stop once the window has gone the answer horizon without
+  // answering it. It is background work whose only consequence is a state change in the
+  // worker, which is what D095 admits — reporting carrying no operator-visible action of
+  // its own (docs/conventions.md).
   viewerReporter = startViewerReporter({
     host: SESSIONS_HOST,
     port: SESSIONS_PORT,

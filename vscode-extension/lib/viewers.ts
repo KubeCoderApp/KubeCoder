@@ -10,10 +10,11 @@
 // another window connects — timers included, so a window that was closed uncleanly, went
 // to sleep or lost its network would go on reporting from here for hours. So every report
 // first asks the window itself: a round trip through VS Code's extension-host→renderer
-// channel, the call extension.ts hands in, raced against the probe timeout. Only an
-// answer in time lets the report go out. There is no goodbye to send, and a failed report
-// is not worth retrying: the next heartbeat is one interval away and the worker's grace
-// window is six of them.
+// channel, the call extension.ts hands in, raced against the probe timeout. A report goes
+// out while the window has answered within the answer horizon — this report's call or an
+// earlier one — and once the window has gone that long without answering, the reports
+// stop. There is no goodbye to send, and a failed report is not worth retrying: the next
+// heartbeat is one interval away and the worker's grace window is six of them.
 //
 // The pid set is the whole payload (`{"pids":[…]}`). The extension reports what it alone
 // knows — which panels its window has open — and the worker resolves the client and its
@@ -59,6 +60,7 @@ export interface ViewerReporterOptions extends ViewerPostOptions {
   probe: () => unknown;
   intervalMs?: number;
   probeTimeoutMs?: number;
+  answerHorizonMs?: number;
 }
 
 // The disposable the caller pushes into context.subscriptions, plus the off-heartbeat
@@ -83,6 +85,12 @@ export const DEFAULT_INTERVAL_MS = 5000;
 // which VS Code's RPC layer counts a peer unresponsive, so a busy window still answers in
 // time, and under the worker's 30s grace window.
 export const DEFAULT_PROBE_TIMEOUT_MS = 8000;
+
+// How long the window counts as connected after its last answer. Chromium wakes a window
+// left in the background once a minute and it answers only then, so this outlasts two
+// missed wake-ups. A window that is truly gone keeps its panels claimed this long, plus
+// the worker's 30s grace window.
+export const DEFAULT_ANSWER_HORIZON_MS = 180000;
 
 // The pids a report may carry. `Terminal.processId` resolves to a number; anything that
 // is not a positive integer is dropped rather than reported. A snapshot that names nothing is
@@ -180,8 +188,8 @@ export function panelPid(read: () => unknown): PanelPidReader {
   return pid;
 }
 
-// One report's question to the window: resolves null when the window answered, and the
-// cause otherwise. It NEVER rejects.
+// One report's question to the window: resolves null when the window counts as connected,
+// and the cause otherwise. It NEVER rejects.
 export type WindowProbe = () => Promise<string | null>;
 
 // The call in flight. `waiters` are the reports waiting on its answer, and it is null once
@@ -193,12 +201,28 @@ interface ProbeCall {
 // A call to a window that is gone is neither answered nor rejected: VS Code queues it,
 // resends it on reconnect and answers it then. So at most one call is ever outstanding —
 // a report that finds one in flight waits on that call's answer up to the call's own
-// deadline, and one that finds it past its deadline gives up at once — and an answer
-// that lands after the deadline, the replay on reconnect included, settles nothing; the
-// report after it asks again.
-export function windowProbe(call: () => unknown, timeoutMs: number): WindowProbe {
+// deadline, and one that finds it past its deadline gives up at once.
+//
+// The window counts as connected while it has answered any call within `horizonMs`, so a
+// report whose own call goes unanswered still resolves null on an earlier answer that
+// recent. An answer that lands after its call's deadline answers no report, but it is the
+// window answering all the same — the queued call a throttled background window answers
+// at its wake-up, and the replay on reconnect — and it refreshes the horizon. A rejection
+// is not an answer. Until the window first answers, only a report's own call can answer
+// it.
+export function windowProbe(
+  call: () => unknown,
+  timeoutMs: number,
+  horizonMs: number
+): WindowProbe {
   const unanswered = 'window did not answer within ' + timeoutMs + 'ms';
   let current: ProbeCall | null = null;
+  // performance.now() at the window's last answer; null until it first answers.
+  let answeredAt: number | null = null;
+
+  function answeredRecently(): boolean {
+    return answeredAt !== null && performance.now() - answeredAt <= horizonMs;
+  }
 
   function issue(): ProbeCall {
     const pending: ProbeCall = { waiters: [] };
@@ -221,13 +245,16 @@ export function windowProbe(call: () => unknown, timeoutMs: number): WindowProbe
 
     // The executor turns a call that throws into a rejection, so this never throws either.
     new Promise<unknown>((resolve) => resolve(call())).then(
-      () => settle(null),
+      () => {
+        answeredAt = performance.now();
+        settle(null);
+      },
       (err: unknown) => settle('window probe failed: ' + describe(err))
     );
     return pending;
   }
 
-  return function probe(): Promise<string | null> {
+  function ask(): Promise<string | null> {
     const waiters = (current || issue()).waiters;
     if (!waiters) {
       return Promise.resolve(unanswered);
@@ -235,6 +262,10 @@ export function windowProbe(call: () => unknown, timeoutMs: number): WindowProbe
     return new Promise<string | null>((resolve) => {
       waiters.push(resolve);
     });
+  }
+
+  return function probe(): Promise<string | null> {
+    return ask().then((cause) => (cause === null || answeredRecently() ? null : cause));
   };
 }
 
@@ -324,7 +355,10 @@ export function startViewerReporter(options: ViewerReporterOptions): ViewerRepor
   const timeoutMs = timeoutOf(options);
   const probe = windowProbe(
     options.probe,
-    typeof options.probeTimeoutMs === 'number' ? options.probeTimeoutMs : DEFAULT_PROBE_TIMEOUT_MS
+    typeof options.probeTimeoutMs === 'number' ? options.probeTimeoutMs : DEFAULT_PROBE_TIMEOUT_MS,
+    typeof options.answerHorizonMs === 'number'
+      ? options.answerHorizonMs
+      : DEFAULT_ANSWER_HORIZON_MS
   );
 
   let stopped = false;
@@ -378,8 +412,8 @@ export function startViewerReporter(options: ViewerReporterOptions): ViewerRepor
       .catch((err: unknown) => 'panel read failed: ' + describe(err));
   }
 
-  // The window answers first: an unanswered probe posts nothing, and the panels are not
-  // even collected.
+  // The window answers first: unless the window counts as connected, a report posts
+  // nothing and the panels are not even collected.
   function report(): Promise<void> {
     if (stopped) {
       return Promise.resolve();
