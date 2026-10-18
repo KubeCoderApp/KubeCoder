@@ -59,7 +59,9 @@ service answers as a `409 conflict`; admitted, it bumps the file-op count. A job
 then waits, on a condition over the entry's short lock, until the count is back to zero before it
 records itself in flight. So a bring-up's clones, a reset's wipe and a teardown's removal never
 overlap a file op, in either order. A file op never touches the slot: file ops run concurrently with
-one another and with stop/kill. Reads take no hold at all.
+one another and with stop/kill, and only those on one file take turns, on the file service's own
+lock ([env-files.md § Writes and deletes](../surfaces/env-files.md#writes-and-deletes)). Reads take
+no hold at all.
 
 ## Lock ordering: the gate's short lock is a leaf
 

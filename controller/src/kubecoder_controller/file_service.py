@@ -12,9 +12,12 @@ in ``/`` and ``totalCount``/``limitHit`` paging, and the find takes gitblit's gl
 
 A write or a delete holds the env's tree on the lifecycle gate (``EnvGate.file_op``): refused while
 a bring-up or teardown is outstanding or the env is being deleted, and holding off one scheduled
-meanwhile until it is done. A write replaces the file by a same-directory rename (storage
-requirement G3); a refusal leaves no temporary file, and every refusal but a race with the pod
-lands before it creates a directory. It never creates a folder bring-up clones into:
+meanwhile until it is done. It also holds the path it resolves to on the share (:class:`_PathLocks`)
+from its checks through its rename or unlink, so the controller's own calls on one file run one at a
+time and an expected hash holds against them; against the pod it stays best-effort. A write replaces
+the file by a same-directory rename (storage requirement G3); a refusal leaves no temporary file,
+and every refusal but a race with the pod lands before it creates a directory. It never creates a
+folder bring-up clones into:
 ``GitClient.clone_if_absent`` takes a folder without ``.git`` for an absent checkout and clones into
 it, which fails on a folder that is not empty.
 """
@@ -25,9 +28,10 @@ import hashlib
 import os
 import secrets
 import stat
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from kubecoder_contracts import FileEntry, FileFindResult, FileListing, ProblemType
@@ -54,6 +58,7 @@ from .pod_paths import (
     PathChanged,
     PathNotFound,
     PodView,
+    Resolved,
     SharedReposUnknown,
     pod_view,
 )
@@ -172,6 +177,36 @@ def _name_order(name: str) -> tuple[str, str]:
     return name.casefold(), name
 
 
+@dataclass
+class _PathLock:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    users: int = 0
+
+
+class _PathLocks:
+    """One lock per host path, for the writes and deletes on it; an entry lives only while a call
+    holds or waits on it. Keyed by the share's path, so the envs that mount one shared repo share
+    its files' locks. One controller replica (D141) makes an in-process lock enough."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[Path, _PathLock] = {}
+
+    @contextmanager
+    def held(self, key: Path) -> Iterator[None]:
+        with self._guard:
+            entry = self._locks.setdefault(key, _PathLock())
+            entry.users += 1
+        try:
+            with entry.lock:
+                yield
+        finally:
+            with self._guard:
+                entry.users -= 1
+                if not entry.users:
+                    del self._locks[key]
+
+
 class FileService:
     def __init__(
         self,
@@ -187,6 +222,7 @@ class FileService:
         self._storage = storage
         # ``EnvironmentService.hold_tree``: the lifecycle gate's file-op hold, raising TreeBusy.
         self._hold_tree = hold_tree
+        self._path_locks = _PathLocks()
 
     def read(self, env_id: str, path: str) -> FileContent:
         """The bytes of the regular file at ``path`` and their SHA-256 (lowercase hex)."""
@@ -224,8 +260,7 @@ class FileService:
         owner = self._config.storage.home_uid
         with self._tree_held(env_id) as meta:
             view = self._view(env_id, meta)
-            with _refusals(path):
-                resolved = view.resolve(path)
+            with _refusals(path), self._path_held(view, path, follow_final=True) as resolved:
                 if resolved.kind is Kind.DIRECTORY:
                     raise _not_a_file(path)
                 if resolved.kind is Kind.MISSING:
@@ -252,8 +287,7 @@ class FileService:
         """Remove the file at ``path``; a link is removed itself, never its target."""
         with self._tree_held(env_id) as meta:
             view = self._view(env_id, meta)
-            with _refusals(path):
-                resolved = view.resolve(path, follow_final=False)
+            with _refusals(path), self._path_held(view, path, follow_final=False) as resolved:
                 if resolved.kind is Kind.MISSING:
                     raise PathNotFound(path)
                 if resolved.kind is Kind.DIRECTORY:
@@ -395,6 +429,18 @@ class FileService:
                     "write or delete once the environment has settled"
                 ),
             ) from exc
+
+    @contextmanager
+    def _path_held(self, view: PodView, path: str, *, follow_final: bool) -> Iterator[Resolved]:
+        """Hold the host path ``path`` resolves to and yield its resolution, made again under the
+        hold: a call the hold kept waiting sees what the one before it left. A resolution that
+        lands elsewhere by then is :class:`PathChanged`."""
+        key = view.host_path(view.resolve(path, follow_final=follow_final).path)
+        with self._path_locks.held(key):
+            resolved = view.resolve(path, follow_final=follow_final)
+            if view.host_path(resolved.path) != key:
+                raise PathChanged(path)
+            yield resolved
 
     def _overwritable(
         self, view: PodView, pod_path: PurePosixPath, path: str, expected_sha256: str | None

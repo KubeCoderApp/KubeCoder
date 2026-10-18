@@ -88,6 +88,14 @@ refused while a bring-up or teardown is outstanding, and holding off one schedul
 env's record is read before the hold, so an unknown env is a `404` that leaves no gate entry behind,
 and read again under it, so an env whose delete was accepted is refused. Reads take no hold.
 
+Each also holds the path it names, so the controller's writes and deletes on one file take turns
+(`_PathLocks`, an in-process lock per host path; one controller replica, D141, makes that enough). A
+call resolves its path, takes the lock on where that lies on the share — so the envs that mount one
+shared repo take turns on its files too — and resolves it again under the lock, so it acts on what
+the call before it left; a path that resolves elsewhere by then, a link on it removed meanwhile, is
+a `409 conflict`. A write holds the lock from its expected-hash check through the rename, a delete
+through the unlink. The pod takes no such lock: against it an expected hash stays best-effort.
+
 A **write** checks the size first, then resolves the path following a final link, so a link is
 written through to its target and stays in place.
 

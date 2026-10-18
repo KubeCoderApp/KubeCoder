@@ -10,7 +10,7 @@ import socket
 import stat
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -825,3 +825,76 @@ def test_a_bring_up_scheduled_during_a_write_waits_for_it(
         job.result(timeout=5)
     assert order == ["written", "bring-up"]
     assert (work / "KubeCoder" / "x.md").read_bytes() == b"x"
+
+
+# --- one path, one call at a time -------------------------------------------------------------
+
+
+def test_two_writes_against_one_read_land_one_and_refuse_the_other(
+    service: FileService, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _write(work / "KubeCoder" / "decision.md", "v1")
+    read = service.read(ENV_ID, "/work/KubeCoder/decision.md")
+    replacing = threading.Event()
+    release = threading.Event()
+    second_checking = threading.Event()
+    real_replace = FileService._replace
+    real_overwritable = FileService._overwritable
+
+    def slow_replace(parent: int, name: str, data: bytes, mode: int, owner: int) -> None:
+        replacing.set()
+        release.wait(timeout=5)
+        real_replace(parent, name, data, mode, owner)
+
+    def overwritable(
+        self: FileService, view: PodView, pod_path: PurePosixPath, path: str, expected: str | None
+    ) -> int:
+        if replacing.is_set():
+            second_checking.set()
+        return real_overwritable(self, view, pod_path, path, expected)
+
+    monkeypatch.setattr(FileService, "_replace", staticmethod(slow_replace))
+    monkeypatch.setattr(FileService, "_overwritable", overwritable)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(service.write, ENV_ID, "/work/KubeCoder/decision.md", b"A", read.sha256)
+        assert replacing.wait(timeout=5)
+        second = pool.submit(
+            service.write, ENV_ID, "/work/KubeCoder/decision.md", b"B", read.sha256
+        )
+        # The second write's hash check waits for the first one's rename.
+        assert not second_checking.wait(timeout=0.3)
+        release.set()
+        assert first.result(timeout=5) == _sha(b"A")
+        refusal = _refused(lambda: second.result(timeout=5), 409, ProblemType.conflict)
+    assert "expected" in refusal.problem.title
+    assert target.read_bytes() == b"A"
+
+
+def test_a_write_waiting_on_a_delete_finds_no_file_to_match(
+    service: FileService, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _write(work / "KubeCoder" / "decision.md", "v1")
+    read = service.read(ENV_ID, "/work/KubeCoder/decision.md")
+    unlinking = threading.Event()
+    release = threading.Event()
+    real_unlink = os.unlink
+
+    def slow_unlink(path: str, *, dir_fd: int | None = None) -> None:
+        unlinking.set()
+        release.wait(timeout=5)
+        real_unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", slow_unlink)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        deleting = pool.submit(service.delete, ENV_ID, "/work/KubeCoder/decision.md")
+        assert unlinking.wait(timeout=5)
+        writing = pool.submit(
+            service.write, ENV_ID, "/work/KubeCoder/decision.md", b"v2", read.sha256
+        )
+        assert not wait([writing], timeout=0.3).done
+        release.set()
+        deleting.result(timeout=5)
+        # Resolved again under the hold, the path is gone: no file to match, nothing written.
+        refusal = _refused(lambda: writing.result(timeout=5), 409, ProblemType.conflict)
+    assert "does not exist" in refusal.problem.title
+    assert not target.exists()
