@@ -473,10 +473,10 @@ model, save a `raw` frame's:
   turn runs with `--include-partial-messages`), or a blank or non-JSON line it printed there. `id:`
   is the raw file's **byte offset after that line**; a reconnecting client passes its last-seen `id:`
   back as `?offset=M` to resume exactly (no `Last-Event-ID` header is read). The raw file holds every
-  line the session's turns printed, in order, less the main thread's lines of the turn answering the
-  worker's nudge — from that turn's first line through its `result` line — of which it keeps
-  `claude`'s task-status `system` notices and a sub-agent's own lines (`parent_tool_use_id` set).
-  Neither a sent message nor the nudge is a line of it: `claude` does not run with
+  line the session's turns printed, in order, less the main thread's lines of the turn known to
+  answer the worker's nudge — from that turn's first line through its `result` line — of which it
+  keeps `claude`'s task-status `system` notices and a sub-agent's own lines (`parent_tool_use_id`
+  set). Neither a sent message nor the nudge is a line of it: `claude` does not run with
   `--replay-user-messages`. No frame carries a turn number.
 - `event: result` → a terminal **result event** `{ "turn": 3, "result": "…", "isError": false,
   "interrupted": false }` — the monotonic turn number (output-side freshness) and the turn outcome;
