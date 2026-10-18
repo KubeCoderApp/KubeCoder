@@ -33,7 +33,7 @@ the same fixture. Add a route there, not only here.
 | `DELETE /sessions/{name}` | bearer | the **unified** end (kind-aware: headless teardown or tmux stop); idempotent 204 |
 | `POST /sessions/headless` | bearer | create a headless session → 200 status snapshot |
 | `POST /sessions/headless/{name}/messages` | bearer | send a turn → **202 no body**; **409 `session-busy`** if busy; 404 unknown |
-| `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`); see below |
+| `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`/`format`); see below |
 | `GET /sessions/headless/{name}/log` | bearer | condensed-log `head`/`tail` (condensed lines only) |
 | `POST /sessions/headless/{name}/interrupt` | bearer | interrupt the in-flight turn → **204 no body** |
 | `GET /sessions/cwds` | bearer | the launch-cwd candidates **and** the env's configured launch folder (proxied by the controller on surface ①) |
@@ -131,18 +131,22 @@ which kind owns it. Route precedence is Go 1.22 most-specific-wins: the literal 
 pattern of the [`/notifications`](notifications.md) handler (the `http.Flusher` check, the
 `text/event-stream` / `no-cache` / `keep-alive` headers + initial flush, a 20 s `: keepalive` ticker,
 `ctx.Done()` for client disconnect, and the shutdown-drain arm). It differs in what it streams: the
-engine's typed events, framed as `event: log`(`LogEvent`) and `event: message`(`MessageEvent`)
-frames in log order, emitted **unconditionally**, then a terminal `event: result`(`ResultEvent`) — or,
-for a bounded `waitMs`, an `event: incomplete`(current `HeadlessStatus`) end marker. Each `data:`
-payload is the marshaled Task-01 contract model. A `message` frame carries one main-thread assistant
+engine's typed events, from the file the `format` query parameter picks. The default — `format`
+absent, empty or `condensed` (D150) — frames the condensed log as `event: log`(`LogEvent`) and
+`event: message`(`MessageEvent`) frames in log order, emitted **unconditionally**, each `data:`
+payload the marshaled Task-01 contract model. A `message` frame carries one main-thread assistant
 message's whole text, its `final` flag (true when its text is a `result`'s) and its turn: the log
 holds one message line per settled message beside the condensed lines
-([../sessions/headless-engine.md](../sessions/headless-engine.md)). `offset` (default 0) replays the
-on-disk log from that byte offset first, message lines as message frames, so a reconnecting client
-resumes exactly. Heartbeats keep the connection open through a quiet turn — there is **no** fixed poll
-ceiling; the only interface constraint is heartbeat interval < the proxy read timeout. An
-unknown/non-headless name errors **before** any header is written, so it is a clean 404 problem+json
-with no SSE body.
+([../sessions/headless-engine.md](../sessions/headless-engine.md)). `format=raw` frames the raw file —
+`claude`'s own stdout, less the nudge's turn (D291, same doc) — as `event: raw` frames, each an `id:`
+carrying the raw file's byte offset after the line and a `data:` carrying the line as it is, no
+model. Either format ends on a terminal `event: result`(`ResultEvent`) — or, for a bounded `waitMs`,
+an `event: incomplete`(current `HeadlessStatus`) end marker. `offset` (default 0) replays the
+format's file from that byte offset first, so a reconnecting client resumes exactly, off a `log` or
+`message` frame's `offset` or a `raw` frame's `id:`. Heartbeats keep the connection open through a
+quiet turn — there is **no** fixed poll ceiling; the only interface constraint is heartbeat interval
+< the proxy read timeout. Any other `format` is a 400 `validation-error`, and an unknown/non-headless
+name a 404, both **before** any header is written, so each is a clean problem+json with no SSE body.
 
 - **Errors** are RFC 9457 problem+json (see [problem-json.md](problem-json.md)).
 

@@ -72,9 +72,8 @@ buffered call.
 
 `GET /sessions/headless/{name}/response` is surface ①'s one *passthrough* stream — as against the
 [pushed environment state](env-state-stream.md), whose frames the controller composes itself: a
-FastAPI `StreamingResponse` over a streaming `httpx` GET that yields the worker's raw
-`event:`/`data:` bytes verbatim. Neither parsing nor re-framing them is what keeps the proxy
-stateless — the ① consumer parses. It rides a **dedicated streaming client** whose read timeout
+FastAPI `StreamingResponse` over a streaming `httpx` GET that yields the worker's
+`event:`/`id:`/`data:` bytes verbatim, in either format. Neither parsing nor re-framing them is what keeps the proxy stateless — the ① consumer parses. It rides a **dedicated streaming client** whose read timeout
 outlives the worker's heartbeat interval, never the shared worker client, which would kill a
 quiet-but-alive turn between heartbeats. The upstream status is read **before the first byte**, so a
 non-200 renders as clean problem+json with no partial stream; closing the generator — a caller

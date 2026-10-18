@@ -13,8 +13,11 @@ float rendering of them, and are then rewritten in place:
   one;
 - the capture root's `work` and `home` directories become this run's `Cwd` and `$HOME`.
 
-Only the unscripted turn's answer is rewritten, in the assistant message's text blocks and in the
-`result`; the two scripted turns replay their captured text, thinking blocks and all.
+Only the unscripted turn's answer is rewritten: in the assistant message's text blocks, in the
+`result`, and in each text block's `text_delta` partial messages — the whole answer in the block's
+first delta and an empty text in the rest, so the deltas a reader concatenates add up to the text
+the assistant event carries. The two scripted turns replay their captured text, thinking blocks and
+all.
 
 **The headless transcript** is the captured one minus its `attachment` records and its thinking-only
 assistant record, split around the answer: the `queue-operation`, `user` and latch records are

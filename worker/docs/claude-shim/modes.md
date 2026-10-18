@@ -25,8 +25,8 @@ Two prompt prefixes, selected off the prompt's first word, and nothing more:
   off and resolves the turn.
 
 Every other prompt replays the captured successful turn with **the prompt itself echoed back** as the
-model's answer — in the assistant message's text blocks and in the `result` — so a caller reading a
-result can tell its own turn's answer from another's.
+model's answer — in the assistant message's text blocks, in their partial-message deltas and in the
+`result` — so a caller reading a result can tell its own turn's answer from another's.
 
 ## Interactive mode (the launch line)
 

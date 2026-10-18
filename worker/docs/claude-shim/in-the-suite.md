@@ -33,6 +33,8 @@ the built binary's directory on the **test process's** PATH — `exec.Command` r
 `claude` `buildArgv` emits against the parent's PATH, not the spawned environment's. A prompt crosses
 stdin into the process and comes back as this turn's own answer, the session id the stream reported
 drives the second turn's `--resume`, and the title is derived off the transcript that process wrote.
+The raw stream over the same process frames each stdout line as the raw file holds it, the echoed
+answer whole in one partial-message line, and resumes exactly at a middle frame's offset.
 
 **The spawner contract.** `spawncontract_test.go` runs one scenario set against both implementations
 of the spawn seam — the fake the engine tests drive, and `osSpawn` plus the binary. A property only

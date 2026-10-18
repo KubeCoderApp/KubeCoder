@@ -50,8 +50,11 @@ first-run wizard and never writes a status file. The skill sync is off because a
 `system`/`commands_changed` records would otherwise list the account's claude.ai skills, which the
 scrub's redaction check refuses.
 
-- **The headless captures** are driven with `buildArgv`'s list verbatim, including the cross-session
-  refusal payload it passes as `--settings`, and the worker's own one-line user envelope on stdin.
+- **The headless captures** are driven with `buildArgv`'s list verbatim — the script's
+  `HEADLESS_ARGV`, `--include-partial-messages` among it, plus the cross-session refusal payload it
+  passes as `--settings` — and the worker's own one-line user envelope on stdin. A capture taken
+  before the worker passed that flag holds no `stream_event` line; its `provenance.json` `argv` says
+  which list it was taken with.
   `runClaude` feeds that envelope from a file, so stdin reaches EOF at once — and at EOF the CLI
   kills a task still running and notifies it `stopped` with no delivery turn. The moved, absorbed,
   wakeup, nudge and resumed sub-agent captures need what the CLI does with stdin held open, as the
@@ -128,7 +131,7 @@ resumed agent by a seven-character prefix of its live id, which no worker parser
 
 ### The redaction
 
-The captures come off a real machine and a real account, and three surfaces carry that machine's or
+The captures come off a real machine and a real account, and four surfaces carry that machine's or
 that account's content rather than the binary's. The scrub blanks them — the one rule that changes
 what a record says:
 
@@ -139,6 +142,10 @@ what a record says:
   type's zero — `""`, `0`, `false` — its keys, its `type` fields and the record around it kept, and
   the record's own `rendered` array goes with it: it repeats the same payload as the prose the
   session read;
+- **the request snapshot** a transcript records beside them: an `api-request-shape` record's `shape`
+  (the system prompt and the tool schemas) and an `api-request-blob` record's `message` (the
+  messages sent, which repeat the managed instructions and the account's details as the reminders
+  the session read), each blanked to its zeros the same way, the record kept;
 - **the account's connector inventory**, in both shapes it occupies: the `mcp__claude_ai_…` tool
   names in an `init` record's `tools[]` and in a `deferred_tools_delta` attachment, and the
   connectors' display names in `mcp_servers[]` and in that attachment's pending and failed lists. One
@@ -175,9 +182,14 @@ Taken as captured, not corrected:
   four of `headless_subagents.jsonl`'s eight have it, and none of the Bash-task captures do;
 - every headless stream opens with a `hook_started` / `hook_response` pair *before* `init`, because
   the capture container had a managed hook registered;
-- `thinking_tokens` and `background_tasks_changed` have no worker reader, as the transcripts'
-  bookkeeping records do not, and `task_updated` has one field's: the turn tracker reads
+- `thinking_tokens` has no worker reader, as the transcripts' bookkeeping records do not;
+  `background_tasks_changed` is read for its subtype alone, which the raw file keeps inside the
+  nudge's turn as a task notice; and of `task_updated`'s fields the turn tracker reads
   `patch.is_backgrounded` and nothing else. All three are replayed unchanged;
+- partial messages are the main thread's: none of `headless_subagents.jsonl`'s hundred
+  `stream_event` lines carries a `parent_tool_use_id` — a sub-agent's own lines there are whole
+  `assistant` and `user` events alone — and a turn that calls no model, `headless_error.jsonl`'s,
+  prints none;
 - a sub-agent's own tool calls surface in the **parent** stream: the four `local_agent` tasks and the
   four `local_bash` tasks they started are eight `task_started` ids in one turn, and every one of
   them is notified there too — the four `Agent` tasks marked `is_backgrounded`, the four the
@@ -186,5 +198,5 @@ Taken as captured, not corrected:
   silent;
 - the CLI delivers queued completions one follow-up turn at a time, and a turn's own `result` can be
   followed by four more — but `system`/`init` does not mark those boundaries: in
-  `headless_subagents.jsonl` one lands mid-turn at event 57, and results 78 and 79 are adjacent with
-  none between.
+  `headless_subagents.jsonl` one lands mid-turn on line 110, and the results on lines 153 and 154 are
+  adjacent with none between.

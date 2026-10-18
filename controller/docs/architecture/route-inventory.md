@@ -93,7 +93,7 @@ also reaches fleet-wide clients without a route at all, on the fleet stream's
 | `DELETE /environments/{envId}/sessions/{name}` | end it | operator | `204` |
 | `POST /environments/{envId}/sessions/headless` | create a headless session; the create fields forward verbatim | operator | `200` `StatusSnapshot` |
 | `POST /environments/{envId}/sessions/headless/{name}/messages` | send a turn | operator | `202`, no body |
-| `GET /environments/{envId}/sessions/headless/{name}/response` | SSE passthrough of the turn's output; `waitMs`, `offset` | operator | `200` `text/event-stream` |
+| `GET /environments/{envId}/sessions/headless/{name}/response` | SSE passthrough of the turn's output; `waitMs`, `offset`, `format` | operator | `200` `text/event-stream` |
 | `GET /environments/{envId}/sessions/headless/{name}/log` | read the session log; `head`, `tail` | operator | `200` `SessionLogResponse` |
 | `POST /environments/{envId}/sessions/headless/{name}/interrupt` | interrupt the in-flight turn | operator | `204` |
 

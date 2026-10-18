@@ -150,7 +150,7 @@ func endUnified(rt *runtime.Runtime) http.HandlerFunc {
 // fallback, the text/event-stream / no-cache / keep-alive headers + initial flush, a 20 s keepalive
 // ticker (sseKeepaliveInterval), ctx.Done() for client disconnect, and the shutdown-drain channel —
 // but streams the engine's typed events instead of a hub subscription. `format` picks the file it
-// replays: absent or `condensed`, the condensed log as `event: log`(LogEvent) and
+// replays: absent, empty or `condensed`, the condensed log as `event: log`(LogEvent) and
 // `event: message`(MessageEvent) frames; `raw`, the raw file as `event: raw` frames. Either ends on
 // a terminal `event: result`(ResultEvent), or `event: incomplete`(status) at a bounded waitMs.
 // Heartbeats replace any fixed poll ceiling — the connection stays open through a quiet turn.

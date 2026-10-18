@@ -19,18 +19,18 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
 
 - **Status** ∈ `idle | busy | interrupting | ended | error`. (The contracts enum also carries
   `starting`, which the worker never assigns — no snapshot ever reports it.) `Create` registers a
-  session **directly as `idle`** with no subprocess spawned yet (it allocates the empty on-disk log
-  and returns a status snapshot; `sessionId` is the conversation the session is bound to — the
-  `resume` id when the request carried one, else empty until the first turn mints one).
+  session **directly as `idle`** with no subprocess spawned yet (it allocates the session's two empty
+  on-disk files, the condensed log and the raw file, and returns a status snapshot; `sessionId` is
+  the conversation the session is bound to — the `resume` id when the request carried one, else
+  empty until the first turn mints one).
 - **`Send` has no queue.** A `send` to a session that is not `idle`/`error` returns `ErrBusy` (the
   HTTP layer maps it to **409 `session-busy`**) — never an enqueue. `send` flips status to `busy`
   **synchronously** before returning, then runs the turn on a goroutine (the send/response split).
 - **A turn** spawns a fresh `claude` (`--resume <id>` whenever the session is bound to a
   conversation), delivers the one stream-json user envelope on stdin (**left open** so the harness
-  re-invokes the model when backgrounded sub-agents/Bash finish), streams stdout through the
-  condenser into the on-disk log,
-  detects the terminal `result`, then closes stdin + reaps. The subprocess does **not** stay warm
-  between sends — continuity is `--resume`. That envelope is the only message a send writes, except
+  re-invokes the model when backgrounded sub-agents/Bash finish), streams stdout into the raw file
+  and through the condenser into the condensed log, detects the terminal `result`, then closes
+  stdin + reaps. The subprocess does **not** stay warm between sends — continuity is `--resume`. That envelope is the only message a send writes, except
   for the worker's own system interactions with the session: the **nudge** (below) is a second user
   message written into the same open stdin.
 - **One conversation id, not a requested/observed pair.** The engine holds a single `sessionID`: the
@@ -59,8 +59,11 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
   already killed and drained and the kill is once-guarded, so waking the watcher costs a no-op.
 
 Every turn's argv opens with the same fixed prefix — `claude --print --verbose
---dangerously-skip-permissions --input-format stream-json --output-format stream-json` — and the
-per-session create knobs append to it.
+--dangerously-skip-permissions --input-format stream-json --output-format stream-json
+--include-partial-messages` — and the per-session create knobs append to it. The partial-message
+flag adds the `stream_event` lines the raw file keeps (below); the condensed log and the message
+lines are built without them. `--replay-user-messages` is never passed, so stdout never echoes a
+sent prompt or the worker's nudge.
 
 `--agent`, `--model`, and reasoning-effort are first-class on `Create` and reach the spawned argv.
 Reasoning-effort maps to the installed binary's **`--effort <level>`** flag (the `claude` binary has
@@ -139,7 +142,7 @@ A `--settings` `permissions` rule loses to a policy-settings tier that sets
 else and is rewritten whole on every start, so this payload wins both its keys. A managed-settings
 key added there later would defeat it silently.
 
-## The condensed log + the response stream
+## The condensed log, the raw file + the response stream
 
 Turn output is **condensed on disk**, not a ring buffer. The ported `streamProcessor` maps stream-json
 events to human-readable lines with elapsed stamps (`[init] Session started …`, `[tool_use: …]`,
@@ -238,9 +241,31 @@ result the reply leaves out is left out, as is every message of the turn known t
 however it settles, and any message whose whole text is `WAITING` once a nudge has been written.
 Where the stream cannot tell the nudge's turn from a delivery's, the message is kept.
 
+Beside the condensed log each session keeps a **raw file** (D291): `claude`'s stdout as it printed
+it, one line per stdout line, verbatim — the partial-message `stream_event` lines, a blank or
+non-JSON line, and what the process prints after its terminal `result` while it is drained, which
+reaches the raw file alone. It is the data a client renders a native chat view from, and it is kept
+on disk rather than sent live only, so a late open or a reconnect replays the deltas as well. It
+leaves out one span: the main thread's lines of the turn known to be the nudge's, from the opener at
+which the tracker identifies that turn through its `result` (`turnTracker.observeLine`). That is
+decided **by position** as each line arrives, because a `WAITING` reply cannot be told from its
+first delta, so no content is judged and the reply's other rules do not reach the raw file: a
+`WAITING` outside the nudge's turn, and a turn the tracker cannot tell is the nudge's, are kept
+whole. Inside the span two kinds of line stay: `claude`'s task-status notices (`system` lines
+`task_started`, `task_progress`, `task_updated`, `task_notification`, `background_tasks_changed`),
+without which a reader would show a task the nudge stopped as running for good, and a sub-agent's
+own lines (any carrying a `parent_tool_use_id`), which are that sub-agent's transcript rather than
+the exchange. A line inside the span that is not stream-json is dropped. Neither a sent message nor
+the nudge is ever a line of the file: `claude` prints neither. The tracker is the turn's own, so a
+send that ends inside the nudge's turn — an interrupt, an exit — leaves the next send's lines whole.
+`appendLog` writes a stdout line to the raw file and its condensed lines to the log in one critical
+section, each file advancing its own cached size, so the raw file's byte offsets are its own and,
+like the log's, monotonic across turns.
+
 The response is delivered as a **replayable event stream**, not a JSON return
-(`Engine.StreamResponse(ctx, name, waitMs, offset)` → a channel of typed `Event`s the HTTP layer
-frames as SSE, D150):
+(`Engine.StreamResponse(ctx, name, waitMs, offset)` over the condensed log, D150, or
+`Engine.StreamRawResponse` over the raw file → a channel of typed `Event`s the HTTP layer frames as
+SSE; one loop serves both):
 
 - **`log` events** are emitted **unconditionally**, each carrying its condensed line and the on-disk
   **byte offset after that line**. The stream first replays the log from `offset` (0 = from the
@@ -250,17 +275,26 @@ frames as SSE, D150):
   text, its `final` flag, its turn and the byte offset after its line, so a reconnect by offset
   carries the same message frames, flags included. Every message frame of a turn precedes the turn's
   `result` event.
+- **`raw` events** are the raw stream's alone, one per raw-file line: the line as `claude` printed
+  it and the raw file's byte offset after it. A raw stream carries no `log` or `message` event, and
+  an offset from one file means nothing in the other. The drained post-terminal lines are written
+  before the result is buffered, so every raw line of a turn precedes its `result` event.
 - a terminal **`result` event** carries the monotonic turn and ends an **unbounded** stream (`waitMs`
-  omitted — the CLI path). If the turn already finished, the stream replays the log then delivers the
-  **buffered** result immediately.
+  omitted — the CLI path). If the turn already finished, the stream replays its file then delivers
+  the **buffered** result immediately.
 - **`waitMs` present** bounds the stream: it ends at the deadline with a non-terminal **`incomplete`**
   marker carrying the current `HeadlessStatus` (the MCP re-poll path).
 - the `ctx` ends the stream promptly on client disconnect.
 
-`get_log(head, tail)` is a bounded read of the same file — **condensed lines only: never raw JSON,
-never a message line**, and head and tail count condensed lines (the MCP `get_log` tool). The whole
-text reaches a client only as a `message` event; `kc session send --verbose`, which prints the `log`
-events, stays condensed too. Reconnect uses the frames' offset, so there is no `totalLines` cursor.
+A stream reads its file `streamReadChunk` (64 KiB) at a time (`logStore.eachLine`), so a replay
+from offset 0 of a long session never allocates the range whole; a line longer than a chunk is
+gathered whole before it is framed.
+
+`get_log(head, tail)` is a bounded read of the condensed log — **condensed lines only: never raw
+JSON, never a message line**, and head and tail count condensed lines (the MCP `get_log` tool). The
+raw file has no reader but the raw stream. The whole text reaches a condensed-stream client only as
+a `message` event; `kc session send --verbose`, which prints the `log` events, stays condensed too.
+Reconnect uses the frames' offset, so there is no `totalLines` cursor.
 
 ### The R-047 reader
 
@@ -274,9 +308,9 @@ once and asserts both surface.
 ## The 1-hour idle reaper
 
 `ReapIdle` (driven by `RunReaper` on a 1-minute tick; unit-tested with an injected clock) reaps a
-session idle for **≥ 1 hour**: process teardown + drop the list entry + delete the on-disk log +
-release its name. **Any request resets the idle clock** (create / send / open the response stream /
-get_log / status / interrupt), as does turn activity; a `busy`/`interrupting` session is **never
+session idle for **≥ 1 hour**: process teardown + drop the list entry + delete the condensed log and
+the raw file + release its name. **Any request resets the idle clock** (create / send / open the
+response stream / get_log / status / interrupt), as does turn activity; a `busy`/`interrupting` session is **never
 reaped mid-turn**. The same clock is the session's `lastActivityAt` on every view and snapshot, and
 its half of the environment's last use ([../env-use.md](../env-use.md)), so a read moves both.
 Errors are logged-and-continued (a background-loop swallow, per code-style).
@@ -294,12 +328,13 @@ headless session reaches the controller on the same terms an interactive one doe
 carries it ([../api/notifications.md](../api/notifications.md)).
 
 Teardown (`End` and reap) sets a **`detached` generation flag** on the session under the lock
-**before** it deletes the log and releases the name. An in-flight turn goroutine still holds the old
-`*sessionState` and keeps draining its dying process (up to the `killGrace` SIGTERM→SIGKILL window),
-so `appendLog`/`finishTurn` check that flag and become **no-ops** once set — otherwise the orphaned
-turn would recreate the just-deleted log (`logStore.append` re-creates on `O_CREATE`) and, if a fresh
-`Create` reused the freed name, write into the **new** session's log and desync its offsets. Setting
-the flag before the release guarantees no orphan write can land after the name is reused.
+**before** it deletes the session's two files and releases the name. An in-flight turn goroutine
+still holds the old `*sessionState` and keeps draining its dying process (up to the `killGrace`
+SIGTERM→SIGKILL window), so `appendLog`/`finishTurn` check that flag and become **no-ops** once set —
+otherwise the orphaned turn would recreate a just-deleted file (`logStore.append` re-creates on
+`O_CREATE`) and, if a fresh `Create` reused the freed name, write into the **new** session's files and
+desync their offsets. Setting the flag before the release guarantees no orphan write can land after
+the name is reused.
 
 ## Pod-restart non-survival + the boot sweep (D149)
 
@@ -307,13 +342,14 @@ Headless session state is **worker-in-memory (process-lifetime)** — which is a
 about visibility: a headless session is on `/status` and reaches the controller like any other. It is
 **not** persisted to the durable `runtime-state.json` registry and does **not** survive a pod
 restart — neither the driven
-process, nor the list entry, nor the on-disk log. A restart is the extreme "not warm"; the durable
+process, nor the list entry, nor its on-disk files. A restart is the extreme "not warm"; the durable
 registry's restore semantics are tmux re-launch/re-attach, which have no meaning for a streamed-stdin
 process with no attach and no resumable running turn. A caller re-establishes continuity by creating a
 new headless session with `resume=<sessionId>` (held from the create snapshot or a prior result
 event).
 
-The condensed logs live in a **dedicated subdirectory** under the private state dir
+A session's two files, `<name>.log` and `<name>.raw`, live in a **dedicated subdirectory** under the
+private state dir
 (`session.HeadlessLogDir()` = `<stateDir>/headless-logs`), kept out of the state-dir root whose **sole**
 durable occupant is `runtime-state.json`. On boot, `headless.SweepLogs()` deletes everything in that
 subdir — any file there has no live in-memory session by definition — targeting **only** that subdir,
@@ -352,7 +388,10 @@ R-047 one-read regression; the status machine (synchronous busy flip, send-to-bu
 turn increment + buffered result); the response stream (unconditional logs → terminal result, offset
 reconnect, buffered-result replay, bounded `incomplete`, ctx cancel, offsets == on-disk byte
 positions); the message frames over the captures (one per message, held until settled, the final
-flag, the nudge rule, replay by offset); head/tail reads; the reaper (injected clock — request resets, ≥1h reaps, busy skipped);
+flag, the nudge rule, replay by offset); the raw file over the captures (verbatim, the nudge's turn
+left out with its task notices and spliced-in sub-agent lines kept, a send ending inside that turn
+leaving the next whole) and the raw stream (replay equal to the file, reconnect at every frame, the
+worker's result last); chunked reads; head/tail reads; the reaper (injected clock — request resets, ≥1h reaps, busy skipped);
 the boot sweep (orphans deleted, the sibling registry untouched); and cross-kind name coexistence. The
 process supervisor is exercised against a real controlled binary (`sh`) for spawn/stdin/stdout/kill.
 

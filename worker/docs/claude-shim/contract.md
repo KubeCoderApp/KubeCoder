@@ -33,7 +33,7 @@ vocabulary is the two tables the worker emits and nothing else.
 - **Interactive** — `--dangerously-skip-permissions`, `--resume <id>`, `--mcp-config <value>`, and
   at most one positional.
 - **Headless** — those three plus `--print`, `--verbose`, `--input-format`, `--output-format`,
-  `--agent`, `--model`, `--effort`, `--disable-slash-commands`, `--strict-mcp-config` and
+  `--include-partial-messages`, `--agent`, `--model`, `--effort`, `--disable-slash-commands`, `--strict-mcp-config` and
   `--settings`; no positional at all.
 
 `--mcp-config` is on both tables because both launchers emit it: a `fleetAdmin` environment's tmux

@@ -41,7 +41,8 @@ module rather than being filed under whichever surface came first.
   `SessionView` and `StatusSnapshot`. The SSE response stream frames three **flat** payloads —
   `LogEvent`, `MessageEvent` (one assistant message whole, with its `final` flag) and the terminal
   `ResultEvent` — named by the SSE `event:` field rather than by a union
-  tag, the same reason `notifications.py` is flat.
+  tag, the same reason `notifications.py` is flat. The stream's raw format has no model here: its
+  `raw` frame's `data:` is a line of `claude`'s own stdout.
 - **`project_command.py`** — the env's project list, which the controller answers on ① itself, and
   the remote project-command pair (D152) that runs `kc project <verb>` in the env pod, proxied on ①.
   All four are flat, but only the run pair joins the worker Go closure: the worker serves no list.

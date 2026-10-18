@@ -25,7 +25,8 @@ Two occupants, and only one is durable:
   monitor never sees a partial file. Reads are forgiving: a missing or malformed file decodes as "no
   sessions yet", and the decode is not strict, so a key no longer on the model is dropped rather than
   failing the row — and the next write, a typed marshal, retires it.
-- **`headless-logs/`**, a subdirectory holding one append-only condensed log per headless session.
+- **`headless-logs/`**, a subdirectory holding two append-only files per headless session, its
+  condensed log and its raw file.
   Those are process-lifetime state, not durable record: the boot sweep deletes every file in that
   subdirectory and only that subdirectory ([headless-engine.md](headless-engine.md)).
 
