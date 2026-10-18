@@ -34,7 +34,12 @@ from kubecoder_controller.errors import (
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
-from kubecoder_controller.sessions import ResponseStreamSource, SessionService, open_response_stream
+from kubecoder_controller.sessions import (
+    ResponseFormat,
+    ResponseStreamSource,
+    SessionService,
+    open_response_stream,
+)
 from kubecoder_controller.worker_client import WorkerUnreachable
 
 from .conftest import FakeCoreV1, UnreadableSecretCoreV1, make_store, write_env
@@ -501,8 +506,14 @@ def _sse_source(handler: object) -> ResponseStreamSource:
     return open_response_stream(httpx.AsyncClient(transport=httpx.MockTransport(handler)))  # type: ignore[arg-type]
 
 
-async def _drain(svc: SessionService, name: str, wait_ms: int | None, offset: int | None) -> bytes:
-    frames = await svc.response(ENV_ID, name, wait_ms, offset)
+async def _drain(
+    svc: SessionService,
+    name: str,
+    wait_ms: int | None,
+    offset: int | None,
+    response_format: ResponseFormat | None = None,
+) -> bytes:
+    frames = await svc.response(ENV_ID, name, wait_ms, offset, response_format)
     chunks = [chunk async for chunk in frames]
     return b"".join(chunks)
 
@@ -545,6 +556,68 @@ def test_response_forwards_wait_ms_and_offset(
     assert seen == {"waitMs": "5000", "offset": "42"}
 
 
+def test_response_sends_no_format_when_none_is_asked(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Absent, the worker picks its default (condensed): the controller adds no `format` of its own.
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(request.url.params)
+        return _sse_response(_SSE_BYTES)
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    asyncio.run(_drain(svc, "claude", None, None))
+
+    assert seen == {}
+
+
+@pytest.mark.parametrize("response_format", ["condensed", "raw"])
+def test_response_forwards_format(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    response_format: ResponseFormat,
+) -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(request.url.params)
+        return _sse_response(_SSE_BYTES)
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    asyncio.run(_drain(svc, "claude", None, 7, response_format))
+
+    assert seen == {"offset": "7", "format": response_format}
+
+
+def test_response_streams_raw_frames_and_their_ids_through_unmodified(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A raw frame's data is claude's own line and its reconnect offset rides in `id:`; the
+    # passthrough re-frames neither.
+    raw = (
+        b'event: raw\nid: 61\ndata: {"type":"system","subtype":"init","session_id":"s"}\n\n'
+        b'event: raw\nid: 140\ndata: {"type":"stream_event","event":{"type":"message_start"}}\n\n'
+        b'event: result\ndata: {"turn":1,"result":"done"}\n\n'
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return _sse_response(raw)
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    assert asyncio.run(_drain(svc, "claude", None, None, "raw")) == raw
+
+
 def test_response_upstream_404_maps_to_404_no_stream(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -556,7 +629,7 @@ def test_response_upstream_404_maps_to_404_no_stream(
     )
 
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.response(ENV_ID, "ghost", None, None))
+        asyncio.run(svc.response(ENV_ID, "ghost", None, None, None))
     assert exc.value.problem.status == 404
     assert exc.value.problem.type == "not-found"
 
@@ -572,7 +645,7 @@ def test_response_upstream_409_maps_to_session_busy_no_stream(
     )
 
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.response(ENV_ID, "claude", None, None))
+        asyncio.run(svc.response(ENV_ID, "claude", None, None, None))
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "session-busy"
 
@@ -588,7 +661,7 @@ def test_response_upstream_500_maps_to_internal_no_stream(
     )
 
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.response(ENV_ID, "claude", None, None))
+        asyncio.run(svc.response(ENV_ID, "claude", None, None, None))
     assert exc.value.problem.status == 500
     assert exc.value.problem.type == "internal"
 
@@ -604,7 +677,7 @@ def test_response_open_transport_error_maps_to_502(
     )
 
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.response(ENV_ID, "claude", None, None))
+        asyncio.run(svc.response(ENV_ID, "claude", None, None, None))
     assert exc.value.problem.status == 502
     assert exc.value.problem.type == "worker-unreachable"
 
@@ -616,7 +689,7 @@ def test_response_resolves_before_streaming(
     # _no_stream source raises if it is ever reached, so a green run proves resolve ran first.
     svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.response(ENV_ID, "claude", None, None))
+        asyncio.run(svc.response(ENV_ID, "claude", None, None, None))
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "conflict"
 
@@ -655,7 +728,7 @@ def test_response_disconnect_closes_upstream_stream(
     svc = _service(config, settings, metadata_store, FakeWorker(), response_stream=rec)
 
     async def partial() -> bytes:
-        frames = await svc.response(ENV_ID, "claude", None, None)
+        frames = await svc.response(ENV_ID, "claude", None, None, None)
         it = frames.__aiter__()
         first = await it.__anext__()
         await it.aclose()  # the ① caller drops → StreamingResponse closes the generator
@@ -803,7 +876,7 @@ def test_response_stream_failure_logs_the_worker_problem_body(
 
     with caplog.at_level(logging.WARNING, logger="kubecoder_controller.sessions"):
         with pytest.raises(ProblemException) as exc:
-            asyncio.run(svc.response(ENV_ID, "claude", None, None))
+            asyncio.run(svc.response(ENV_ID, "claude", None, None, None))
 
     assert exc.value.problem.status == 500
     # Curated prose, and the worker's own words are not in it...

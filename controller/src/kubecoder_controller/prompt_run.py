@@ -804,7 +804,7 @@ class PromptRunner:
             await self._sessions.send(env_id, name, prompt)
             offset: int | None = None
             while True:
-                stream = await self._sessions.response(env_id, name, None, offset)
+                stream = await self._sessions.response(env_id, name, None, offset, None)
                 result, offset = await _read_result(label, stream, offset)
                 if result is not None:
                     return result

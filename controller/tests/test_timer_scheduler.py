@@ -71,7 +71,7 @@ from kubecoder_controller.prompt_run import (
     RunRequest,
     clamp_result,
 )
-from kubecoder_controller.sessions import SessionService
+from kubecoder_controller.sessions import ResponseFormat, SessionService
 from kubecoder_controller.timer_scheduler import TimerLoop, TimerScheduler
 from kubecoder_controller.timer_store import TimerStore
 from kubecoder_controller.timers import TimerService
@@ -266,8 +266,16 @@ class FakeStreams:
         self.opened: list[tuple[str, int | None, int | None]] = []  # (name, waitMs, offset)
 
     def __call__(
-        self, _pod_ip: str, _token: str, name: str, wait_ms: int | None, offset: int | None
+        self,
+        _pod_ip: str,
+        _token: str,
+        name: str,
+        wait_ms: int | None,
+        offset: int | None,
+        response_format: ResponseFormat | None,
     ) -> _Upstream:
+        # A prompt run reads the condensed frames; it never asks for a format.
+        assert response_format is None
         self.opened.append((name, wait_ms, offset))
         return _Upstream(self.script.pop(0) if self.script else self.default)
 

@@ -1241,15 +1241,17 @@ stateless, proxy-gated and worker-origin-mapped as above. Headless-only ops live
 - **`POST /environments/{envId}/sessions/headless/{name}/messages`** — send a turn; proxies
   `POST /sessions/headless/{name}/messages`. `{ "message": "…" }`; `202` passthrough, **no body**.
   `409 session-busy` iff a turn is already in flight (never enqueued).
-- **`GET /environments/{envId}/sessions/headless/{name}/response?waitMs=N&offset=M`** — the response
-  stream; proxies `GET /sessions/headless/{name}/response`, **streaming the worker SSE through** (a
-  FastAPI `StreamingResponse` over the upstream `text/event-stream`, forwarding `waitMs` + `offset`,
-  on a dedicated streaming client whose read timeout exceeds the worker heartbeat interval). Every
-  frame passes through unchanged — `log`, `message` (one assistant message whole, with its `final`
-  flag), `result` and `incomplete`, as
-  [`worker-api.md`](worker-api.md#response-stream-sse) defines them. The upstream status is read at
-  stream-open: a non-200 is mapped as above and returned as problem+json
-  with **no** SSE body; only a `200` upstream starts the stream.
+- **`GET /environments/{envId}/sessions/headless/{name}/response?waitMs=N&offset=M&format=F`** — the
+  response stream; proxies `GET /sessions/headless/{name}/response`, **streaming the worker SSE
+  through** (a FastAPI `StreamingResponse` over the upstream `text/event-stream`, forwarding
+  `waitMs`, `offset` and `format`, on a dedicated streaming client whose read timeout exceeds the
+  worker heartbeat interval). `format` is `condensed` or `raw`; absent or empty, the worker is sent
+  none and streams its default, the condensed frames; any other value is a `422 validation-error`
+  before the worker is called. Every frame passes through unchanged — `log`, `message` (one assistant
+  message whole, with its `final` flag), `raw` (one line of `claude`'s stdout, its `id:` line
+  included), `result` and `incomplete`, as [`worker-api.md`](worker-api.md#response-stream-sse)
+  defines them. The upstream status is read at stream-open: a non-200 is mapped as above and
+  returned as problem+json with **no** SSE body; only a `200` upstream starts the stream.
 - **`GET /environments/{envId}/sessions/headless/{name}/log?head=N&tail=N`** — read the condensed
   log; proxies `GET /sessions/headless/{name}/log`. `200` → a **session log response**
   `{ "lines": [ … ] }`.

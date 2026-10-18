@@ -1325,12 +1325,18 @@ def test_send_message_requires_body(
     _assert_validation_problem(resp)
 
 
-def test_headless_response_route_streams_worker_sse_through(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # End-to-end at the route level: a running env with an injected mock worker SSE → the ①
-    # response endpoint returns a text/event-stream StreamingResponse whose body is the worker's
-    # frames verbatim (surface ①'s one passthrough stream, CT-30).
+_RESPONSE_ROUTE = "/environments/pvginkel-da-abc/sessions/headless/claude/response"
+
+
+def _response_route_client(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    sse: bytes,
+    requests: list[httpx.Request],
+) -> TestClient:
+    """A running env whose worker answers the response stream with ``sse``, recording each
+    request the controller makes of it in ``requests``."""
     env_id = "pvginkel-da-abc"
     write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
     built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
@@ -1340,17 +1346,14 @@ def test_headless_response_route_streams_worker_sse_through(
     built.core.secrets[f"{env_id}-control"] = SimpleNamespace(
         data={"controlToken": base64.b64encode(b"tok").decode()}
     )
-    sse = (
-        b'event: log\ndata: {"line":"working","offset":9}\n\n'
-        b'event: result\ndata: {"turn":1,"result":"done"}\n\n'
-    )
 
     async def sse_stream() -> object:
         # A genuinely-streaming body (not eager content), so aiter_raw() streams it through as
         # the real un-consumed worker stream would.
         yield sse
 
-    def handler(_request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
         return httpx.Response(
             200, headers={"content-type": "text/event-stream"}, content=sse_stream()
         )
@@ -1358,13 +1361,89 @@ def test_headless_response_route_streams_worker_sse_through(
     built.context.session_service._response_stream = open_response_stream(
         httpx.AsyncClient(transport=httpx.MockTransport(handler))
     )
-    client = TestClient(built.app)
+    return TestClient(built.app)
 
-    resp = client.get(f"/environments/{env_id}/sessions/headless/claude/response", headers=AUTH)
+
+def test_headless_response_route_streams_worker_sse_through(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # End-to-end at the route level: a running env with an injected mock worker SSE → the ①
+    # response endpoint returns a text/event-stream StreamingResponse whose body is the worker's
+    # frames verbatim (surface ①'s one passthrough stream, CT-30).
+    sse = (
+        b'event: log\ndata: {"line":"working","offset":9}\n\n'
+        b'event: result\ndata: {"turn":1,"result":"done"}\n\n'
+    )
+    requests: list[httpx.Request] = []
+    client = _response_route_client(config, settings, metadata_store, sse, requests)
+
+    resp = client.get(_RESPONSE_ROUTE, headers=AUTH)
 
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
     assert resp.content == sse
+    # No `format` asked, none forwarded: the worker streams its default, the condensed frames.
+    assert [dict(r.url.params) for r in requests] == [{}]
+
+
+def test_headless_response_route_forwards_raw_format_and_streams_raw_frames_through(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `format=raw` reaches the worker beside `waitMs` and `offset`, and its frames — claude's own
+    # lines with their `id:` reconnect offsets — come back byte for byte.
+    sse = (
+        b'event: raw\nid: 61\ndata: {"type":"system","subtype":"init","session_id":"s"}\n\n'
+        b'event: raw\nid: 140\ndata: {"type":"stream_event","event":{"type":"message_start"}}\n\n'
+        b'event: result\ndata: {"turn":1,"result":"done"}\n\n'
+    )
+    requests: list[httpx.Request] = []
+    client = _response_route_client(config, settings, metadata_store, sse, requests)
+
+    resp = client.get(
+        _RESPONSE_ROUTE, headers=AUTH, params={"format": "raw", "waitMs": 5000, "offset": 61}
+    )
+
+    assert resp.status_code == 200
+    assert resp.content == sse
+    assert [dict(r.url.params) for r in requests] == [
+        {"waitMs": "5000", "offset": "61", "format": "raw"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "forwarded"),
+    [("condensed", {"format": "condensed"}), ("", {})],
+)
+def test_headless_response_route_forwards_the_default_format(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    value: str,
+    forwarded: dict[str, str],
+) -> None:
+    # `condensed` is forwarded as asked; an empty `format` is the worker's default, as absent.
+    sse = b'event: result\ndata: {"turn":1,"result":"done"}\n\n'
+    requests: list[httpx.Request] = []
+    client = _response_route_client(config, settings, metadata_store, sse, requests)
+
+    resp = client.get(_RESPONSE_ROUTE, headers=AUTH, params={"format": value})
+
+    assert resp.status_code == 200
+    assert resp.content == sse
+    assert [dict(r.url.params) for r in requests] == [forwarded]
+
+
+@pytest.mark.parametrize("value", ["json", "RAW", " raw"])
+def test_headless_response_route_refuses_an_unknown_format_before_the_worker(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, value: str
+) -> None:
+    requests: list[httpx.Request] = []
+    client = _response_route_client(config, settings, metadata_store, b"", requests)
+
+    resp = client.get(_RESPONSE_ROUTE, headers=AUTH, params={"format": value})
+
+    _assert_validation_problem(resp)
+    assert requests == []
 
 
 def test_state_stream_pushes_the_snapshot_then_the_next_projection(

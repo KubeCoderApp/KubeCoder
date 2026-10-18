@@ -26,7 +26,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
 import anyio.to_thread
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -124,6 +124,7 @@ from .podcomposer import (
     required_catalog_keys,
 )
 from .repos import GithubUnavailable
+from .sessions import ResponseFormat
 
 logger = logging.getLogger(__name__)
 
@@ -749,13 +750,19 @@ def create_app(context: ControllerContext) -> FastAPI:
         name: str,
         wait_ms: int | None = Query(None, alias="waitMs"),
         offset: int | None = Query(None),
+        response_format: Annotated[
+            ResponseFormat | Literal[""] | None, Query(alias="format")
+        ] = None,
     ) -> StreamingResponse:
         # Surface ①'s one *passthrough* stream (CT-30): the worker SSE is streamed straight
         # through a FastAPI StreamingResponse over an httpx streaming GET on a dedicated client
         # (read timeout > worker heartbeat). The upstream status is verified before the first
         # byte, so a non-200 raises a problem+json here (no partial stream) rather than leaking a
         # 200 empty SSE.
-        frames = await context.session_service.response(env_id, name, wait_ms, offset)
+        # The worker serves an empty `format` as its default, as absent (worker-api.md).
+        frames = await context.session_service.response(
+            env_id, name, wait_ms, offset, response_format or None
+        )
         return StreamingResponse(frames, media_type="text/event-stream")
 
     @app.get(

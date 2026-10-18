@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager
-from typing import TypeVar
+from typing import Literal, TypeVar
 from urllib.parse import quote
 
 import anyio.to_thread
@@ -65,12 +65,16 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-# A response-stream source: given (pod_ip, token, name, wait_ms, offset), an async context
-# manager that opens the worker's headless response SSE and yields the (body-unread) upstream
-# httpx ``Response``. Mirrors ``notifications.open_worker_stream`` — the one streaming leg the
-# buffered ``WorkerClient`` does not cover — so the passthrough rides a dedicated streaming client.
+# The response stream's ``format`` vocabulary, the worker's (worker-api.md § Response stream (SSE)).
+ResponseFormat = Literal["condensed", "raw"]
+
+# A response-stream source: given (pod_ip, token, name, wait_ms, offset, response_format), an
+# async context manager that opens the worker's headless response SSE and yields the (body-unread)
+# upstream httpx ``Response``. Mirrors ``notifications.open_worker_stream`` — the one streaming leg
+# the buffered ``WorkerClient`` does not cover — so the passthrough rides a dedicated streaming
+# client.
 ResponseStreamSource = Callable[
-    [str, str, str, "int | None", "int | None"],
+    [str, str, str, "int | None", "int | None", "ResponseFormat | None"],
     AbstractAsyncContextManager[httpx.Response],
 ]
 
@@ -86,13 +90,20 @@ def open_response_stream(
     quiet-but-alive stream between heartbeats (CT-30)."""
 
     def factory(
-        pod_ip: str, token: str, name: str, wait_ms: int | None, offset: int | None
+        pod_ip: str,
+        token: str,
+        name: str,
+        wait_ms: int | None,
+        offset: int | None,
+        response_format: ResponseFormat | None,
     ) -> AbstractAsyncContextManager[httpx.Response]:
         params: dict[str, object] = {}
         if wait_ms is not None:
             params["waitMs"] = wait_ms
         if offset is not None:
             params["offset"] = offset
+        if response_format is not None:
+            params["format"] = response_format
         return client.stream(
             "GET",
             f"http://{pod_ip}:{control_port}/sessions/headless/{quote(name, safe='')}/response",
@@ -177,7 +188,12 @@ class SessionService:
         )
 
     async def response(
-        self, env_id: str, name: str, wait_ms: int | None, offset: int | None
+        self,
+        env_id: str,
+        name: str,
+        wait_ms: int | None,
+        offset: int | None,
+        response_format: ResponseFormat | None,
     ) -> AsyncGenerator[bytes]:
         """The response-SSE passthrough (CT-30) — surface ①'s one *passthrough* stream, as
         against the server-originated env-state stream (``env_state_stream.py``).
@@ -193,7 +209,7 @@ class SessionService:
         generator — the ① caller disconnects or the stream ends — exits the httpx stream context
         so the worker turn's reader unwinds; no leaked upstream stream."""
         pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
-        cm = self._response_stream(pod_ip, token, name, wait_ms, offset)
+        cm = self._response_stream(pod_ip, token, name, wait_ms, offset, response_format)
         try:
             upstream = await cm.__aenter__()
         except httpx.HTTPError as exc:  # connect/read timeout opening the stream — worker silent
