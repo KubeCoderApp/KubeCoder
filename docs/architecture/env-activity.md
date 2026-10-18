@@ -16,10 +16,12 @@ end of the last SSH session, or the newest message in any session. Where each li
 - **Every session counts, headless included.** A timer run, a prompt run or an automation's own
   drive is use like the operator's typing.
 - **A connected window counts for as long as it stays connected**, with no narrowing by focus or
-  recent input: closing the editor is the signal a sweep is meant to see. A window is connected only
-  while it answers the extension's round trip
+  recent input: closing the editor is the signal a sweep is meant to see. A window is connected
+  while it has answered the extension's round trip within the last 3 minutes
   ([viewer-presence.md](../../vscode-extension/docs/viewer-presence.md#the-window-answers-first)),
-  so a window in standby or on a dead client machine stops counting like a closed one.
+  so a window left in the background, which answers only about once a minute, still counts, and a
+  window in standby or on a dead client machine stops counting about 3 minutes plus the worker's
+  30 s grace after its last answer.
 - **Every sshd session counts, VS Code's own Remote-SSH connection among them**, because nothing
   tells it apart from a plain login. After an unclean disconnect that connection holds the field at
   "now" until the pod's kernel gives up on it — about 16 minutes in a live test — and its drop is

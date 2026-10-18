@@ -8,9 +8,10 @@ import (
 
 // ViewerGrace is how long a tmux client a VS Code window once claimed may go unclaimed before it
 // counts as abandoned: six missed heartbeats from the extension's 5 s reporter, well past any GC
-// pause or event-loop stall, and short enough that a session stops falsely reporting Connected
-// within half a minute of a real disconnect. A fixed constant, deliberately not a config key —
-// nothing here needs per-env tuning.
+// pause or event-loop stall. The extension counts its window connected, and goes on claiming,
+// while the window has answered its probe within the last 3 minutes, so a real disconnect is
+// reaped about 3 minutes plus this grace after the window's last answer. A fixed constant,
+// deliberately not a config key — nothing here needs per-env tuning.
 const ViewerGrace = 30 * time.Second
 
 // ViewerPresence is the claim table behind the phantom-attach reaper: per tmux client PID, when a

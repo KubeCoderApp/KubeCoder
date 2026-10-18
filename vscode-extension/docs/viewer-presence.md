@@ -8,15 +8,16 @@ a client that was claimed and then went unclaimed past its grace window
 ([worker/docs/sessions/phantom-attach-reaper.md](../../worker/docs/sessions/phantom-attach-reaper.md)).
 There is no goodbye to send, and a failed report is not worth retrying: the next heartbeat is one
 interval away and the grace window is six of them. The extension host outlives its window, though, so
-the silence has to be made: every report waits for the window to answer first
-([below](#the-window-answers-first)).
+the silence has to be made: every report asks the window first, and claims only while the window
+has answered within the last 3 minutes ([below](#the-window-answers-first)).
 
 `startViewerReporter({host, port, path, timeoutMs, collect, probe})` returns `{report, stop}`.
 `extension.ts` starts it beside the SSE consumer, fires `report()` from `onDidOpenTerminal` and
 `onDidCloseTerminal`, and stops it from both the subscription disposable and `deactivate`, the
 consumer's belt-and-braces shape. The **5 s heartbeat has one home**, `DEFAULT_INTERVAL_MS` in
-`lib/viewers.ts`; `extension.ts` passes no interval. The first report goes out immediately rather
-than one interval late.
+`lib/viewers.ts`, as do the probe's deadline and the answer horizon below; `extension.ts` passes
+none of the three, and tests inject them through the options. The first report goes out
+immediately rather than one interval late.
 
 ## The window answers first
 
@@ -33,20 +34,39 @@ So every report asks the window first — the heartbeat's and the panel open/clo
 `kubecoder.windowProbe`, which the renderer executes and answers. Its payload is a few bytes, and it
 sets the same value every time, so the workbench shows no change. `windowProbe` in `lib/viewers.ts`
 races it against `DEFAULT_PROBE_TIMEOUT_MS`, 8 s: well above the 3 s after which VS Code's RPC layer
-counts a peer unresponsive, and under the worker's 30 s grace window. Only an answer in time lets the
-report collect its panels and post. No answer, or a rejection, posts nothing.
+counts a peer unresponsive, and under the worker's 30 s grace window.
+
+**The window counts as connected while it has answered within the last 3 minutes**
+(`DEFAULT_ANSWER_HORIZON_MS`). Once the report stops waiting, it collects its panels and posts if
+its own call answered in time or the window's last answer falls within the horizon; otherwise it
+posts nothing and collects no panels. The horizon is that long because a window left in the
+background for more than 5 minutes is throttled: Chromium wakes it about once a minute, for a few
+seconds, and it answers only then. Gated on each report's own answer, such a window would go quiet
+for most of every minute and the worker would reap the panels of a window the operator had merely
+not been looking at; 3 minutes outlasts two missed wake-ups.
 
 - **At most one probe is outstanding.** A report that finds a call in flight waits on that call's
   answer, up to the call's own deadline, so a panel opened beside a heartbeat is still claimed at
-  once. A report that finds the call past its deadline gives up at once. Hours away cost one queued
-  call, not one per heartbeat.
-- **A late answer posts nothing.** An answer that lands after its deadline — the replay on reconnect
-  — settles no report. The next report sends a fresh probe and posts on its answer.
+  once. A report that finds the call past its deadline stops waiting at once and claims on the
+  horizon alone. Hours away cost one queued call, not one per heartbeat. A report that sends a fresh
+  call to a hidden window waits out the deadline before it claims, so a throttled window's claims
+  are at most a heartbeat plus the deadline apart, well inside the worker's grace.
+- **Any answer is the window answering.** An answer that lands after its deadline settles no report,
+  but it refreshes the horizon all the same: under throttling that is the common case — the queued
+  call answered at the window's wake-up — and so is the replay on reconnect. A rejection, or a probe
+  call that throws, is not an answer and refreshes nothing.
+- **The first report needs a real answer.** Until the window has answered once there is nothing to
+  lean on: a window that has never answered posts nothing.
+- **Inside the horizon the probe warns nothing.** A report whose own call went unanswered, or was
+  rejected, still claims, and only its post can fail it. Past the horizon the report's own cause is
+  warned, once.
 
-The silence therefore begins at the last report the window answered, and the reaper detaches the
-window's panels once the grace window has passed. A standby or a killed client machine closes the
-open session panels just as a closed window does, reopening them is by hand, and the sessions are
-untouched ([the accepted cost](../../worker/docs/sessions/phantom-attach-reaper.md#the-two-costs-both-accepted)).
+The silence therefore begins once the window has gone 3 minutes without answering, and the reaper
+detaches its panels once the worker's grace window has passed after that. A standby, a killed client
+machine or a dropped network closes the open session panels as a closed window does, about 3
+minutes plus the grace after the window's last answer; reopening them is by hand, and the sessions
+are untouched ([the accepted cost](../../worker/docs/sessions/phantom-attach-reaper.md#the-costs-all-accepted)).
+A cleanly closed window is not held by the horizon: `deactivate` stops the reporter at once.
 
 ## What is claimed
 
@@ -110,8 +130,8 @@ once, so a second read could tell this window nothing new.
 ## Failure is one warning per cause
 
 The reporter never throws (EX-03/EX-08): the worker may not be serving yet, or may be an older build
-that 404s the route. A refused connection, a non-204, a timeout, an unanswered or failed window
-probe, a failed panel read and a dropped panel each name their cause on `console.warn` and leave the
+that 404s the route. A refused connection, a non-204, a timeout, a window probe unanswered or failed
+past the horizon, a failed panel read and a dropped panel each name their cause on `console.warn` and leave the
 heartbeat running — and a cause that **repeats** is not logged again until it changes, since those
 conditions persist (a window away for hours is named once) and would otherwise cost twelve lines a
 minute for the life of the window. A clean report clears the memo, so a cause that returns is named

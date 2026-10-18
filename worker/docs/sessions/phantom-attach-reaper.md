@@ -18,10 +18,14 @@ running through its reconnection grace — 3 h, or 5 min once another window con
 extension's heartbeat outlives a window closed uncleanly, a standby or a dropped network. Observed
 live on 2026-10-08: with a Remote-SSH window's client machine killed, its extension host went on
 reporting for the 18+ minutes watched, and the panel's client stayed claimed. What makes the silence
-is the extension's **window probe**: a report goes out only once the window has answered a round
-trip through VS Code's own extension-host→renderer channel within the probe timeout
+is the extension's **window probe**, a round trip through VS Code's own extension-host→renderer
+channel: **a window counts as connected while it has answered the probe within the last 3
+minutes**, and the extension goes on claiming its panels for as long as it does
 ([viewer-presence.md](../../../vscode-extension/docs/viewer-presence.md#the-window-answers-first)).
-This side reads claims and their age, and nothing else.
+A window left in the background is throttled — Chromium wakes it about once a minute and it answers
+only then — so a throttled background window keeps its panels, and the silence that leads to a reap
+begins once the window has gone 3 minutes without answering. This side reads claims and their age,
+and nothing else.
 
 ## The claim table
 
@@ -94,17 +98,23 @@ The scan is never cached, because a server's pid moves across a reconnect — th
 `Stop()`/`Start()` cycle — and the parent-chain walk is hop-bounded — a snapshot of a live process table can hold a recycled-pid cycle,
 and a daemon loop must not be able to spin on one.
 
-## The two costs, both accepted
+## The costs, all accepted
 
 **A reap disposes the VS Code panel behind the client.** The detach makes `tmux attach` exit, and that
 process *is* the panel
 ([vscode-extension/docs/panel-lifecycle.md](../../../vscode-extension/docs/panel-lifecycle.md)), so
-any disconnect longer than the grace window costs the open panels and reopening them is a manual act:
-a closed window, a standby, a killed client machine and a dropped network alike, since none of them
-answers the window probe. What is lost is the tab, not the work: a detach leaves the tmux session, the agent and the scrollback
-untouched, so reopening the session returns the operator to it. Do not soften the reap, stretch the
-grace window or add a resurrect path to protect the panel — a longer window only delays the
-reconnect this exists to fix.
+a window that goes away costs its open panels and reopening them is a manual act: a closed window,
+a standby, a killed client machine and a dropped network alike. What is lost is the tab, not the
+work: a detach leaves the tmux session, the agent and the scrollback untouched, so reopening the
+session returns the operator to it.
+
+**Detection is late by the horizon.** A standby, a killed client machine or an unclean close keeps
+the window's claims alive until it has gone 3 minutes without answering, so its session goes on
+reporting `Connected` — and a bare `kc session` in its cwd goes on duplicating — for about 3 minutes
+plus `ViewerGrace` after the window's last answer. That is the price of a throttled background
+window keeping its panels: one that answers once a minute is still there. The horizon is sized to
+that wake-up, not to protect the panel of a window that is gone — past it, holding the panel only
+delays the reconnect this exists to fix, so there is no resurrect path.
 
 **A ghost from a force-killed `kubectl exec` or plain `ssh` shell is out of jurisdiction by
 construction**,
@@ -115,9 +125,11 @@ Clearing it by hand is the operator's move. That is the fence working, not a gap
 
 `ViewerGrace` is **30 s** and `ViewerReapInterval` is **5 s**, both fixed constants beside the code
 that reads them, matching the extension's 5 s reporting heartbeat: six missed reports before a reap,
-well past any GC pause or event-loop stall, and responsive enough that a session stops falsely
-reporting `Connected` within `ViewerGrace` plus one tick of a real disconnect. They are deliberately
-**not** config keys — nothing here needs per-env tuning, and a config key costs a manual page.
+well past any GC pause or event-loop stall. A session stops falsely reporting `Connected` within
+`ViewerGrace` plus one tick of the window's last report, which the extension sends up to its 3-minute
+horizon after the window's last answer. They are deliberately **not** config keys — nothing here
+needs per-env tuning, and a config key costs a manual page — and neither is the horizon, a constant
+of the extension's.
 
 There is **no** cross-check against the tunnel's own idea of connectedness. The base rule stands
 alone: parsing `code tunnel` output is fragile and adds a second signal that can itself be wrong,

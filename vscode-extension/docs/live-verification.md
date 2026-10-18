@@ -249,13 +249,15 @@ under a live panel (the reporter reads each panel once and reuses what came back
 `ptyHost` is what parents that process — and no fake host establishes any of them.
 
 **The check:** with a session panel open, disconnect the window (close the local VS Code, or drop the
-network) and leave it disconnected for a minute. From a pod shell, `kc session status <name>` must
+network) and leave it disconnected for 4 minutes: the extension goes on claiming the panel until
+the window has gone 3 minutes without answering, and the worker waits out its 30 s grace after the
+last claim. From a pod shell, `kc session status <name>` must
 flip to `Not connected` and `kc session` in that session's directory must reconnect to it rather than
 create a duplicate. Reconnect the window: the panel is gone — that is the accepted cost — and
 reopening the session returns to the same conversation. Run it again with an **unclean**
 disconnect — the client machine put in standby, or killed — because that is the case the window
 probe exists for: VS Code keeps the extension host beating through its reconnection grace, so only
-the unanswered probe lets the panel go ([viewer-presence.md](viewer-presence.md#the-window-answers-first)).
+the window's 3 minutes without an answer let the panel go ([viewer-presence.md](viewer-presence.md#the-window-answers-first)).
 The negative leg matters as much: attach a
 session over `kubectl exec`, leave the window connected, and confirm that client is **never**
 detached.
