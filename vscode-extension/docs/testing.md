@@ -129,8 +129,12 @@ Eight assertions carry more than they appear to:
   read would have silenced the whole window — the exact state the worker reads as a departed viewer.
 - **The window probe is driven against every way a call can fail to answer.** `windowProbe` is run
   against a call that never answers, one that answers late, one that answers, one that rejects and
-  one that throws, and the reporter is asserted to post nothing on the silent and the late ones and
-  to send one call for reports that join it. The wiring test pins the probe's command, key and value,
+  one that throws. The reporter is asserted to post nothing for a window that has never answered,
+  to claim on a late answer and stop claiming once the horizon passes without one — a rejection
+  refreshing nothing — and to send one call for reports that join it. A throttled window — the
+  heartbeat, the deadline, the horizon and a once-a-minute wake-up scaled down 200 times — is run
+  past the horizon plus the grace, and its reports are asserted always to land within the worker's
+  grace of each other. The wiring test pins the probe's command, key and value,
   and holds the call open through the fake host's `executeCommandAnswer`, which answers one call
   while the same command answers every other caller: a held probe sends no report and no second
   call, and the reports go out on its answer.

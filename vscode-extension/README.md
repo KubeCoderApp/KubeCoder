@@ -33,7 +33,8 @@ panels to `POST http://127.0.0.1:44556/local/viewers`, every five seconds and on
 A tunnel that drops leaves the `tmux attach` behind it running, so the worker cannot tell a live
 panel from an orphan by looking — this heartbeat is how it can, and the silence when the window goes
 away is what lets it detach the phantom. The extension host outlives its window, so each report
-waits for the window to answer a round trip first. The same heartbeat is how the environment knows a
+asks the window a round trip first, and the reports go out only while the window has answered within
+the last 3 minutes. The same heartbeat is how the environment knows a
 window is connected at all, which counts as the environment being in use.
 A failed report names its cause once and the heartbeat
 carries on; a worker that does not know the route costs nothing. The worker's half:

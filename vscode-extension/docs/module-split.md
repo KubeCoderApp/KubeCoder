@@ -42,7 +42,8 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   window's session-panel pids to the same surface — never throws, warns once per cause, cancellable;
   the panel pids themselves are `vscode` values the caller's `collect()` hands in, one keyed and
   deferred read per panel — and `windowProbe`, which races the caller's round trip to the window
-  against its timeout before every report: [viewer-presence.md](viewer-presence.md)) and `lib/controller.ts`
+  against its timeout before every report and counts the window connected while it answered within
+  the answer horizon: [viewer-presence.md](viewer-presence.md)) and `lib/controller.ts`
   (`readControllerConfig`, `requestRestart`, `requestStop` and `openEnvStateRequest` — the client of
   the controller's surface ①, over `node:http` or `node:https` by the origin's scheme, resolving a
   decoded body, a controller problem carrying its `type` slug, or a named failure. Both writes are

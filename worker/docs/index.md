@@ -205,7 +205,7 @@ the root [`docs/`](../../docs/index.md).
   extension runs (poll-then-attach, never creates, needs a terminal).
 - [sessions/phantom-attach-reaper.md](sessions/phantom-attach-reaper.md) — detaching the tmux clients
   whose VS Code window has gone away (D202): the viewer claim table and why membership is adoption,
-  the three-part reap rule, the ptyHost jurisdiction fence, and the two accepted costs.
+  the three-part reap rule, the ptyHost jurisdiction fence, and the accepted costs.
 - [sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md) — discovering tracked-`CLAUDE.md`
   launch-cwd candidates across the configured repos *and* every other git repo under the work root,
   the case-insensitive natural-numeric order the discovered half takes, the HEAD-keyed per-folder

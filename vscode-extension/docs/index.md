@@ -36,7 +36,8 @@ one line per doc — read the entry for the area you are changing.
   gets an identity (D201): the mint/inject/emit/record chain, why the recording cannot outlive its
   panel, and the two deliberate non-compositions.
 - [viewer-presence.md](viewer-presence.md) — the heartbeat that claims this window's session panels
-  so the worker can detach the ones nobody is watching (D202): which terminals count, why the
+  so the worker can detach the ones nobody is watching (D202): the window probe and the 3-minute
+  answer horizon that keeps a throttled background window claimed, which terminals count, why the
   heartbeat rather than the open event adopts a panel, the per-panel pid read that keeps one bad
   panel from silencing the window, why that read happens once per panel rather than once per report,
   and the once-per-cause warning.

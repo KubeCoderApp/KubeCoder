@@ -14,7 +14,8 @@ the worker, and why it is drawn where it is, is
   window, and whether one did within `ViewerGrace` (30 s). Every report stamps it, an empty or
   garbled one included, since a window with no session panel open is still connected; a report
   carries no window identity, so any one window holds the environment in use. The extension posts
-  only once its window has answered a round trip, so the silence is the window's
+  only while its window has answered a round trip within the last 3 minutes, so the silence is the
+  window's
   ([viewer-presence.md](../../vscode-extension/docs/viewer-presence.md#the-window-answers-first)).
 - **SSH** — `capability.Sshd.OpenSessions`, the authenticated SSH and SFTP sessions the supervised
   daemon holds ([capabilities/sshd.md](capabilities/sshd.md#open-sessions)).

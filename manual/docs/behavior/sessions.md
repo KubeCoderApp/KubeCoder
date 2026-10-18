@@ -122,7 +122,7 @@ the session is already open elsewhere.
 
 If `kc session` starts a fresh session where you expected it to reconnect to one, this rule is
 usually why: something is still attached to it. A VS Code panel whose window went away stops counting
-[within about half a minute](#a-window-that-goes-away-loses-its-panels); a terminal you attached over
+[within a few minutes](#a-window-that-goes-away-loses-its-panels); a terminal you attached over
 `kubectl exec` or `ssh` and then killed does not, and counts until the pod restarts.
 
 #### The picker
@@ -521,9 +521,15 @@ up; a session you *just started* is one you are obviously waiting for.
 ### A window that goes away loses its panels
 
 While your editor is connected it keeps telling the environment which sessions it has panels on.
-When it goes away — you close it, the laptop sleeps, the network drops — that stops, and roughly half
-a minute later the environment **detaches the terminal behind each of those panels**. The panel *is*
-the attach, so the panel goes with it.
+Half a minute after that stops, the environment **detaches the terminal behind each of those
+panels**. The panel *is* the attach, so the panel goes with it. Close the window and the telling
+stops at once, so its panels go about half a minute later. A window that goes away without closing —
+the laptop sleeps, the network drops — gets three minutes to answer again before the telling stops,
+so its panels go within about three and a half minutes.
+
+**A window you only left in the background keeps its panels.** VS Code wakes a window left in the
+background only about once a minute, and it answers only then; the three minutes ride out two missed
+wake-ups.
 
 **What you lose is the tab, not the work.** Detaching leaves the session, Claude and the whole
 scrollback exactly as they were. Reconnect and you come back to a window with no session panels;
@@ -536,7 +542,7 @@ there looking connected indefinitely, and everything that reads it gets it wrong
 [`kc session status <name>`](#seeing-what-is-there) reports `Connected`, [the picker](#the-picker)'s
 **Reconnect** tab hides the session as already open, and bare `kc session` in its directory therefore
 starts a second session beside it rather than reconnecting. Detaching is what makes all three honest,
-and it is why the wait is half a minute rather than long enough to save the tab: a longer one would
+and it is why the wait is no longer than a background window needs: past that, holding the tab would
 only delay the reconnect this exists to fix.
 
 **One kind of stale terminal is left alone, deliberately.** The environment only detaches terminals

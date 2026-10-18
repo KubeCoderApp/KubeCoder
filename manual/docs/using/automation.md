@@ -150,8 +150,10 @@ for environments nobody is using. `get_environment` carries it too, as `lastEnvA
   from.
 - **A turn waiting on you is not use.** A session parked on a question or a permission prompt counts
   only through its last message.
-- **A window that goes away without closing stops counting after about half a minute**, whether
-  the laptop went into standby or the network dropped. A Remote-SSH window is an SSH session as
+- **A window that goes away without closing stops counting within about three and a half
+  minutes**, whether the laptop went into standby or the network dropped: a window gets three
+  minutes to answer, because one left in the background answers only about once a minute and is
+  still in use. A Remote-SSH window is an SSH session as
   well, though, and an SSH connection that dropped uncleanly can stay open for several minutes —
   around a quarter of an hour — before the environment notices it is gone. Until then the
   environment reads as in use, and the moment the connection drops is then its last use.

@@ -126,8 +126,9 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   back up. Your editor reconnects; expect the panels to be reopened for the sessions that survived,
   which for interactive sessions is all of them (see
   [sessions](sessions.md#what-survives-a-pod-restart)).
-- **A disconnection you did not ask for costs you the session panels**, after about half a minute —
-  a closed lid, a dropped network, the tab closed. The sessions themselves are untouched and
+- **A disconnection you did not ask for costs you the session panels**, within a few minutes —
+  a closed lid, a dropped network, the tab closed. A window you only left in the background keeps
+  them. The sessions themselves are untouched and
   reopening the panels is one palette command; the reason it works this way is
   [a window that goes away loses its panels](sessions.md#a-window-that-goes-away-loses-its-panels).
 
