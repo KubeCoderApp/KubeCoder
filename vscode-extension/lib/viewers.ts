@@ -77,8 +77,7 @@ function timeoutOf(options: ViewerPostOptions): number {
 }
 
 // The ruled heartbeat: six reports missed before the worker's 30s grace window elapses,
-// which is well past any event-loop stall and still stops a session falsely reporting
-// itself connected within half a minute of a real disconnect.
+// which is well past any event-loop stall.
 export const DEFAULT_INTERVAL_MS = 5000;
 
 // How long a report waits for the window to answer its probe. Well above the 3 s after

@@ -58,8 +58,7 @@ not been looking at; 3 minutes outlasts two missed wake-ups.
 - **The first report needs a real answer.** Until the window has answered once there is nothing to
   lean on: a window that has never answered posts nothing.
 - **Inside the horizon the probe warns nothing.** A report whose own call went unanswered, or was
-  rejected, still claims, and only its post can fail it. Past the horizon the report's own cause is
-  warned, once.
+  rejected, still claims. Past the horizon the report's own cause is warned, once.
 
 The silence therefore begins once the window has gone 3 minutes without answering, and the reaper
 detaches its panels once the worker's grace window has passed after that. A standby, a killed client

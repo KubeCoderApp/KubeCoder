@@ -249,9 +249,9 @@ under a live panel (the reporter reads each panel once and reuses what came back
 `ptyHost` is what parents that process — and no fake host establishes any of them.
 
 **The check:** with a session panel open, disconnect the window (close the local VS Code, or drop the
-network) and leave it disconnected for 4 minutes: the extension goes on claiming the panel until
-the window has gone 3 minutes without answering, and the worker waits out its 30 s grace after the
-last claim. From a pod shell, `kc session status <name>` must
+network) and leave it disconnected for 4 minutes: a dropped network leaves the extension claiming
+the panel until the window has gone 3 minutes without answering, and the worker waits out its 30 s
+grace after the last claim. From a pod shell, `kc session status <name>` must
 flip to `Not connected` and `kc session` in that session's directory must reconnect to it rather than
 create a duplicate. Reconnect the window: the panel is gone — that is the accepted cost — and
 reopening the session returns to the same conversation. Run it again with an **unclean**
