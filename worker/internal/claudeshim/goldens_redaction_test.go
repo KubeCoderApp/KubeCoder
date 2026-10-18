@@ -18,6 +18,10 @@ import (
 // redactedAttachments are the attachment types capture.sh blanks whole (its REDACTED_ATTACHMENTS).
 var redactedAttachments = map[string]bool{"prompt_snapshot": true, "session_context": true, "instructions": true}
 
+// redactedRecords are the request-snapshot record types capture.sh blanks the payload of, by the key
+// it sits under (its REDACTED_RECORDS).
+var redactedRecords = map[string]string{"api-request-shape": "shape", "api-request-blob": "message"}
+
 // connectorSynthetics pairs each prefix a connector reference carries with the only continuation the
 // redaction leaves after it: the synthetic, then a character no name continues with.
 var connectorSynthetics = []struct {
@@ -75,8 +79,8 @@ func eachObject(node any, visit func(map[string]any)) {
 }
 
 // accountContent reports what of the capture account a golden still carries: a connector reference
-// that does not continue as the synthetic, and a live value in a redacted attachment or in the
-// `rendered` prose its record repeats it as.
+// that does not continue as the synthetic, a live value in a redacted attachment or in the
+// `rendered` prose its record repeats it as, and a live value in a request-snapshot payload.
 func accountContent(text string, records []map[string]any) []string {
 	var found []string
 	for _, connector := range connectorSynthetics {
@@ -102,6 +106,12 @@ func accountContent(text string, records []map[string]any) []string {
 			if kind := recordString(attachment, "type"); redactedAttachments[kind] {
 				for _, value := range liveValues(object["rendered"]) {
 					found = append(found, fmt.Sprintf("a live value in a %s record's rendered prose: %.60v", kind, value))
+				}
+			}
+			kind := recordString(object, "type")
+			if payload, redacted := redactedRecords[kind]; redacted {
+				for _, value := range liveValues(object[payload]) {
+					found = append(found, fmt.Sprintf("a live value in a %s record's %s: %.60v", kind, payload, value))
 				}
 			}
 		})
@@ -151,6 +161,12 @@ func TestAccountContentCatchesWhatARedactionMisses(t *testing.T) {
 			`{"type":"attachment","attachment":{"type":"prompt_snapshot","tools":[{"strict":true}]}}`, true},
 		{"prose rendered from an instructions attachment",
 			`{"type":"attachment","attachment":{"type":"instructions","files":[]},"rendered":[{"content":"policy"}]}`, true},
+		{"the messages a request snapshot records",
+			`{"type":"api-request-blob","hash":"3d94","message":{"role":"user","content":[{"type":"text","text":"The user's email address is someone@example.com."}]}}`, true},
+		{"the system prompt a request snapshot records",
+			`{"type":"api-request-shape","shapeHash":"c063","shape":{"system":[{"type":"text","text":"You are Claude Code"}],"tools":[]}}`, true},
+		{"a blanked request snapshot",
+			`{"type":"api-request-blob","hash":"3d94","message":{"role":"","content":[{"type":"text","text":""}]}}`, false},
 		{"the synthetics, inside a sentence and out",
 			`{"type":"system","tools":["mcp__claude_ai_connector_01__tool_0001"],"message":"claude.ai connector 02 needs auth"}`, false},
 		{"a blanked attachment",

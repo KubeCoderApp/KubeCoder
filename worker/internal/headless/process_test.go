@@ -63,6 +63,7 @@ func argvWith(extra ...string) []string {
 		"--dangerously-skip-permissions",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
+		"--include-partial-messages",
 	}, extra...)
 }
 

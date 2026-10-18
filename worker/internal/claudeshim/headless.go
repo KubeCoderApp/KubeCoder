@@ -112,8 +112,10 @@ func (s *shim) turn(prompt string) (int, error) {
 	replace := newReplacer(events, s.sessionID, s.opts.Cwd, s.home)
 
 	answer := terminalResultText(events)
+	var echo *answerWriter
 	if script.echo {
 		answer = prompt
+		echo = &answerWriter{answer: answer, answered: map[string]bool{}}
 	}
 
 	before, after, err := s.transcriptTurn(prompt, answer, time.Now())
@@ -131,8 +133,8 @@ func (s *shim) turn(prompt string) (int, error) {
 			continue
 		}
 		event = replace.rewrite(event).(map[string]any)
-		if script.echo {
-			setAnswer(event, answer)
+		if echo != nil {
+			echo.rewrite(event)
 		}
 		if err := s.emit(event); err != nil {
 			return 0, err
@@ -179,13 +181,40 @@ func terminalResultText(events []map[string]any) string {
 	return answer
 }
 
-// setAnswer rewrites one replayed event's model answer: an assistant message's text blocks and a
-// result event's text.
-func setAnswer(event map[string]any, answer string) {
+// answerWriter rewrites one replayed turn's model answer into every event that carries it: an
+// assistant message's text blocks, a result event's text, and a text block's partial-message
+// deltas — the whole answer in the block's first `text_delta` and nothing in the rest, so the
+// deltas a reader concatenates add up to the same answer the assistant event carries.
+type answerWriter struct {
+	answer string
+
+	// answered is the current message's text blocks, by `index`, a delta has carried the answer into.
+	answered map[string]bool
+}
+
+func (w *answerWriter) rewrite(event map[string]any) {
 	switch recordString(event, "type") {
 	case "assistant":
-		setAssistantText(event, answer)
+		setAssistantText(event, w.answer)
 	case "result":
-		event["result"] = answer
+		event["result"] = w.answer
+	case "stream_event":
+		partial, _ := event["event"].(map[string]any)
+		switch recordString(partial, "type") {
+		case "message_start":
+			w.answered = map[string]bool{}
+		case "content_block_delta":
+			delta, _ := partial["delta"].(map[string]any)
+			if recordString(delta, "type") != "text_delta" {
+				return
+			}
+			index := fmt.Sprint(partial["index"])
+			if w.answered[index] {
+				delta["text"] = ""
+				return
+			}
+			delta["text"] = w.answer
+			w.answered[index] = true
+		}
 	}
 }

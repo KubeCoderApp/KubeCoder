@@ -159,7 +159,7 @@ func TestNudgeAnsweredWithTaskStop(t *testing.T) {
 	if !strings.Contains(warnings.String(), "headless turn resolved on the delivery quiet window") {
 		t.Error("the turn resolved without the quiet window's warning")
 	}
-	if condensed := logLines(logs); !strings.Contains(condensed, "[nudge]") || !strings.Contains(condensed, "t00000001 (python3 -c") {
+	if condensed := logLines(logs); !strings.Contains(condensed, "[nudge]") || !strings.Contains(condensed, "t00000001 (Sleep 200 seconds)") {
 		t.Errorf("the condensed log does not show the nudge naming t00000001:\n%s", condensed)
 	}
 	p.waitKilled(t)
@@ -183,11 +183,16 @@ func TestNudgeAnsweredWaiting(t *testing.T) {
 	if strings.Contains(warnings.String(), "quiet window") {
 		t.Error("the turn resolved on the quiet window, not on the delivery turn's result")
 	}
-	// The one wait armed after the nudge is the quiet window's between the kept task's completion and
-	// its delivery turn, which opened inside it.
+	// The waits armed after the nudge are the quiet window's between the kept task's completion and
+	// its delivery turn, which opened inside it — one per line read in between, and no nudge wait.
 	nextTimer(t, armed, deliveryQuietWindow)
-	if len(armed) != 0 || len(p.written) != 0 {
-		t.Errorf("%d more waits armed and %d more messages written after the nudge, want none", len(armed), len(p.written))
+	for len(armed) > 0 {
+		if timer := <-armed; timer.d != deliveryQuietWindow {
+			t.Errorf("a %s wait was armed after the nudge, want the delivery quiet window's only", timer.d)
+		}
+	}
+	if len(p.written) != 0 {
+		t.Errorf("%d more messages written after the nudge, want none", len(p.written))
 	}
 	p.waitKilled(t)
 }

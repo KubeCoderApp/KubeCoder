@@ -74,16 +74,36 @@ func requireMessages(t *testing.T, evs []Event, turn int, want []sentMessage) {
 	}
 }
 
-// resultTexts is every `result` event's text in a capture, in order.
+// resultTexts is every `result` event's text in a capture, in order, less the empty ones: a result
+// with no text settles no message.
 func resultTexts(t *testing.T, lines []string) []sentMessage {
 	t.Helper()
 	var texts []sentMessage
 	for _, line := range lines {
-		if obj, ok := parseObj(line); ok && getStr(obj, "type") == "result" {
+		if obj, ok := parseObj(line); ok && getStr(obj, "type") == "result" && getStr(obj, "result") != "" {
 			texts = append(texts, sentMessage{getStr(obj, "result"), true})
 		}
 	}
 	return texts
+}
+
+// assistantTextAt is the index of the main-thread assistant event carrying text, failing the test
+// when none does.
+func assistantTextAt(t *testing.T, lines []string, text string) int {
+	t.Helper()
+	for i, line := range lines {
+		obj, ok := parseObj(line)
+		if !ok || getStr(obj, "type") != "assistant" || getStr(obj, "parent_tool_use_id") != "" {
+			continue
+		}
+		for _, b := range getSlice(getMap(obj, "message"), "content") {
+			if block, _ := b.(map[string]any); getStr(block, "type") == "text" && getStr(block, "text") == text {
+				return i
+			}
+		}
+	}
+	t.Fatalf("no main-thread assistant event carries %q", text)
+	return -1
 }
 
 // frameIndex is the index of the first frame match accepts, failing the test when none does.
@@ -111,10 +131,11 @@ func TestMessageFramesFlagEveryResultTextFinal(t *testing.T) {
 	requireMessages(t, streamFrom(t, e, snap.Name, 0), 1, want)
 }
 
-// V12, V26: four sub-agents dispatched and their deliveries. Only the main thread's five messages
-// are framed, the sub-agents' own left out; "four dispatched" is held past the next message until
-// the result that trails both settles it, and the two trailing results settle the two messages in
-// the order they were written. A message whose text runs over several lines is one frame.
+// V12, V26: four sub-agents dispatched and their deliveries. Only the main thread's messages are
+// framed, one per result text — a delivery answered empty frames none — and the sub-agents' own are
+// left out; the dispatching message is held past the next message until the result that trails both
+// settles it, and the trailing results settle the two messages in the order they were written. A
+// message whose text runs over several lines is one frame.
 func TestMessageFramesWaitForATrailingResult(t *testing.T) {
 	e, sp := newTestEngine(t)
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
@@ -123,22 +144,26 @@ func TestMessageFramesWaitForATrailingResult(t *testing.T) {
 	driveCapture(t, e, sp, snap.Name, lines)
 	evs := streamFrom(t, e, snap.Name, 0)
 	want := resultTexts(t, lines)
-	if len(want) != 5 {
-		t.Fatalf("the capture holds %d results, want 5", len(want))
+	if len(want) < 2 {
+		t.Fatalf("the capture's results carry %d texts; the test means the dispatch's and a delivery's", len(want))
 	}
 	requireMessages(t, evs, 1, want)
-	if !strings.Contains(want[4].text, "\n") {
-		t.Fatalf("the last delivery's text %q is one line; the test means to frame a multi-line one", want[4].text)
+	if last := want[len(want)-1].text; !strings.Contains(last, "\n") {
+		t.Fatalf("the last delivery's text %q is one line; the test means to frame a multi-line one", last)
+	}
+	// The capture's shape the test means: the next message is written before the first result lands.
+	if written, settled := assistantTextAt(t, lines, want[1].text), firstResultAt(t, lines); written > settled {
+		t.Fatalf("the next message is written at event %d, after the first result at %d: no result trails it", written+1, settled+1)
 	}
 
-	dispatched := frameIndex(t, evs, "four dispatched frame", func(ev Event) bool {
-		return ev.Kind == EventMessage && ev.Message.Text == "four dispatched"
+	dispatched := frameIndex(t, evs, "dispatching message's frame", func(ev Event) bool {
+		return ev.Kind == EventMessage && ev.Message.Text == want[0].text
 	})
-	nextWritten := frameIndex(t, evs, "[text] line of the alpha delivery", func(ev Event) bool {
-		return ev.Kind == EventLog && strings.Contains(ev.Log.Line, `[text] Agent "Run alpha command"`)
+	nextWritten := frameIndex(t, evs, "[text] line of the next message", func(ev Event) bool {
+		return ev.Kind == EventLog && strings.Contains(ev.Log.Line, "[text] "+truncate(want[1].text, 80))
 	})
 	if dispatched < nextWritten {
-		t.Error("four dispatched was framed before the next message was written: its trailing result had not settled it")
+		t.Error("the dispatching message was framed before the next message was written: its trailing result had not settled it")
 	}
 }
 

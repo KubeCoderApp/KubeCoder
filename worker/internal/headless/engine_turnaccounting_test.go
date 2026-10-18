@@ -83,17 +83,27 @@ func TestTurnOutlivesFourDispatchedSubagents(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	_, result := driveCapture(t, e, sp, snap.Name, captureLines(t, claudeshim.GoldenHeadlessSubagents))
+	lines := captureLines(t, claudeshim.GoldenHeadlessSubagents)
+	_, result := driveCapture(t, e, sp, snap.Name, lines)
 	if result.Result == nil {
 		t.Fatal("the turn resolved with no result text")
 	}
-	want := strings.Join([]string{
-		"four dispatched",
-		`Agent "Run alpha command" completed: executed successfully with output "alpha".`,
-		`Agent "Run bravo command" completed: executed successfully with output "bravo".`,
-		`Agent "Run charlie command" completed: executed successfully with output "charlie".`,
-		"Agent \"Run delta command\" completed: executed successfully with output \"delta\".\n\nAll four sub-agents have now completed:\n- **alpha**: ✓ completed\n- **bravo**: ✓ completed\n- **charlie**: ✓ completed\n- **delta**: ✓ completed\n\nEach agent successfully slept for 6 seconds and printed its assigned word.",
-	}, "\n\n")
+	// The model's own result, then one delivery per sub-agent. The reply joins every text the five
+	// carry, in order — a delivery answered empty adds none — so it ends on the fourth delivery's.
+	var results []string
+	for _, line := range lines {
+		if obj, ok := parseObj(line); ok && getStr(obj, "type") == "result" {
+			results = append(results, getStr(obj, "result"))
+		}
+	}
+	if len(results) != 5 || results[4] == "" {
+		t.Fatalf("the capture's results are %q; the test means the model's own and four deliveries, the fourth with text", results)
+	}
+	var texts []string
+	for _, text := range resultTexts(t, lines) {
+		texts = append(texts, text.text)
+	}
+	want := strings.Join(texts, "\n\n")
 	if got := *result.Result; got != want {
 		t.Errorf("result = %q, want every delivery in order, ending on the fourth sub-agent's", got)
 	}

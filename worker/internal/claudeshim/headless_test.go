@@ -1,6 +1,8 @@
 package claudeshim
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,22 @@ func sessionIDOf(t *testing.T, events []map[string]any) string {
 		t.Fatalf("the init event carries no session_id")
 	}
 	return id
+}
+
+// textDeltas counts a stream's partial-message `text_delta` events and joins their text, which is
+// what a reader rendering the partial messages shows.
+func textDeltas(events []map[string]any) (int, string) {
+	var count int
+	var text strings.Builder
+	for _, event := range eventsOf(events, "stream_event", "") {
+		partial, _ := event["event"].(map[string]any)
+		delta, _ := partial["delta"].(map[string]any)
+		if recordString(partial, "type") == "content_block_delta" && recordString(delta, "type") == "text_delta" {
+			count++
+			text.WriteString(recordString(delta, "text"))
+		}
+	}
+	return count, text.String()
 }
 
 // TestHeadlessSuccessTurn drives one plain prompt: the captured successful turn replayed with this
@@ -50,6 +68,13 @@ func TestHeadlessSuccessTurn(t *testing.T) {
 	}
 	if got := assistantText(assistants[len(assistants)-1]); got != prompt {
 		t.Errorf("assistant text = %q, want the prompt echoed back", got)
+	}
+	deltas, streamed := textDeltas(events)
+	if deltas == 0 {
+		t.Error("the stream carries no text_delta: the captured partial messages are not replayed")
+	}
+	if streamed != prompt {
+		t.Errorf("the text deltas add up to %q, want the prompt echoed back", streamed)
 	}
 
 	results := eventsOf(events, "result", "")
@@ -94,6 +119,39 @@ func TestHeadlessSuccessTurn(t *testing.T) {
 	}
 	if time.Since(written) > time.Minute {
 		t.Errorf("the transcript's timestamp %q is not this turn's", stamp)
+	}
+}
+
+// TestAnswerWriterSplitDeltas: an answer the capture streamed in several deltas is echoed whole in
+// each text block's first delta and blanked in the rest, so the deltas still add up to the echoed
+// answer, block by block and message by message; a delta of another kind keeps its captured value.
+func TestAnswerWriterSplitDeltas(t *testing.T) {
+	partial := func(event string) map[string]any {
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(event), &decoded); err != nil {
+			t.Fatalf("decoding %s: %v", event, err)
+		}
+		return map[string]any{"type": "stream_event", "event": decoded}
+	}
+	stream := []map[string]any{
+		partial(`{"type":"message_start"}`),
+		partial(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello "}}`),
+		partial(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"from the capture"}}`),
+		partial(`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}`),
+		partial(`{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"again"}}`),
+		partial(`{"type":"message_start"}`),
+		partial(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"next message"}}`),
+	}
+	echo := &answerWriter{answer: "count the beans", answered: map[string]bool{}}
+	var got []string
+	for _, event := range stream {
+		echo.rewrite(event)
+		delta, _ := event["event"].(map[string]any)["delta"].(map[string]any)
+		got = append(got, recordString(delta, "text")+recordString(delta, "partial_json"))
+	}
+	want := []string{"", "count the beans", "", "{}", "count the beans", "", "count the beans"}
+	if !slices.Equal(got, want) {
+		t.Errorf("deltas = %q, want %q", got, want)
 	}
 }
 

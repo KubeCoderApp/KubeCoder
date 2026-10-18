@@ -73,6 +73,9 @@ const crossSessionRefusalSettings = `{"crossSessionInbound":"refuse","permission
 
 // buildArgv builds the `claude` command for a turn (port of _build_cmd). `--input-format
 // stream-json` is what keeps the process reading stdin instead of exiting after one turn.
+// `--include-partial-messages` adds the `stream_event` lines a raw-stream reader renders from; the
+// condensed log and the message lines are built without them. `--replay-user-messages` is never
+// passed, so stdout never echoes a sent prompt or the worker's nudge.
 // reasoningEffort maps to the installed binary's `--effort <level>` flag (verified against
 // `claude --help`, /home/ubuntu/.local/bin/claude, 2026-07-11 — the binary has no
 // `--reasoning-effort`; the `reasoningEffort` create field / `--reasoning-effort` CLI knob map here).
@@ -86,6 +89,7 @@ func buildArgv(opts argvOptions) []string {
 		"--dangerously-skip-permissions",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
+		"--include-partial-messages",
 	}
 	if opts.resume != "" {
 		argv = append(argv, "--resume", opts.resume)

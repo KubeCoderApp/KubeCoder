@@ -98,6 +98,7 @@ func TestArgvOutsideTheTablesRejected(t *testing.T) {
 		argv []string
 	}{
 		{"unknown flag", headlessArgv("--fast-mode")},
+		{"the user's messages replayed", headlessArgv("--replay-user-messages")},
 		{"unknown interactive flag", []string{"claude", "--dangerously-skip-permissions", "--continue"}},
 		{"joined value form", headlessArgv("--model=haiku")},
 		{"value flag with nothing after it", headlessArgv("--model")},

@@ -42,6 +42,7 @@ var argvTable = map[string]argvFlag{
 	"--dangerously-skip-permissions": {interactive: true, headless: true},
 	"--input-format":                 {value: true, headless: true},
 	"--output-format":                {value: true, headless: true},
+	"--include-partial-messages":     {headless: true},
 	"--resume":                       {value: true, interactive: true, headless: true},
 	"--agent":                        {value: true, headless: true},
 	"--model":                        {value: true, headless: true},

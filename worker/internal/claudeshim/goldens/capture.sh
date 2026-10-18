@@ -31,6 +31,10 @@ RAW="$CAPTURE_ROOT/raw"
 TMUX_SOCKET=claude-shim-capture
 TMUX_SESSION=claude-shim-capture
 
+# buildArgv's fixed list (worker/internal/headless/process.go), which every headless scenario runs.
+HEADLESS_ARGV=(--print --verbose --dangerously-skip-permissions --input-format stream-json
+  --output-format stream-json --include-partial-messages)
+
 # The refusal payload buildArgv passes as --settings on every headless turn
 # (worker/internal/headless/process.go, crossSessionRefusalSettings).
 REFUSAL_SETTINGS='{"crossSessionInbound":"refuse","permissions":{"deny":["ListAgents"]}}'
@@ -443,9 +447,7 @@ PY
 if wanted success; then
   envelope 'Reply with exactly: hello from the capture' > "$RAW/success.stdin"
   runClaude success "$RAW/success.stdin" \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   SUCCESS_SID="$(sessionIdOf "$RAW/success.jsonl")"
   [ -n "$SUCCESS_SID" ] || die "the successful turn emitted no session_id"
   cp "$(transcriptOf "$SUCCESS_SID")" "$RAW/success.transcript.jsonl"
@@ -457,9 +459,7 @@ fi
 if wanted error; then
   envelope 'hello' > "$RAW/error.stdin"
   runClaude error "$RAW/error.stdin" \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model no-such-model-xyz --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model no-such-model-xyz --settings "$REFUSAL_SETTINGS"
   [ "$(cat "$RAW/error.status")" = 1 ] || die "the error turn exited $(cat "$RAW/error.status"), expected 1"
 fi
 
@@ -473,9 +473,7 @@ fi
 if wanted task; then
   envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 6. Then wait for it to finish and tell me it is done. Do not use any other tool.' > "$RAW/task.stdin"
   runClaude task "$RAW/task.stdin" \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape task "$RAW/task.jsonl"
 fi
 
@@ -488,9 +486,7 @@ fi
 if wanted task_midturn; then
   envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, use the Bash tool four more times in sequence to run exactly: echo one, then echo two, then echo three, then echo four. Then reply with exactly: all five ran.' > "$RAW/task_midturn.stdin"
   runClaude task_midturn "$RAW/task_midturn.stdin" \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape task_midturn "$RAW/task_midturn.jsonl"
 fi
 
@@ -502,9 +498,7 @@ fi
 if wanted subagents; then
   envelope 'Use the Agent tool four times in a single message to dispatch four sub-agents at once. Give the four sub-agents exactly these prompts: "Run the Bash command: sleep 6; echo alpha", "Run the Bash command: sleep 6; echo bravo", "Run the Bash command: sleep 6; echo charlie", "Run the Bash command: sleep 6; echo delta". Do not wait for any of them to finish: end your turn immediately after dispatching all four, replying with exactly: four dispatched.' > "$RAW/subagents.stdin"
   runClaude subagents "$RAW/subagents.stdin" \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape subagents "$RAW/subagents.jsonl"
 fi
 
@@ -516,9 +510,7 @@ fi
 if wanted task_moved; then
   driveClaude task_moved hold 1 \
     "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(20)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. If you are later told that command finished, reply with the single word NOTED." \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape task_moved "$RAW/task_moved.jsonl"
 fi
 
@@ -529,9 +521,7 @@ fi
 if wanted task_absorbed; then
   driveClaude task_absorbed hold 1 \
     "Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, run one more Bash call, not in the background, with exactly: python3 -c 'import time; time.sleep(20)'; echo fg-done. When that call returns, reply with exactly: DONE." \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape task_absorbed "$RAW/task_absorbed.jsonl"
 fi
 
@@ -542,22 +532,18 @@ fi
 if wanted wakeup; then
   driveClaude wakeup hold 2 \
     "Use the ScheduleWakeup tool once, with delaySeconds set to 60 and the prompt: Reply with exactly: AWAKE. Then reply with exactly: SCHEDULED and end your turn." \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape wakeup "$RAW/wakeup.jsonl"
 fi
 
 # ---------------------------------------------------------------- 9. the nudge answered with TaskStop
 # Scenario 6's moved call on a command that outlasts the capture, whose output the model is told it
-# will not need. Its turn ends with the task running, drive.py writes the nudge, and the model stops
-# the task with TaskStop.
+# will not need and which it is told to stop once told it is still running. Its turn ends with the
+# task running, drive.py writes the nudge, and the model stops the task with TaskStop.
 if wanted nudge_taskstop; then
   driveClaude nudge_taskstop nudge 2 \
-    "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(200)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. You will not need that command's output." \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(200)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. You will not need that command's output: if you are later told it is still running, stop it with the TaskStop tool." \
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape nudge_taskstop "$RAW/nudge_taskstop.jsonl"
 fi
 
@@ -567,9 +553,7 @@ fi
 if wanted nudge_waiting; then
   driveClaude nudge_waiting nudge 2 \
     "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(45)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. That command must be allowed to finish: never stop it. If you are later told that command finished, reply with the single word NOTED." \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape nudge_waiting "$RAW/nudge_waiting.jsonl"
 fi
 
@@ -585,9 +569,7 @@ if wanted subagents_resumed; then
   printf '%s\n' CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 > "$RAW/subagents_resumed.env"
   driveClaude subagents_resumed hold 3 \
     "Make two Agent tool calls in a single message. The first with exactly these parameters: name \"alpha\", description \"alpha\", prompt \"Run the Bash command: sleep 5; echo alpha\", run_in_background true. The second with exactly these parameters: name \"bravo\", description \"bravo\", prompt \"Run the Bash command: sleep 15; echo bravo\", run_in_background true. Then end your turn at once, replying with exactly: DISPATCHED. You will be told when each agent finishes. The first time you are told alpha finished, call SendMessage with to set to alpha's agentId, the agentId value in alpha's Agent tool result and not the name alpha, and the message \"Without using any tool, write the whole numbers from 1 to 300 in words, one per line, and nothing else.\". The first time you are told bravo finished, call SendMessage with to set to exactly \"bravo\", the name and not an agentId, and the message \"Without using any tool, write the whole numbers from 1 to 300 in words, one per line, and nothing else.\". After each SendMessage, end your turn at once without waiting for that agent, replying with exactly: RESUMED. When you are told a resumed agent finished, reply with exactly: NOTED." \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$REFUSAL_SETTINGS"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
   assertShape subagents_resumed "$RAW/subagents_resumed.jsonl"
 fi
 
@@ -612,18 +594,14 @@ json.dump({"hooks": {ev: reg(ev) for ev in ("SessionStart", "UserPromptSubmit", 
 PY
   envelope 'Reply with exactly: hi' > "$RAW/hooks.stdin"
   runClaude hooks "$RAW/hooks.stdin" \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
   HOOKS_SID="$(sessionIdOf "$RAW/hooks.jsonl")"
   [ -n "$HOOKS_SID" ] || die "the hooks turn emitted no session_id"
   mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_startup.json"
   # The resume run is for the SessionStart hook's resume shape alone: stdin is closed immediately, so
   # the binary starts, fires the hooks and exits at EOF without calling a model.
   runClaude hooks_resume /dev/null \
-    --print --verbose --dangerously-skip-permissions \
-    --input-format stream-json --output-format stream-json \
-    --resume "$HOOKS_SID" --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
+    "${HEADLESS_ARGV[@]}" --resume "$HOOKS_SID" --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
   mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_resume.json"
 fi
 
@@ -720,7 +698,7 @@ SYNTHETIC_PID_DOMAIN = "linux:00000000000000000000000000000000:pid:[4026531836]"
 SYNTHETIC_TMUX = "claude-shim-capture:@0.%0"
 
 # ---------------------------------------------------------------- the redaction
-# The scrub's second rule, and the only one that changes what a record says. Three surfaces carry
+# The scrub's second rule, and the only one that changes what a record says. Four surfaces carry
 # content that belongs to the capture machine or to the capture account rather than to the binary,
 # and no worker parser reads any of it:
 #
@@ -728,6 +706,10 @@ SYNTHETIC_TMUX = "claude-shim-capture:@0.%0"
 #     own details, and the instruction files the machine's managed policy contributes. A record
 #     repeats its attachment as the prose the session actually read, so the payload and the
 #     `rendered` array beside it are blanked together;
+#   - the request snapshot a transcript records beside them: an api-request-shape record's `shape`
+#     (the system prompt and the tool schemas) and an api-request-blob record's `message` (the
+#     messages sent, which repeat the managed instructions and the account's details as the
+#     reminders the session read);
 #   - the account's connector inventory, in both shapes it occupies: the
 #     mcp__claude_ai_<connector>__<tool> names in an init record's tools[] and in a
 #     deferred_tools_delta attachment, and the "claude.ai <connector>" display names in
@@ -740,6 +722,8 @@ SYNTHETIC_TMUX = "claude-shim-capture:@0.%0"
 # init record is the one goldens_test.go's sub-agent ordering assertion requires inside the turn, and
 # a set that keeps every record it captured stays honest about what the binary emits.
 REDACTED_ATTACHMENTS = ("prompt_snapshot", "session_context", "instructions")
+# The request snapshot's records, by type, and the key each one's payload sits under.
+REDACTED_RECORDS = {"api-request-shape": "shape", "api-request-blob": "message"}
 # One connector map for the whole run rather than one per capture group — a connector is the same
 # connector in every capture — and both shapes go through it, so a tool name and the server entry it
 # belongs to still agree after the redaction.
@@ -802,6 +786,9 @@ def blankRedacted(node):
         rewritten = {key: blankRedacted(value) for key, value in node.items()}
         if rendersRedacted(node):
             rewritten["rendered"] = blanked(node["rendered"])
+        payload = REDACTED_RECORDS.get(node.get("type"))
+        if payload in node:
+            rewritten[payload] = blanked(node[payload])
         return rewritten
     if isinstance(node, list):
         return [blankRedacted(value) for value in node]
@@ -812,7 +799,8 @@ def blankAttachments(text):
     # captured with, which is what the identifier map alone rewrites.
     lines = text.split("\n")
     for i, line in enumerate(lines):
-        if not line.startswith("{") or not any(kind in line for kind in REDACTED_ATTACHMENTS):
+        kinds = REDACTED_ATTACHMENTS + tuple(REDACTED_RECORDS)
+        if not line.startswith("{") or not any(kind in line for kind in kinds):
             continue
         record = json.loads(line)
         rewritten = blankRedacted(record)
@@ -968,6 +956,12 @@ def verify(name, text):
                 if live:
                     raise SystemExit("%s still carries a rendered %s payload: %.60s"
                                      % (name, node["attachment"]["type"], live[0]))
+            payload = REDACTED_RECORDS.get(node.get("type"))
+            if payload in node:
+                live = liveValues(node[payload])
+                if live:
+                    raise SystemExit("%s still carries a live %s %s: %.60s"
+                                     % (name, node["type"], payload, live[0]))
 
 for name, text in goldens.items():
     verify(name, text)
@@ -1061,6 +1055,8 @@ provenance = {
         "connector": "the account's connector inventory: a server's display name becomes 'connector <NN>', a tool name it contributes 'tool_<NNNN>'",
         "homePath": "the capture machine's home, where no HOME override reached it, becomes " + captureHome,
         "redactedAttachments": "%s payloads blanked, the records kept" % ", ".join(REDACTED_ATTACHMENTS),
+        "redactedRecords": "%s blanked, the records kept" % ", ".join(
+            "%s %s" % (kind, payload) for kind, payload in REDACTED_RECORDS.items()),
     },
     "captures": [
         dict(stamp, golden=g, run=r, note=n, argv=argvOf(r), exitStatus=statusOf(r), stdin=stdinOf(r), **envOf(r))
