@@ -123,9 +123,10 @@ unprompted behaviour on the same footing, in the environments that render it):
   never the host-only `send_message` script, which does not exist in a pod. Mechanism and trigger rule
   are stated together: an agent that knows *how* to notify but not *when* either never notifies or spams.
 - **`## Sub-agents`** — delegation as a **standing instruction**, worded to override the stock refusal
-  to spawn an agent unasked, plus the one agent that needs a prompt shape (`kubecoder:file-editor`) and
-  the review-the-diff pass that closes it. It reaches every session in every repo from here, which no
-  per-repo or per-role file does.
+  to spawn an agent unasked, plus how a sub-agent's findings come back (its final message, never a
+  report file, which Claude Code refuses a sub-agent's write of), the one agent that needs a prompt
+  shape (`kubecoder:file-editor`) and the review-the-diff pass that closes it. It reaches every session
+  in every repo from here, which no per-repo or per-role file does.
 - **`## Waiting on work`** — how to wait for work that reports back: a backgrounded command and a
   dispatched sub-agent both re-invoke the session when they finish, so ending the turn *is* the wait
   — headless exactly as interactive, which the headless engine's stdin-open turn (`turn.go`'s
