@@ -436,6 +436,18 @@ func TestWaitingOnWork(t *testing.T) {
 		if !strings.Contains(out, "pgrep -f") {
 			t.Errorf("pgrep self-match warning missing (ctx %+v)", ctx)
 		}
+		// The reader the first paragraph does not fit: a sub-agent's ended turn is its report.
+		for _, want := range []string{
+			"A sub-agent waits in the foreground.",
+			"Its ended turn is its report",
+			"the WAITING nudge never reaches it",
+			"in the foreground under `timeout(1)`",
+			"10-minute cap",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("sub-agent foreground rule missing %q (ctx %+v)", want, ctx)
+			}
+		}
 	}
 }
 

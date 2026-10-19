@@ -141,7 +141,10 @@ unprompted behaviour on the same footing, in the environments that render it):
   pid — and is what keeps the ban from being improvised around: a prohibition with no legitimate wait
   beside it is how the `pgrep -f` self-match spin got written. The first is a **category** rather
   than a command name — which waiters an environment has is its own configuration — while `kill -0`
-  needs nothing and is true everywhere. This is the **single** copy of a rule that used to be
+  needs nothing and is true everywhere. The fourth paragraph is for the reader the first does not fit,
+  a sub-agent: its ended turn is its report and the WAITING nudge never reaches it, so it runs a long
+  command in the foreground under `timeout(1)` rather than fall back, as one with a backgrounded
+  Playwright run did, on the hand-built waiter the third paragraph forbids. This is the **single** copy of a rule that used to be
   restated in four places across this repo and the dev plugin, none of which covered sub-agents —
   `render_test.go`'s `TestWaitingOnWork` is what those out-of-repo readers now lean on.
 - **`## Tooling`** (D187) — a few fixed lines naming the commands that wrap the environment (`kc`,

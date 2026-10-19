@@ -138,6 +138,11 @@ Only work the harness cannot notify you about is waited on by hand: a purpose-bu
 in your own command line — the guard matches the polling shell itself, can never go false, and
 spins forever.
 
+**A sub-agent waits in the foreground.** Its ended turn is its report to whoever dispatched it,
+and the WAITING nudge never reaches it: ended on backgrounded work, it hands back an interim
+message as its findings. A sub-agent runs a long command in the foreground under `timeout(1)`,
+sized within the Bash tool's 10-minute cap.
+
 ## Tooling
 
 These commands wrap this environment:
