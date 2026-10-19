@@ -15,9 +15,11 @@ pass-through, the four unexposed ones absent from the schema), the opt-in **conv
 guard** (every handle-taking tool refuses a handle that now names another conversation — or none —
 before it acts), the **headless-only guard**
 (the drive tools reject an interactive session), and the **long-poll
-streaming consumer** (SSE ``log``* / ``message``* → ``result`` → ``{turn, state, text}``, ``text``
-the current turn's messages; ``incomplete`` → running; a large ``waitMs`` forwarded; the dedicated
-streaming client, not the buffered one). Polling-only: no notification tool is registered.
+streaming consumer** (SSE ``log``* / ``message``* → ``result`` →
+``{turn, state, text, conversation_id}``, ``text`` the current turn's messages and
+``conversation_id`` read again after the stream, the guard's id standing when that read fails;
+``incomplete`` → running; a large ``waitMs`` forwarded; the dedicated streaming client, not the
+buffered one). Polling-only: no notification tool is registered.
 """
 
 from __future__ import annotations
@@ -1239,7 +1241,12 @@ def test_get_session_response_maps_result_done_and_forwards_the_shared_budget() 
 
     result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
 
-    assert result.structuredContent == {"turn": 3, "state": "done", "text": "here you go"}
+    assert result.structuredContent == {
+        "turn": 3,
+        "state": "done",
+        "text": "here you go",
+        "conversation_id": None,
+    }
     resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
     # The adapter's one wait budget (slice 216), shared with the env tools' `wait`: 15 minutes.
     assert resp_req["params"]["waitMs"] == str(WAIT_MS_DEFAULT)
@@ -1328,6 +1335,7 @@ def test_get_session_response_text_is_the_turns_messages_in_stream_order() -> No
         "state": "done",
         "text": "Looking at the failing test.\nIt reads a stale fixture."
         "\n\n---\n\nFixed the fixture.\n\n---\n\nThe suite is green.",
+        "conversation_id": None,
     }
 
 
@@ -1349,6 +1357,7 @@ def test_get_session_response_running_carries_the_in_flight_turns_messages_so_fa
         "turn": None,
         "state": "running",
         "text": "Dispatched four agents.\n\n---\n\nTwo are back.",
+        "conversation_id": None,
     }
     resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
     assert "offset" not in resp_req["params"]
@@ -1365,7 +1374,12 @@ def test_get_session_response_running_shows_no_earlier_turn_before_the_first_mes
 
     result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
 
-    assert result.structuredContent == {"turn": None, "state": "running", "text": None}
+    assert result.structuredContent == {
+        "turn": None,
+        "state": "running",
+        "text": None,
+        "conversation_id": None,
+    }
 
 
 def test_get_session_response_a_stream_ending_short_keeps_the_messages_read() -> None:
@@ -1375,7 +1389,12 @@ def test_get_session_response_a_stream_ending_short_keeps_the_messages_read() ->
 
     result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
 
-    assert result.structuredContent == {"turn": None, "state": "running", "text": "On it."}
+    assert result.structuredContent == {
+        "turn": None,
+        "state": "running",
+        "text": "On it.",
+        "conversation_id": None,
+    }
 
 
 def test_get_session_response_result_text_no_message_carries_closes_the_text() -> None:
@@ -1400,7 +1419,12 @@ def test_get_session_response_result_text_no_message_carries_closes_the_text() -
 
         result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
 
-        assert result.structuredContent == {"turn": 4, "state": state, "text": text}, state
+        assert result.structuredContent == {
+            "turn": 4,
+            "state": state,
+            "text": text,
+            "conversation_id": None,
+        }, state
 
 
 def test_get_session_response_a_result_without_text_after_messages_adds_nothing() -> None:
@@ -1417,6 +1441,7 @@ def test_get_session_response_a_result_without_text_after_messages_adds_nothing(
         "turn": 5,
         "state": "interrupted",
         "text": "Checking the queue.",
+        "conversation_id": None,
     }
 
 
@@ -1436,7 +1461,12 @@ def test_get_session_response_reads_a_message_whose_text_holds_a_unicode_line_br
 
     result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
 
-    assert result.structuredContent == {"turn": 2, "state": "done", "text": "Read it\u0085again."}
+    assert result.structuredContent == {
+        "turn": 2,
+        "state": "done",
+        "text": "Read it\u0085again.",
+        "conversation_id": None,
+    }
 
 
 def test_get_session_response_reads_a_stream_that_arrives_in_small_reads() -> None:
@@ -1468,7 +1498,99 @@ def test_get_session_response_reads_a_stream_that_arrives_in_small_reads() -> No
             "turn": 2,
             "state": "done",
             "text": "Reading the caf\u00e9\u0085 fixture.\n\n---\n\nIt holds\u0085two lines.",
+            "conversation_id": None,
         }, size
+
+
+def _response_context_reading(statuses: list[httpx.Response], sse_bytes: bytes, status_seen: list):
+    """A response context whose status GETs are answered in order — the guard's read, then the read
+    after the stream — each one recorded in ``status_seen``."""
+    pending = list(statuses)
+
+    def default(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("GET", STATUS_PATH)
+        status_seen.append(dict(request.url.params))
+        return pending.pop(0)
+
+    stream = _route(
+        [],
+        {
+            ("GET", RESPONSE_PATH): httpx.Response(
+                200, content=sse_bytes, headers={"content-type": "text/event-stream"}
+            )
+        },
+    )
+    return make_context(default, stream_handler=stream)
+
+
+def test_get_session_response_carries_the_conversation_read_after_the_stream() -> None:
+    # The guard's snapshot is taken before the turn's output arrives: a fresh session's first turn
+    # mints its id after it, and a `/clear` re-mints it. The reply carries the later read's id.
+    body = sse(
+        message("Done.", turn=1, offset=30, final=True),
+        ("result", {"turn": 1, "result": "Done."}),
+    )
+    for before, after in [(None, "conv-1"), ("conv-old", "conv-new")]:
+        status_seen: list = []
+        statuses = [
+            httpx.Response(200, json=snapshot_json(status="busy", turn=0, sessionId=before)),
+            httpx.Response(200, json=snapshot_json(status="idle", turn=1, sessionId=after)),
+        ]
+        context = _response_context_reading(statuses, body, status_seen)
+
+        result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+        assert result.structuredContent == {
+            "turn": 1,
+            "state": "done",
+            "text": "Done.",
+            "conversation_id": after,
+        }, before
+        assert len(status_seen) == 2, before
+
+
+def test_get_session_response_running_carries_the_conversation_the_read_gives() -> None:
+    for held in ["conv-1", None]:
+        snap = snapshot_json(status="busy", turn=0, sessionId=held)
+        context = _response_context(sse(("incomplete", "busy")), [], snap=snap)
+
+        result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+        assert result.structuredContent == {
+            "turn": None,
+            "state": "running",
+            "text": None,
+            "conversation_id": held,
+        }, held
+
+
+def test_get_session_response_keeps_the_turn_when_the_read_after_the_stream_fails() -> None:
+    # The reply carries the turn's text; a failed lookup falls back to the guard's id rather than
+    # turning the whole reply into an error.
+    unreachable = httpx.Response(
+        502,
+        json={"type": "worker-unreachable", "title": "Worker unreachable", "status": 502},
+        headers={"content-type": "application/problem+json"},
+    )
+    statuses = [
+        httpx.Response(200, json=snapshot_json(status="busy", turn=2, sessionId="conv-1")),
+        unreachable,
+    ]
+    body = sse(
+        message("Shipped.", turn=3, offset=40, final=True),
+        ("result", {"turn": 3, "result": "Shipped."}),
+    )
+    context = _response_context_reading(statuses, body, [])
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.isError is False
+    assert result.structuredContent == {
+        "turn": 3,
+        "state": "done",
+        "text": "Shipped.",
+        "conversation_id": "conv-1",
+    }
 
 
 def test_get_session_response_describes_what_text_holds() -> None:  # D265

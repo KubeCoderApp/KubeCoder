@@ -261,7 +261,7 @@ neither are the output tails under passing commands or the footer naming the run
 | `get_session` | one session's whole state — those fields and more, below — with an optional wake-on-idle wait (`wait_ms`, **capped at 10 s**) |
 | `end_session` | end either kind; ending one that is already gone succeeds |
 | `send_session_message` | send a prompt to an idle headless session |
-| `get_session_response` | fetch the turn's answer (a long-poll — see below) |
+| `get_session_response` | fetch the turn's answer and the session's `conversation_id` (a long-poll — see below) |
 | `get_session_log` | the condensed activity log, whole or the first/last N lines |
 | `interrupt_session` | stop the in-flight turn; the session stays alive |
 
@@ -272,11 +272,11 @@ Conventions for writing a session client:
   `conversation_id`.
 - **`conversation_id` is Claude's own id for the conversation behind a headless session**, and it is
   what carries work across a pod restart: the session does not survive one, the conversation does.
-  Read it from `list_sessions` or `get_session` — it is null for an interactive session, and for a
-  headless one that has neither resumed a conversation nor been sent a prompt — and hand it to
-  `start_headless_session` as `resume` to pick that conversation back up, history intact. Re-read it
-  when you need it rather than storing it once: a `/clear` in the session starts a new conversation,
-  with a new id.
+  Read it from `list_sessions`, `get_session` or any `get_session_response` reply — it is null for
+  an interactive session, and for a headless one that has neither resumed a conversation nor begun
+  its first turn — and hand it to `start_headless_session` as `resume` to pick that conversation
+  back up, history intact. Re-read it when you need it rather than storing it once: a `/clear` in
+  the session starts a new conversation, with a new id.
 - **Say which conversation you meant, and a stale handle is caught.** Every tool that takes a
   `session_id` also takes `expect_conversation_id`. Pass the `conversation_id` you last read, and the
   call is refused — having done nothing — if that handle now names a different conversation, or one
@@ -329,8 +329,10 @@ Conventions for writing a session client:
   the connection open until the turn completes, on the same budget the environment waits take: a
   `wait_ms` defaulting to **15 minutes**, capped at **60**, an over-long ask cut to the cap. So the
   ordinary pattern is send → one `get_session_response` call → the whole answer. It returns
-  `{turn, state, text}` with `state` one of `done`, `error` or `interrupted` — or `running`,
-  meaning the budget expired before the turn finished: call it again.
+  `{turn, state, text, conversation_id}` with `state` one of `done`, `error` or `interrupted` — or
+  `running`, meaning the budget expired before the turn finished: call it again. Every reply,
+  `running` included, carries the session's `conversation_id` as it stands at that moment, so a
+  client that only sends and polls already holds what it needs to resume after a restart.
 - **`text` is every message of the turn.** Claude writes as it works — a line before it runs a
   command, a summary when it is done — and `text` holds each of those messages whole, in the order
   written, the answer among them, separated by a line holding only `---` with a blank line either
@@ -421,8 +423,9 @@ So size a wait as though it holds the caller for the whole time. In most automat
 A restart takes the pod down and every session in it with it; the conversations survive, the sessions
 do not ([what survives a pod restart](../behavior/sessions.md#what-survives-a-pod-restart)). Carrying
 a headless session across one is four calls: read the session's `conversation_id` while the
-environment is still up, call `restart_environment` with `wait: settled`, create a new headless
-session with `resume` set to that id, and send it `continue`.
+environment is still up — the last `get_session_response` reply already carries it — call
+`restart_environment` with `wait: settled`, create a new headless session with `resume` set to that
+id, and send it `continue`.
 
 A tool error along the way names its cause, as
 `controller rejected the request [<reason>, status <code>]`. Three reasons matter here, and it is the

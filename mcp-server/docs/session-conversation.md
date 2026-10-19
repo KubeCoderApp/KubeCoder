@@ -14,9 +14,17 @@ place of it. `list_sessions` reads it off `SessionView.session_id` and `get_sess
 disagree ([the wire field](../../docs/api/worker-api.md#status-snapshot-shape-both-kinds)). It is
 `None` for an interactive session, and for a headless one bound to no conversation yet.
 
-Both readers carry it on **every** call rather than at create only, which is what makes it usable: a
-`/clear` inside the session mints a new conversation, so a caller's stored id goes stale in place
-and re-reading is the only way to notice.
+`get_session_response` carries the same field on every reply, `running` included, so a driver that
+only sends and polls holds the id without an extra call — and still holds it when a pod restart
+empties the registry before its next poll. The tool reads the status a second time once the stream
+ends rather than reusing the guard's snapshot, which predates the turn's output: a fresh session's
+first turn mints its id only as that output arrives, and a `/clear` re-mints it the same way. When
+that second read fails, the guard snapshot's id stands, because the reply carries the turn's text
+and a failed lookup must not cost the caller that.
+
+All three readers carry it on **every** call rather than at create only, which is what makes it
+usable: a `/clear` inside the session mints a new conversation, so a caller's stored id goes stale
+in place and re-reading is the only way to notice.
 
 ## Carrying it on: `resume`
 
@@ -28,7 +36,8 @@ turn runs.
 
 Neither start verb returns the conversation id: `start_session` returns the handle alone, and
 `start_headless_session` the handle with the agent and model it launched with. A caller that passed
-`resume` already holds the conversation id, and one that did not has none to be told yet.
+`resume` already holds the conversation id, and one that did not has none to be told yet — its
+first turn's `get_session_response` reply carries it.
 
 ## Asserting it: `expect_conversation_id`
 

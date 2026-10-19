@@ -24,13 +24,14 @@ which is the conversation the session is bound to — the ``resume`` id when one
 until the first turn mints one); each ``list_sessions`` entry's ``session_id`` is the view's
 ``name``.
 
-**The conversation id (slice 215).** ``list_sessions`` and ``get_session`` carry that conversation
-as ``conversation_id``, **beside** the handle and never in place of it. It is headless-only and
-absent until the session's first turn mints one, unless the create passed ``resume``, which binds it
-from create. ``start_headless_session`` takes it back as ``resume`` to carry a conversation on — the
-transcripts it resumes live on the env's persistent home, so a conversation outlives the pod that
-ran it, while the headless registry does not (D149). A ``/clear`` re-mints the id, which is why it
-is readable at any time rather than once at create.
+**The conversation id (slice 215).** ``list_sessions``, ``get_session`` and every
+``get_session_response`` reply carry that conversation as ``conversation_id``, **beside** the handle
+and never in place of it; the reply's lets a driver that only sends and polls hold it without an
+extra call. It is headless-only and absent until the session's first turn mints one, unless the
+create passed ``resume``, which binds it from create. ``start_headless_session`` takes it back as
+``resume`` to carry a conversation on — the transcripts it resumes live on the env's persistent
+home, so a conversation outlives the pod that ran it, while the headless registry does not (D149).
+A ``/clear`` re-mints the id, which is why it is readable at any time rather than once at create.
 
 **The conversation guard (slice 215).** Every handle-taking tool takes an optional
 ``expect_conversation_id`` — the conversation the caller believes the handle names. It is checked
@@ -66,7 +67,7 @@ from pydantic import BaseModel, Field
 from kubecoder_contracts import MessageEvent, SessionMode, SessionState, StatusSnapshot
 
 from ..context import AdapterContext
-from ..controller_client import ControllerClient
+from ..controller_client import ControllerClient, ControllerError
 from ..waits import WAIT_MS_DEFAULT, WAIT_MS_MAX, clamp_wait_ms
 from .environment import Env
 from .errors import call_controller
@@ -122,10 +123,10 @@ StartResume = Annotated[
     str | None,
     Field(
         description="Optional Claude conversation to resume — a `conversation_id` read from "
-        "`get_session` or `list_sessions`. The new session picks that conversation up with its "
-        "history intact instead of starting fresh, which is how work is carried across a pod "
-        "restart: the transcript lives on the env's persistent home, but the session registry does "
-        "not survive the restart. Absent ⇒ a fresh conversation."
+        "`get_session`, `list_sessions` or a `get_session_response` reply. The new session picks "
+        "that conversation up with its history intact instead of starting fresh, which is how work "
+        "is carried across a pod restart: the transcript lives on the env's persistent home, but "
+        "the session registry does not survive the restart. Absent ⇒ a fresh conversation."
     ),
 ]
 StartAgent = Annotated[
@@ -227,11 +228,14 @@ class SessionResponse(BaseModel):
     """The ``get_session_response`` outcome. ``state`` ∈ ``running | done | error | interrupted``;
     ``running`` = the bounded wait expired (or the stream ended) with no terminal result, so
     re-poll, and ``turn`` is ``None``. ``text`` is the turn's messages so far, sections joined by
-    :data:`MESSAGE_SEPARATOR` — ``None`` when there are none."""
+    :data:`MESSAGE_SEPARATOR` — ``None`` when there are none. ``conversation_id`` is the
+    ``SessionInfo`` field as it stands when the reply is made, ``None`` while the session is bound
+    to none."""
 
     turn: int | None
     state: str
     text: str | None
+    conversation_id: str | None
 
 
 class SessionLog(BaseModel):
@@ -363,6 +367,21 @@ async def _require_headless(
     return snapshot
 
 
+async def _conversation_after_read(
+    controller: ControllerClient, env: str, session_id: str, before: StatusSnapshot
+) -> str | None:
+    """The conversation ``session_id`` is bound to once its response stream has been read. The
+    guard's snapshot is too early for that: a fresh session's first turn mints its id only as the
+    turn's output arrives, and a ``/clear`` re-mints it mid-stream. So the status is read again;
+    when that read fails, the guard snapshot's id stands, because the reply carries the turn's text
+    and a failed lookup must not cost the caller that."""
+    try:
+        snapshot = await controller.get_session_status(env, session_id, None)
+    except ControllerError:
+        return before.session_id
+    return snapshot.session_id
+
+
 # Joins the sections of get_session_response's `text`. The worker's own reply join — the result
 # frame's text, `kc session send`'s stdout — is a bare blank line (RESULT_JOIN).
 MESSAGE_SEPARATOR = "\n\n---\n\n"
@@ -418,14 +437,15 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
     ) -> HeadlessStartResult:
         """Launch a **headless** (non-interactive) Claude session, driven programmatically via the
         drive tools. Give `project` OR `cwd` to pick the launch directory, or neither for the env's
-        root; passing both is an error. Give `resume` — a `conversation_id` from `get_session` or
-        `list_sessions` — to carry that conversation on instead of starting a fresh one; that is how
-        work survives a pod restart, which drops the session but not the transcript. Give `agent`,
-        `model` and `reasoning_effort` to choose what the session drives with — an absent one is
-        left to Claude's own configuration in the environment — and `env_vars` to hand its `claude`
-        process environment variables, which default to none. Returns
-        `{session_id, agent, model}`: the session handle, and the agent and model it was launched
-        with — null for one you did not pass, meaning Claude's own default in that environment."""
+        root; passing both is an error. Give `resume` — a `conversation_id` from `get_session`,
+        `list_sessions` or a `get_session_response` reply — to carry that conversation on instead
+        of starting a fresh one; that is how work survives a pod restart, which drops the session
+        but not the transcript. Give `agent`, `model` and `reasoning_effort` to choose what the
+        session drives with — an absent one is left to Claude's own configuration in the
+        environment — and `env_vars` to hand its `claude` process environment variables, which
+        default to none. Returns `{session_id, agent, model}`: the session handle, and the agent
+        and model it was launched with — null for one you did not pass, meaning
+        Claude's own default in that environment."""
         resolved = await _resolve_cwd(controller, env, project, cwd)
         snapshot = await call_controller(
             controller.create_headless_session(
@@ -561,26 +581,32 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
     ) -> SessionResponse:
         """Fetch the response for the current message — the **sole** delivery path (polling only).
         Long-polls: with a large `wait_ms` one call returns the whole turn. Returns
-        `{turn, state, text}`, `state` ∈ `running | done | error | interrupted` (`running` = the
-        wait expired with no terminal result — re-poll; `turn` is then null). `text` is every
-        message the session wrote in the current turn, the intermediate ones and the reply alike,
-        in order, separated by `\\n\\n---\\n\\n`; null when there is none. Several sections mean
-        several messages, and more than one can be a reply when the session backgrounded work —
-        only `state` says the turn is over. On `running` it holds the messages so far, and a
-        re-poll returns them all again. A turn that ended with text no message carried, such as
-        why it failed, ends `text` with that as its own section. Headless-only; errors on an
-        interactive session."""
+        `{turn, state, text, conversation_id}`, `state` ∈ `running | done | error | interrupted`
+        (`running` = the wait expired with no terminal result — re-poll; `turn` is then null).
+        `text` is every message the session wrote in the current turn, the intermediate ones and
+        the reply alike, in order, separated by `\\n\\n---\\n\\n`; null when there is none.
+        Several sections mean several messages, and more than one can be a reply when the session
+        backgrounded work — only `state` says the turn is over. On `running` it holds the messages
+        so far, and a re-poll returns them all again. A turn that ended with text no message
+        carried, such as why it failed, ends `text` with that as its own section.
+        `conversation_id` is the Claude conversation the session is bound to as the reply is made —
+        hand it to `start_headless_session` as `resume` to carry the conversation on when a pod
+        restart drops the session; it is null until the session's first turn mints one, so a
+        `running` reply can carry null. Headless-only; errors on an interactive session."""
         snapshot = await _require_headless(controller, env, session_id, expect_conversation_id)
         read = await call_controller(
             stream_controller.stream_session_response(env, session_id, clamp_wait_ms(wait_ms), None)
         )
+        conversation_id = await _conversation_after_read(controller, env, session_id, snapshot)
         result = read.result
         if result is None:
             # A headless snapshot always carries `turn`, the count of turns finished when it was
             # read; the stream is read after it, so the turn in flight is the next one.
             assert snapshot.turn is not None
             text = _turn_text(read.messages, snapshot.turn + 1, None)
-            return SessionResponse(turn=None, state="running", text=text)
+            return SessionResponse(
+                turn=None, state="running", text=text, conversation_id=conversation_id
+            )
         if result.interrupted:
             state = "interrupted"
         elif result.is_error:
@@ -588,7 +614,9 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         else:
             state = "done"
         text = _turn_text(read.messages, result.turn, result.result)
-        return SessionResponse(turn=result.turn, state=state, text=text)
+        return SessionResponse(
+            turn=result.turn, state=state, text=text, conversation_id=conversation_id
+        )
 
     @mcp.tool()
     async def get_session_log(
