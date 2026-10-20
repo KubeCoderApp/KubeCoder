@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
 )
 
 // oneReadReader returns its whole payload in a SINGLE Read, then EOF — the R-047 scenario where one
@@ -160,7 +162,7 @@ func TestCrossSessionRefusalPayload(t *testing.T) {
 func TestBuildEnvDropsClaudeCode(t *testing.T) {
 	t.Setenv("CLAUDECODE", "1")
 	t.Setenv("KUBECODER_KEEPME", "yes")
-	env := buildEnv(nil)
+	env := buildEnv(envOptions{})
 	if n := envCount(env, "CLAUDECODE"); n != 0 {
 		t.Errorf("buildEnv leaked CLAUDECODE %d times, want 0", n)
 	}
@@ -176,7 +178,7 @@ func TestBuildEnvMergesPassthrough(t *testing.T) {
 	t.Setenv("CLAUDECODE", "1")
 	t.Setenv("SHARED", "inherited")
 	t.Setenv("KUBECODER_KEEPME", "yes")
-	env := buildEnv([]string{"SHARED=passthrough", "NEWVAR=added", "CLAUDECODE=nope"})
+	env := buildEnv(envOptions{passthrough: []string{"SHARED=passthrough", "NEWVAR=added", "CLAUDECODE=nope"}})
 
 	assertEnvOnce(t, env, "SHARED", "passthrough") // pass-through wins, exactly once
 	assertEnvOnce(t, env, "NEWVAR", "added")       // pass-through-only NAME added
@@ -189,9 +191,34 @@ func TestBuildEnvMergesPassthrough(t *testing.T) {
 // TestBuildEnvPassthroughEmptyAndDupNames covers an empty VALUE (`NAME=`) and a duplicate NAME across
 // two pass-through tokens (later wins), each resolving to exactly one entry.
 func TestBuildEnvPassthroughEmptyAndDupNames(t *testing.T) {
-	env := buildEnv([]string{"EMPTY=", "DUP=first", "DUP=second"})
+	env := buildEnv(envOptions{passthrough: []string{"EMPTY=", "DUP=first", "DUP=second"}})
 	assertEnvOnce(t, env, "EMPTY", "")
 	assertEnvOnce(t, env, "DUP", "second")
+}
+
+// TestBuildEnvDisableFleetAdminStripsTheCredential: under disableFleetAdmin the fleet adapter's
+// endpoint and bearer are gone whichever source carries them — the inherited pod env or a
+// pass-through — while every other KUBECODER_ variable stays; without it both stay as inherited.
+func TestBuildEnvDisableFleetAdminStripsTheCredential(t *testing.T) {
+	t.Setenv(fleetmcp.URLEnvVar, "http://adapter")
+	t.Setenv(fleetmcp.TokenEnvVar, "bearer")
+	t.Setenv("KUBECODER_KEEPME", "yes")
+
+	kept := buildEnv(envOptions{})
+	assertEnvOnce(t, kept, fleetmcp.URLEnvVar, "http://adapter")
+	assertEnvOnce(t, kept, fleetmcp.TokenEnvVar, "bearer")
+
+	env := buildEnv(envOptions{
+		passthrough:       []string{fleetmcp.TokenEnvVar + "=forged", "NEWVAR=added"},
+		disableFleetAdmin: true,
+	})
+	for _, name := range []string{fleetmcp.URLEnvVar, fleetmcp.TokenEnvVar} {
+		if n := envCount(env, name); n != 0 {
+			t.Errorf("%s present %d times under disableFleetAdmin, want 0", name, n)
+		}
+	}
+	assertEnvOnce(t, env, "KUBECODER_KEEPME", "yes")
+	assertEnvOnce(t, env, "NEWVAR", "added")
 }
 
 // envCount returns how many entries in env carry NAME (i.e. `NAME=...`).

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
 )
 
 // process is a running `claude` subprocess the engine drives for one turn: a raw-stdout line stream,
@@ -124,19 +126,37 @@ func buildArgv(opts argvOptions) []string {
 // for this one name.
 const claudeCodeVar = "CLAUDECODE"
 
+// envOptions are the per-session knobs a turn's environment carries. Like argvOptions, the engine
+// fills it from the session state at every spawn.
+type envOptions struct {
+	// passthrough is the create-supplied NAME=VALUE list.
+	passthrough []string
+
+	// disableFleetAdmin strips the fleet adapter's endpoint and bearer, so a turn of a session that
+	// gave the fleet tools up holds no credential to reach the adapter by hand either.
+	disableFleetAdmin bool
+}
+
 // buildEnv is the spawned process environment (port of _build_env): the worker's own environment with
 // the create-supplied pass-through NAME=VALUE entries merged ON TOP — a pass-through NAME wins over an
 // inherited same-name var — de-duplicated so each NAME appears exactly once (Unix getenv resolves the
-// FIRST match, so a leftover `NAME=inherited` beside `NAME=passthrough` would invert the precedence),
-// and CLAUDECODE always stripped regardless of source. The pass-through is unrestricted (no NAME
-// allow/denylist); CLAUDECODE is the sole carve-out. Called at every turn's spawn, so the merge is
-// re-applied per turn rather than cached.
-func buildEnv(passthrough []string) []string {
+// FIRST match, so a leftover `NAME=inherited` beside `NAME=passthrough` would invert the precedence).
+// CLAUDECODE is always stripped regardless of source, and under disableFleetAdmin so are
+// fleetmcp.URLEnvVar and fleetmcp.TokenEnvVar. The pass-through is unrestricted here (no NAME
+// allow/denylist); the stripped names are the sole carve-out. Called at every turn's spawn, so the
+// merge is re-applied per turn rather than cached.
+func buildEnv(opts envOptions) []string {
+	stripped := map[string]bool{claudeCodeVar: true}
+	if opts.disableFleetAdmin {
+		stripped[fleetmcp.URLEnvVar] = true
+		stripped[fleetmcp.TokenEnvVar] = true
+	}
+
 	// Fold the pass-through into a NAME -> "NAME=VALUE" map (a later duplicate -e for the same NAME
 	// wins) plus the first-seen NAME order (to append the ones with no inherited match).
-	override := make(map[string]string, len(passthrough))
+	override := make(map[string]string, len(opts.passthrough))
 	var order []string
-	for _, kv := range passthrough {
+	for _, kv := range opts.passthrough {
 		name := envName(kv)
 		if name == "" {
 			continue // the CLI already rejects malformed tokens; ignore defensively
@@ -151,11 +171,11 @@ func buildEnv(passthrough []string) []string {
 	out := make([]string, 0, len(src)+len(order))
 	emitted := make(map[string]bool, len(src))
 
-	// Walk the inherited env in order: drop CLAUDECODE, de-dup per NAME, and replace an overridden
-	// NAME with its pass-through value in place.
+	// Walk the inherited env in order: drop the stripped names, de-dup per NAME, and replace an
+	// overridden NAME with its pass-through value in place.
 	for _, kv := range src {
 		name := envName(kv)
-		if name == claudeCodeVar || emitted[name] {
+		if stripped[name] || emitted[name] {
 			continue
 		}
 		emitted[name] = true
@@ -166,9 +186,9 @@ func buildEnv(passthrough []string) []string {
 		}
 	}
 
-	// Append pass-through NAMEs that had no inherited match (first-seen order); CLAUDECODE never lands.
+	// Append pass-through NAMEs that had no inherited match (first-seen order); a stripped name never lands.
 	for _, name := range order {
-		if name == claudeCodeVar || emitted[name] {
+		if stripped[name] || emitted[name] {
 			continue
 		}
 		emitted[name] = true

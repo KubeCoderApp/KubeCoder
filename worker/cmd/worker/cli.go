@@ -465,6 +465,7 @@ func newCreateHeadlessCmd() *cobra.Command {
 	// StringArray, like --env: a VALUE may be inline JSON (commas and `=` inside), so it must never
 	// comma-split. Unvalidated here — a path and inline JSON are both legal, so claude judges the value.
 	cmd.Flags().StringArray("mcp-config", nil, "pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)")
+	cmd.Flags().Bool("disable-fleet-admin", false, "spawn claude without the environment's fleetAdmin tools and their credential (no effect where the environment holds no fleetAdmin grant)")
 	return cmd
 }
 
@@ -486,7 +487,7 @@ func envTokenError(kv string) string {
 // headlessCreateRequest builds the create request from the flags, setting each nullable field ONLY
 // when the flag was changed so an unset flag stays nil (the worker falls back to the env's configured
 // default). Presence via Flags().Changed keeps `--cwd ""` meaningful (force the env.cwd default) and
-// leaves the two repeatable lists empty when their flag was not supplied. The three boolean knobs
+// leaves the two repeatable lists empty when their flag was not supplied. The four boolean knobs
 // have no unset state — absent is false — so they read straight off the flag set;
 // --enable-cross-session-messaging is the one whose false makes the worker emit something (the
 // refusal settings) rather than nothing.
@@ -512,6 +513,7 @@ func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
 	if cmd.Flags().Changed("mcp-config") {
 		req.McpConfig, _ = cmd.Flags().GetStringArray("mcp-config")
 	}
+	req.DisableFleetAdmin, _ = cmd.Flags().GetBool("disable-fleet-admin")
 	return req
 }
 

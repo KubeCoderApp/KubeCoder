@@ -99,6 +99,10 @@ type sessionState struct {
 	enableCrossSessionMessaging bool
 	mcpConfig                   []string
 
+	// disableFleetAdmin is re-read at every turn's spawn too: it drops the fleet registration
+	// (turnMCPConfig) and the adapter's credential (buildEnv).
+	disableFleetAdmin bool
+
 	// sessionID is the conversation this session is bound to and the id every spawn passes to
 	// `--resume`: the create-supplied resume id, overwritten by the id each turn reports.
 	sessionID string
@@ -240,6 +244,7 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 		strictMCPConfig:             req.StrictMcpConfig,
 		enableCrossSessionMessaging: req.EnableCrossSessionMessaging,
 		mcpConfig:                   req.McpConfig,
+		disableFleetAdmin:           req.DisableFleetAdmin,
 		status:                      contracts.HeadlessStatusIdle,
 		lastRequest:                 e.now(),
 		log:                         log,
@@ -297,24 +302,26 @@ func (e *Engine) Send(name, message string) error {
 		mcpConfig:                   e.turnMCPConfig(s),
 	})
 	cwd := s.cwd
-	passthroughEnv := s.env
+	envOpts := envOptions{passthrough: s.env, disableFleetAdmin: s.disableFleetAdmin}
 	turn := s.turn + 1 // the number finishTurn stamps on this turn's result
 	e.signal(s)
 	e.mu.Unlock()
 
 	e.statusSignal()
-	go e.runTurn(s, turnCtx, argv, cwd, passthroughEnv, message, turn)
+	go e.runTurn(s, turnCtx, argv, cwd, envOpts, message, turn)
 	return nil
 }
 
 // turnMCPConfig is the `--mcp-config` list a turn carries: in a granted environment the `fleetAdmin`
 // registration leads the create-supplied values, so a headless session reaches the fleet exactly as
-// an interactive one does. A session created with strictMCPConfig gets none of it — a caller that
-// asked for a closed set gets one, mirroring how strict already drops the worker's loopback server,
-// which lives in the shared ~/.claude.json rather than in this list.
+// an interactive one does. A session gives the registration up two ways. strictMCPConfig: a caller
+// that asked for a closed set gets one, mirroring how strict already drops the worker's loopback
+// server, which lives in the shared ~/.claude.json rather than in this list. disableFleetAdmin: the
+// registration goes and buildEnv strips the adapter's credential from the turn's environment too.
+// Neither adds a registration where the environment holds no grant.
 func (e *Engine) turnMCPConfig(s *sessionState) []string {
 	fleet := fleetmcp.ConfigPath(e.cfg)
-	if fleet == "" || s.strictMCPConfig {
+	if fleet == "" || s.strictMCPConfig || s.disableFleetAdmin {
 		return s.mcpConfig
 	}
 	return append([]string{fleet}, s.mcpConfig...)
@@ -324,8 +331,8 @@ func (e *Engine) turnMCPConfig(s *sessionState) []string {
 // file, detect the terminal result, capture the session id, then close stdin/reap and resolve. Runs
 // off the lock; only the per-line append + the resolution touch mu (short critical sections). turn
 // is the number the turn's message lines carry.
-func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, passthroughEnv []string, message string, turn int) {
-	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(passthroughEnv), message)
+func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, envOpts envOptions, message string, turn int) {
+	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(envOpts), message)
 	if err != nil {
 		e.finishTurn(s, "spawn failed: "+err.Error(), true)
 		return

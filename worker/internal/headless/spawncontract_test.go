@@ -56,7 +56,7 @@ func spawnOne(t *testing.T, spawn spawnFunc, prompt string) process {
 	t.Setenv("HOME", t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	proc, err := spawn(ctx, buildArgv(argvOptions{}), t.TempDir(), buildEnv(nil), prompt)
+	proc, err := spawn(ctx, buildArgv(argvOptions{}), t.TempDir(), buildEnv(envOptions{}), prompt)
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}

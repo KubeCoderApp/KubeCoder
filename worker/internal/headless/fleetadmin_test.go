@@ -1,7 +1,9 @@
 package headless
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
@@ -80,4 +82,70 @@ func TestHeadlessTurnWithoutTheCapabilityCarriesNoRegistration(t *testing.T) {
 	e, sp := newTestEngine(t)
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
 	assertArgv(t, spawnArgvForTurn(t, e, sp, snap.Name), argvWith("--settings", crossSessionRefusalSettings))
+}
+
+// setFleetCredential puts the pair the controller projects onto a granted environment's dev container
+// into the worker's own environment, which every turn's spawn copies.
+func setFleetCredential(t *testing.T) {
+	t.Helper()
+	t.Setenv(fleetmcp.URLEnvVar, "http://adapter")
+	t.Setenv(fleetmcp.TokenEnvVar, "bearer")
+}
+
+// A session created with disableFleetAdmin spawns every turn without the fleet registration and
+// without the adapter's credential, while a sibling session in the same granted environment keeps
+// both — the knob is the session's, not the environment's.
+func TestDisableFleetAdminDropsTheRegistrationAndTheCredential(t *testing.T) {
+	setFleetCredential(t)
+	cfg := grantedConfig(t)
+	e, sp := newTestEngineWith(t, cfg)
+
+	off, _ := e.Create(contracts.HeadlessCreateRequest{DisableFleetAdmin: true, McpConfig: []string{".mcp.json"}})
+	on, _ := e.Create(contracts.HeadlessCreateRequest{McpConfig: []string{".mcp.json"}})
+
+	for turn := 1; turn <= 2; turn++ { // re-read every turn, not cached into turn 1
+		assertArgv(t, spawnArgvForTurn(t, e, sp, off.Name), argvWith(
+			"--settings", crossSessionRefusalSettings,
+			"--mcp-config", ".mcp.json",
+		))
+		env := sp.lastCall(t).env
+		for _, name := range []string{fleetmcp.URLEnvVar, fleetmcp.TokenEnvVar} {
+			if n := envCount(env, name); n != 0 {
+				t.Errorf("turn %d: %s present %d times in a disableFleetAdmin session, want 0", turn, name, n)
+			}
+		}
+	}
+
+	assertArgv(t, spawnArgvForTurn(t, e, sp, on.Name), argvWith(
+		"--settings", crossSessionRefusalSettings,
+		"--mcp-config", filepath.Join(cfg.ManagedClaudeMdDir, fleetmcp.ConfigFile),
+		"--mcp-config", ".mcp.json",
+	))
+	env := sp.lastCall(t).env
+	assertEnvOnce(t, env, fleetmcp.URLEnvVar, "http://adapter")
+	assertEnvOnce(t, env, fleetmcp.TokenEnvVar, "bearer")
+}
+
+// On an environment without the grant the knob changes nothing: a session created with it spawns the
+// argv and the environment a session created without it does, and neither carries a registration.
+func TestDisableFleetAdminOnAnUngrantedEnvironmentChangesNothing(t *testing.T) {
+	// An ungranted pod carries neither variable, whatever environment the suite itself runs in.
+	for _, name := range []string{fleetmcp.URLEnvVar, fleetmcp.TokenEnvVar} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	e, sp := newTestEngine(t)
+	with, _ := e.Create(contracts.HeadlessCreateRequest{DisableFleetAdmin: true})
+	without, _ := e.Create(contracts.HeadlessCreateRequest{})
+
+	withArgv := spawnArgvForTurn(t, e, sp, with.Name)
+	withEnv := sp.lastCall(t).env
+	withoutArgv := spawnArgvForTurn(t, e, sp, without.Name)
+	withoutEnv := sp.lastCall(t).env
+
+	assertArgv(t, withArgv, argvWith("--settings", crossSessionRefusalSettings))
+	assertArgv(t, withoutArgv, withArgv)
+	if !slices.Equal(withEnv, withoutEnv) {
+		t.Errorf("spawn env differs with disableFleetAdmin on an ungranted environment:\nwith    %v\nwithout %v", withEnv, withoutEnv)
+	}
 }
