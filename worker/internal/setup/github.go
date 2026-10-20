@@ -5,6 +5,8 @@
 package setup
 
 import (
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -18,6 +20,10 @@ import (
 const (
 	defaultGitUserName  = "KubeCoder"
 	defaultGitUserEmail = "kubecoder@homelab.local"
+
+	// pycacheIgnore is the bytecode cache a Python gate run leaves in a checkout; untracked, it
+	// dirties the tree a run loop checks before it dispatches.
+	pycacheIgnore = "__pycache__/"
 )
 
 // gitEnv returns the process env with HOME overridden so `git config --global` and the
@@ -71,6 +77,43 @@ func safeDirectoryHasWildcard(runner wexec.Runner, env []string) bool {
 	return false
 }
 
+// globalIgnorePath is git's default global excludes file under home. A core.excludesFile set
+// elsewhere is not followed.
+func globalIgnorePath(home string) string {
+	return filepath.Join(home, ".config", "git", "ignore")
+}
+
+// ensureIgnoreLine appends line to the excludes file at path unless a line of it already reads
+// line, creating the file and its directory when absent. It only appends: the lines already there
+// — Claude Code keeps its own in this file — stay as they are, and a present line means no write.
+func ensureIgnoreLine(path, line string) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(l) == line {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	entry := line + "\n"
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		entry = "\n" + entry
+	}
+	_, err = f.WriteString(entry)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
 // WireGithubAuth wires git config (safe.directory=*, user identity) and, when a token is
 // present (level rw), a credential store at mode 0600; it is a no-op (identity only) for
 // level none / no token. It installs whatever GH_TOKEN it is given and does not branch on
@@ -82,6 +125,9 @@ func safeDirectoryHasWildcard(runner wexec.Runner, env []string) bool {
 // stranded lock from a prior interrupted write therefore no longer blocks the step. The
 // `~/.git-credentials` write stays UNCONDITIONAL (D1.1): it takes no lock and rewriting it absorbs
 // a rotated token.
+//
+// It also keeps __pycache__/ in git's default global excludes file, best-effort: a failure is
+// logged and never fails the step.
 func WireGithubAuth(cfg *config.Config, runner wexec.Runner) error {
 	if err := os.MkdirAll(cfg.Home, 0o755); err != nil {
 		return err
@@ -112,6 +158,11 @@ func WireGithubAuth(cfg *config.Config, runner wexec.Runner) error {
 		}); err != nil {
 			return err
 		}
+	}
+
+	ignore := globalIgnorePath(cfg.Home)
+	if err := ensureIgnoreLine(ignore, pycacheIgnore); err != nil {
+		slog.Warn("github: global git ignore not updated", "path", ignore, "error", err)
 	}
 
 	level := cfg.Env.Github.Level

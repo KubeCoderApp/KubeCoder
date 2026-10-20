@@ -461,3 +461,65 @@ func TestGenuineWriteErrorPropagates(t *testing.T) {
 		t.Errorf("WireGithubAuth should propagate a genuine git config write error")
 	}
 }
+
+// seedGlobalIgnore writes the scratch home's global excludes file with content.
+func seedGlobalIgnore(t *testing.T, home, content string) {
+	t.Helper()
+	path := globalIgnorePath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readGlobalIgnore returns the scratch home's global excludes file.
+func readGlobalIgnore(t *testing.T, home string) string {
+	t.Helper()
+	data, err := os.ReadFile(globalIgnorePath(home))
+	if err != nil {
+		t.Fatalf("read the global git ignore: %v", err)
+	}
+	return string(data)
+}
+
+// A home with no ~/.config/git/ignore gets one holding __pycache__/.
+func TestGlobalIgnoreCreatedWhenAbsent(t *testing.T) {
+	home := scratchHome(t, "", "")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "none", Home: home})
+	if err := WireGithubAuth(cfg, &realGitRunner{}); err != nil {
+		t.Fatalf("WireGithubAuth: %v", err)
+	}
+	if got, want := readGlobalIgnore(t, home), "__pycache__/\n"; got != want {
+		t.Errorf("global git ignore = %q, want %q", got, want)
+	}
+}
+
+// An existing ignore file without the entry gets it appended, and every line already there — Claude
+// Code's own, here with no trailing newline — is kept as it was.
+func TestGlobalIgnoreAppendKeepsExistingLines(t *testing.T) {
+	home := scratchHome(t, "", "")
+	seedGlobalIgnore(t, home, "**/.claude/settings.local.json")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "none", Home: home})
+	if err := WireGithubAuth(cfg, &realGitRunner{}); err != nil {
+		t.Fatalf("WireGithubAuth: %v", err)
+	}
+	if got, want := readGlobalIgnore(t, home), "**/.claude/settings.local.json\n__pycache__/\n"; got != want {
+		t.Errorf("global git ignore = %q, want %q", got, want)
+	}
+}
+
+// An ignore file that already lists __pycache__/ is left byte-identical.
+func TestGlobalIgnoreNoWriteWhenPresent(t *testing.T) {
+	home := scratchHome(t, "", "")
+	before := "**/.claude/settings.local.json\n__pycache__/\n*.swp\n"
+	seedGlobalIgnore(t, home, before)
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "none", Home: home})
+	if err := WireGithubAuth(cfg, &realGitRunner{}); err != nil {
+		t.Fatalf("WireGithubAuth: %v", err)
+	}
+	if got := readGlobalIgnore(t, home); got != before {
+		t.Errorf("global git ignore changed:\nbefore %q\nafter  %q", before, got)
+	}
+}

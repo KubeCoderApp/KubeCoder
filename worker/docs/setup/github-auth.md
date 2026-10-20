@@ -1,15 +1,20 @@
 # GitHub auth
 
 The first gating setup step wires git so the in-pod Claude can use the operator's repos.
-`WireGithubAuth` (`internal/setup/github.go`) does two things, gated on the env's GitHub level and
+`WireGithubAuth` (`internal/setup/github.go`) does three things, gated on the env's GitHub level and
 token.
 
 - **Always:** set `safe.directory=*` and the git identity (`user.name` / `user.email`, defaulting to
   `KubeCoder` / `kubecoder@homelab.local`, overridable via `GIT_USER_NAME` / `GIT_USER_EMAIL`). `HOME`
   is overridden to the env's home so `git config --global` and the credential store land there.
+- **Always, best-effort:** keep `__pycache__/` in git's default global excludes file,
+  `~/.config/git/ignore`, so the bytecode cache a Python gate run leaves in a checkout does not
+  dirty it. The step only appends — creating the file when absent, keeping every line already there
+  (Claude Code keeps its own) — and writes nothing when the line is present. A failure is logged and
+  never fails the step. A `core.excludesFile` pointing elsewhere is not followed.
 - **Only when a token is present (level `rw`):** write `~/.git-credentials` at mode `0600` with the
   `x-access-token` form and set `credential.helper store`. For level `none` or an empty token it is a
-  no-op beyond the identity.
+  no-op beyond the two above.
 
 The step does **not** branch on the level beyond that short-circuit — it installs whatever `GH_TOKEN`
 it is given. Read-only vs read-write access is enforced by the **scope of the injected token**, not by

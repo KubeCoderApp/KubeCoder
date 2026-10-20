@@ -33,10 +33,12 @@ take it from you: not Stop, not Reset, not Delete.
 That is what makes it convenient and what makes it a trap, in the same breath:
 
 - **Convenient** — your Claude login is done once, for every environment you will ever create. So is
-  your git identity (`~/.gitconfig`, `~/.git-credentials`), your shell dotfiles and your shell
-  history. So are the **VS Code settings you save at *Machine* scope** in an attached window: they
-  go into one file here rather than into the environment's own VS Code directory, so every
-  environment opens with them and a [Reset](lifecycle.md#reset) does not take them away.
+  your git identity (`~/.gitconfig`, `~/.git-credentials`) and the global git ignore
+  (`~/.config/git/ignore`, to which every environment start adds `__pycache__/` when it is
+  missing), your shell dotfiles and your shell history. So are the **VS Code settings you save at
+  *Machine* scope** in an attached window: they go into one file here rather than into the
+  environment's own VS Code directory, so every environment opens with them and a
+  [Reset](lifecycle.md#reset) does not take them away.
 - **A trap** — it is genuinely shared. `~/.claude/projects/` holds the conversation transcripts of
   *every* environment, bucketed by working directory, so two unrelated repositories checked out under
   the same folder name land in the same bucket (see
