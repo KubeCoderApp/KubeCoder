@@ -1151,6 +1151,9 @@ class PodComposer:
             # The same block presence the sidecar fold below gates on (D139), so the flag is true
             # exactly where the pod carries the Samba /work sidecar.
             samba=self._config.samba is not None,
+            # The very value :meth:`_confine` stamps on this pod's containers, so the worker reads
+            # a profile exactly where its containers carry one.
+            sandbox_app_armor_profile=self._config.sandbox_app_armor_profile,
             control_port=CONTROL_PORT,
         )
 
@@ -1544,7 +1547,22 @@ class PodComposer:
             "failureThreshold": 60,
         }
         container["volumeMounts"] = self._dev_mounts(manifest, kubeconfigs)
+        self._confine(container)
         return container
+
+    def _confine(self, container: dict[str, Any]) -> None:
+        """Stamp the deployment's sandbox AppArmor profile on a container a sandboxed session's box
+        is built in — the dev container and every tool sidecar, the ``cexec`` targets (slice 249).
+        Merged over an authored ``securityContext``, the composer's ``appArmorProfile`` winning and
+        every other authored key surviving; a new dict, because ``container`` is a shallow copy of
+        a config-owned dict. A no-op while ``sandboxAppArmorProfile`` is unset."""
+        profile = self._config.sandbox_app_armor_profile
+        if profile is None:
+            return
+        container["securityContext"] = {
+            **(container.get("securityContext") or {}),
+            "appArmorProfile": {"type": "Localhost", "localhostProfile": profile},
+        }
 
     def _dev_env(
         self,
@@ -2350,6 +2368,7 @@ class PodComposer:
         }
         if tool.working_dir is not None:
             container["workingDir"] = tool.working_dir
+        self._confine(container)
         return container
 
     def _toolchain_sidecar(
@@ -2390,6 +2409,7 @@ class PodComposer:
             self._sidecar_parity_mounts(manifest, name, toolchain.shm_size, kubeconfigs)
         )
         container["env"] = self._tool_sidecar_env(env_id, name, list(container.get("env", [])))
+        self._confine(container)
         return container
 
     # --- placement ---------------------------------------------------------------------

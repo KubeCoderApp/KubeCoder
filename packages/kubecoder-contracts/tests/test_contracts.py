@@ -2274,6 +2274,23 @@ def test_worker_env_config_samba_round_trip() -> None:
     assert cfg.model_dump(by_alias=True)["samba"] is True
 
 
+def test_worker_env_config_sandbox_app_armor_profile_defaults_none_and_round_trips() -> None:
+    # Slice 249: a file without the key — a pod composed while the deployment key was unset, or by
+    # a controller that predates it — reads None, the worker's "no profile on this pod"; set, it
+    # carries the profile name verbatim on its camelCase wire key.
+    base = {
+        "envId": "pvginkel-designassistant-a3efb1",
+        "cwd": "DesignAssistant",
+        "dnsName": "pvginkel-designassistant-a3efb1.home",
+        "memoryLimit": "9Gi",
+        "github": {"level": "rw"},
+    }
+    assert WorkerEnvConfig.model_validate(base).sandbox_app_armor_profile is None
+    cfg = WorkerEnvConfig.model_validate({**base, "sandboxAppArmorProfile": "kubecoder-sandbox"})
+    assert cfg.sandbox_app_armor_profile == "kubecoder-sandbox"
+    assert cfg.model_dump(by_alias=True)["sandboxAppArmorProfile"] == "kubecoder-sandbox"
+
+
 # --- worker-input `instructions` + instructionSections (slice 077, D147) -----------------
 
 

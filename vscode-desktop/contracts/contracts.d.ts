@@ -678,6 +678,7 @@ export interface WorkerEnvConfig {
   imageBuilder?: boolean;
   fleetAdmin?: boolean;
   samba?: boolean;
+  sandboxAppArmorProfile?: string | null;
   controlPort?: number;
 }
 

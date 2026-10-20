@@ -334,6 +334,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         image_builder=True,
         fleet_admin=True,
         samba=True,
+        sandbox_app_armor_profile="kubecoder-sandbox",
         control_port=44555,
     ),
     # NON-ZERO everywhere: a non-`running`, non-empty enum slug (`succeeded`/`failed`) on each

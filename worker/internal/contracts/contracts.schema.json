@@ -1052,6 +1052,10 @@
           "title": "Samba",
           "type": "boolean"
         },
+        "sandboxAppArmorProfile": {
+          "title": "Sandboxapparmorprofile",
+          "type": "string"
+        },
         "services": {
           "items": {
             "$ref": "#/$defs/WorkerService"

@@ -1965,3 +1965,26 @@ def test_legal_annotation_keys_are_accepted(tmp_path: Path, key: str) -> None:
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["exposure"] = {"serviceAnnotations": {key: "{host}"}}
     assert load_config(_write(tmp_path, data)).exposure.service_annotations == {key: "{host}"}
+
+
+# --- slice 249: sandboxAppArmorProfile ------------------------------------------------------
+
+
+def test_sandbox_app_armor_profile_defaults_to_unset(tmp_path: Path) -> None:
+    # D191: the key ships ahead of the stage values that set it, so a config without it loads —
+    # on the safe resting value, no profile.
+    assert "sandboxAppArmorProfile" not in SAMPLE_CONFIG
+    assert load_config(_write(tmp_path, SAMPLE_CONFIG)).sandbox_app_armor_profile is None
+
+
+def test_sandbox_app_armor_profile_loads_verbatim(tmp_path: Path) -> None:
+    data = {**copy.deepcopy(SAMPLE_CONFIG), "sandboxAppArmorProfile": "kubecoder-sandbox"}
+    assert load_config(_write(tmp_path, data)).sandbox_app_armor_profile == "kubecoder-sandbox"
+
+
+def test_a_blank_sandbox_app_armor_profile_refuses_start(tmp_path: Path) -> None:
+    # Stamped as a Localhost profile with an empty localhostProfile, the API server would refuse
+    # every env pod at create; the load refuses it instead.
+    data = {**copy.deepcopy(SAMPLE_CONFIG), "sandboxAppArmorProfile": ""}
+    with pytest.raises(ConfigError, match="sandboxAppArmorProfile"):
+        load_config(_write(tmp_path, data))

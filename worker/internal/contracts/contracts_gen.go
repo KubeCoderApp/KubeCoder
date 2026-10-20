@@ -926,6 +926,10 @@ type WorkerEnvConfig struct {
 	// Samba corresponds to the JSON schema field "samba".
 	Samba bool `json:"samba,omitempty"`
 
+	// SandboxAppArmorProfile corresponds to the JSON schema field
+	// "sandboxAppArmorProfile".
+	SandboxAppArmorProfile *string `json:"sandboxAppArmorProfile,omitempty"`
+
 	// Services corresponds to the JSON schema field "services".
 	Services []WorkerService `json:"services,omitempty"`
 

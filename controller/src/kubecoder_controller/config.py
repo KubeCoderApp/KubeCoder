@@ -802,6 +802,13 @@ class ControllerConfig(ConfigModel):
     # sidecar + a 445/TCP Service port; absent (default None) ⇒ no samba anywhere and composition
     # is byte-for-byte unchanged. The presence is the deployment-wide on/off switch.
     samba: SambaConfig | None = None
+    # The name of a node-loaded AppArmor profile (slice 249) the composer stamps as a ``Localhost``
+    # ``appArmorProfile`` on every env pod's dev container and tool sidecars — the containers a
+    # sandboxed headless session's box is built in. Optional-with-default (D191): the key ships one
+    # release ahead of the stage values that set it, and unset is the safe resting value — nothing
+    # is stamped and the worker refuses every sandboxed create. A blank name is refused at load:
+    # the API server rejects a ``Localhost`` profile with an empty ``localhostProfile``.
+    sandbox_app_armor_profile: str | None = Field(default=None, min_length=1)
     # The optional image builder (slice 140). The DEPLOYMENT half of a two-key switch: present ⇒
     # every env whose manifest sets ``imageBuilder`` gets the builder sidecar; absent (default None)
     # ⇒ no env gets one, whatever its manifest says. Authoring key ``kaniko`` — the chart names the

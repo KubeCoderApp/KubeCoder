@@ -5840,3 +5840,132 @@ def test_an_unheld_secret_files_key_refuses_naming_the_key() -> None:
     assert "ghost-file-key" in message
     assert "github-rw" not in message
     _assert_bare_fact(message)
+
+
+# --- sandboxAppArmorProfile: the profile a sandboxed session's box is built under (slice 249) --
+
+_SANDBOX_PROFILE = "kubecoder-sandbox"
+_SANDBOX_STAMP = {"type": "Localhost", "localhostProfile": _SANDBOX_PROFILE}
+_CEXEC_TOOLS = ("esp-idf-tool", "esp-idf")
+# Every container class a pod composes: the dev container, an inline tool, a catalog toolchain,
+# the two catalog services, samba, the image builder and home-seed.
+_SANDBOX_SPREAD_MANIFEST = {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+
+
+def _sandbox_config(config_dict=None, *, profile=_SANDBOX_PROFILE) -> dict:
+    config = copy.deepcopy(config_dict or SAMPLE_CONFIG)
+    config["samba"] = SAMBA_CONFIG_BLOCK
+    config["kaniko"] = IMAGE_BUILDER_CONFIG_BLOCK
+    if profile is not None:
+        config["sandboxAppArmorProfile"] = profile
+    return config
+
+
+def _compose_sandbox_spread(config_dict=None, *, profile=_SANDBOX_PROFILE):
+    return _compose_manifest(
+        {**_SANDBOX_SPREAD_MANIFEST, "imageBuilder": True},
+        config_dict=_sandbox_config(config_dict, profile=profile),
+    )
+
+
+def _app_armor_carriers(composed) -> dict[str, dict]:
+    return {
+        c["name"]: c["securityContext"]["appArmorProfile"]
+        for c in _all_containers(composed)
+        if "appArmorProfile" in c.get("securityContext", {})
+    }
+
+
+def _env_json(composed) -> dict:
+    return json.loads(composed.config_map["data"]["env.json"])
+
+
+def test_the_sandbox_profile_is_stamped_on_the_dev_container_and_cexec_targets_only() -> None:
+    # V11: the dev container and every daemon-bearing sidecar — the containers a box is built in —
+    # carry the Localhost profile; the services, samba, the image builder and the run-to-completion
+    # init run their own workloads and carry none, and the pod level stays the uid triple.
+    composed = _compose_sandbox_spread()
+    dev_name = composed.pod["spec"]["containers"][0]["name"]
+    assert _app_armor_carriers(composed) == dict.fromkeys((dev_name, *_CEXEC_TOOLS), _SANDBOX_STAMP)
+    assert set(_activation_map(composed)) == set(_CEXEC_TOOLS)
+    others = {c["name"] for c in _all_containers(composed)} - {dev_name, *_CEXEC_TOOLS}
+    assert others == {"minio", "postgres", "samba", IMAGE_BUILDER_CONTAINER_NAME, HOME_SEED_NAME}
+    assert "appArmorProfile" not in composed.pod["spec"]["securityContext"]
+
+
+def test_the_sandbox_profile_changes_nothing_but_the_stamp() -> None:
+    # Unset, the pod composes exactly as it does without the key: strip the stamp off a stamped
+    # pod and the two are equal, the inline tool and toolchain gaining no securityContext at all.
+    unset = _compose_sandbox_spread(profile=None)
+    assert _app_armor_carriers(unset) == {}
+    stamped = _compose_sandbox_spread()
+    for container in _all_containers(stamped):
+        security = container.get("securityContext", {})
+        if security.pop("appArmorProfile", None) is not None and not security:
+            del container["securityContext"]
+    assert stamped.pod == unset.pod
+
+
+def test_the_worker_is_told_the_profile_its_pod_was_composed_with() -> None:
+    # G1: env.json carries the very value stamped on this pod's containers, and None where none is.
+    assert _env_json(_compose_sandbox_spread())["sandboxAppArmorProfile"] == _SANDBOX_PROFILE
+    assert _env_json(_compose_sandbox_spread(profile=None))["sandboxAppArmorProfile"] is None
+
+
+def _authored_security_config() -> dict:
+    config = copy.deepcopy(SAMPLE_CONFIG)
+    config["profiles"]["claude-dev"]["mainContainer"]["securityContext"] = {
+        "allowPrivilegeEscalation": False,
+        "appArmorProfile": {"type": "Unconfined"},
+    }
+    config["toolchains"]["esp-idf"]["container"]["securityContext"] = {
+        "readOnlyRootFilesystem": True,
+        "appArmorProfile": {"type": "RuntimeDefault"},
+    }
+    return config
+
+
+def test_the_sandbox_profile_merges_over_an_authored_security_context() -> None:
+    # Q3: on the profile's main container and a catalog toolchain's verbatim-copied container the
+    # composer's appArmorProfile wins and every other authored key survives — without writing
+    # through the shallow copy into the config the next compose reads.
+    config = ControllerConfig.model_validate(
+        _sandbox_config(_authored_security_config(), profile=_SANDBOX_PROFILE)
+    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    composed = composer.compose(
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(_SANDBOX_SPREAD_MANIFEST),
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
+    )
+    assert composed.pod["spec"]["containers"][0]["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "appArmorProfile": _SANDBOX_STAMP,
+    }
+    assert _sidecar(composed, "esp-idf")["securityContext"] == {
+        "readOnlyRootFilesystem": True,
+        "appArmorProfile": _SANDBOX_STAMP,
+    }
+    assert config.profiles["claude-dev"].main_container["securityContext"]["appArmorProfile"] == {
+        "type": "Unconfined"
+    }
+    assert config.toolchains["esp-idf"].container["securityContext"]["appArmorProfile"] == {
+        "type": "RuntimeDefault"
+    }
+
+
+def test_an_authored_security_context_passes_through_while_the_profile_is_unset() -> None:
+    composed = _compose_sandbox_spread(_authored_security_config(), profile=None)
+    authored = _authored_security_config()
+    assert (
+        composed.pod["spec"]["containers"][0]["securityContext"]
+        == authored["profiles"]["claude-dev"]["mainContainer"]["securityContext"]
+    )
+    assert (
+        _sidecar(composed, "esp-idf")["securityContext"]
+        == authored["toolchains"]["esp-idf"]["container"]["securityContext"]
+    )

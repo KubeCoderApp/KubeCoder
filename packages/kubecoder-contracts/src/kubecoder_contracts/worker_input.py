@@ -164,4 +164,10 @@ class WorkerEnvConfig(CamelModel):
     # — the controller composes the sidecar into every env pod or into none — so it is identical
     # on every env of a deployment and says the sidecar is composed, not that it is up.
     samba: bool = False
+    # The AppArmor profile this env's pod stamped on its dev container and tool sidecars — the
+    # deployment's ``controllerConfig.sandboxAppArmorProfile`` as the POD was composed with it, so
+    # a pod composed while the key was unset, or by a controller that predates it, reads None. The
+    # worker builds a sandboxed headless session's box only where it is set (D003: no fetch, no
+    # stat of its own confinement).
+    sandbox_app_armor_profile: str | None = None
     control_port: int = 44555
