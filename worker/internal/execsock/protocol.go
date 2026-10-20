@@ -38,6 +38,8 @@ import (
 	"net"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 )
 
 // Request is the one message a client sends after connecting. Argv is the command to run (cexec
@@ -49,13 +51,17 @@ import (
 // The descriptors that ride with the request are positional and their count is fixed by TTY: with
 // no terminal exactly three (stdin, stdout, stderr, in that order); with a terminal none at all,
 // because the daemon opens the pty itself and passes the master back.
+//
+// Sandbox is the write scope of the boxed session the client runs in, absent outside one: the
+// `cexecd` daemon runs the command inside it, and the image builder's daemon ignores it.
 type Request struct {
-	Argv []string `json:"argv"`
-	Dir  string   `json:"dir"`
-	Env  []string `json:"env"`
-	TTY  bool     `json:"tty"`
-	Rows uint16   `json:"rows"`
-	Cols uint16   `json:"cols"`
+	Argv    []string       `json:"argv"`
+	Dir     string         `json:"dir"`
+	Env     []string       `json:"env"`
+	TTY     bool           `json:"tty"`
+	Rows    uint16         `json:"rows"`
+	Cols    uint16         `json:"cols"`
+	Sandbox *sandbox.Scope `json:"sandbox,omitempty"`
 }
 
 // ReplyKind discriminates the three outcomes the caller must be able to tell apart.
@@ -80,7 +86,8 @@ type FailReason string
 
 const (
 	// FailSetup is the daemon refusing the request itself — a malformed request, the wrong
-	// descriptor count, or a pty it could not allocate. cexec's setup class.
+	// descriptor count, a pty it could not allocate, or a sandbox it could not build. cexec's setup
+	// class.
 	FailSetup FailReason = "setup"
 	// FailStart is the command failing to start — a working directory that does not exist, an
 	// unresolvable executable. The class a remote command failure belongs to, not cexec's setup class.

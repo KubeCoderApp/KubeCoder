@@ -16,6 +16,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 )
 
 // socketMode is what the daemon chmods its socket to after binding. Connecting to a unix socket
@@ -211,7 +213,7 @@ func (s *Server) serveConn(c *net.UnixConn) {
 	// The argv is deliberately NOT logged: it carries the caller's command body, which for the `-s`
 	// script form is an arbitrary script. The executable, the working directory and the outcome are
 	// what the daemon has to say about a command.
-	slog.Info("exec command started", "argv0", req.Argv[0], "dir", req.Dir, "tty", req.TTY, "pid", proc.cmd.Process.Pid)
+	slog.Info("exec command started", "argv0", req.Argv[0], "dir", req.Dir, "tty", req.TTY, "sandboxed", req.Sandbox != nil && s.builder == nil, "pid", proc.cmd.Process.Pid)
 
 	var startFDs []int
 	if proc.master != nil {
@@ -275,6 +277,9 @@ func failf(reason FailReason, format string, args ...any) *failure {
 // The child is given a process group of its own — through Setsid for a terminal command, which also
 // makes it the session leader that can claim the pty, and through Setpgid otherwise — so that
 // killing it on a client disconnect reaches its descendants and not just the shell.
+//
+// A request carrying a sandbox scope runs its command inside the box, or not at all; the builder
+// arm ignores the scope.
 func (s *Server) startProcess(req Request, fds []int) (*process, *failure) {
 	files := make([]*os.File, len(fds))
 	for i, fd := range fds {
@@ -300,6 +305,16 @@ func (s *Server) startProcess(req Request, fds []int) (*process, *failure) {
 	if !req.TTY && len(files) != 3 {
 		return nil, failf(FailSetup, "exec request passed %d descriptors; a request without a terminal passes stdin, stdout and stderr", len(files))
 	}
+	var scope *sandbox.Scope
+	if req.Sandbox != nil && s.builder == nil {
+		// Validated before the roots are filtered: a relative root this container has nothing at
+		// would otherwise be dropped instead of refused.
+		if err := req.Sandbox.Validate(); err != nil {
+			return nil, failf(FailSetup, "exec request carries an invalid sandbox scope: %s", err)
+		}
+		in := inContainer(*req.Sandbox)
+		scope = &in
+	}
 
 	// The executable is resolved against the DAEMON's own PATH, which is the tool image's: the
 	// request's environment is a layer over the container's, and PATH is denylisted from the mirror
@@ -311,8 +326,8 @@ func (s *Server) startProcess(req Request, fds []int) (*process, *failure) {
 	if !req.TTY {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = files[0], files[1], files[2]
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
-			return nil, failf(FailStart, "%s", err)
+		if fail := start(cmd, scope); fail != nil {
+			return nil, fail
 		}
 		return &process{cmd: cmd}, nil
 	}
@@ -331,11 +346,59 @@ func (s *Server) startProcess(req Request, fds []int) (*process, *failure) {
 	// duplicated the slave onto 0, 1 and 2.
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-	if err := cmd.Start(); err != nil {
+	if fail := start(cmd, scope); fail != nil {
 		_ = master.Close()
-		return nil, failf(FailStart, "%s", err)
+		return nil, fail
 	}
 	return &process{cmd: cmd, master: master}, nil
+}
+
+// start starts cmd, inside a box holding scope when scope is set. A box that cannot be built is the
+// daemon refusing the request (FailSetup), and the command never ran; anything else is the command
+// failing to start (FailStart). A boxed command's working directory is checked first, so a missing
+// one keeps the start class it has unboxed rather than failing as the box's own step.
+func start(cmd *exec.Cmd, scope *sandbox.Scope) *failure {
+	if scope == nil {
+		if err := cmd.Start(); err != nil {
+			return failf(FailStart, "%s", err)
+		}
+		return nil
+	}
+	if cmd.Dir != "" {
+		info, err := os.Stat(cmd.Dir)
+		if err != nil {
+			return failf(FailStart, "%s", err)
+		}
+		if !info.IsDir() {
+			return failf(FailStart, "%s is not a directory", cmd.Dir)
+		}
+	}
+	err := sandbox.Start(cmd, *scope)
+	var box *sandbox.BoxError
+	switch {
+	case errors.As(err, &box):
+		return failf(FailSetup, "%s", err)
+	case err != nil:
+		return failf(FailStart, "%s", err)
+	}
+	return nil
+}
+
+// inContainer is scope with every root this container has nothing at left out: the scope was
+// resolved in the dev container, and a tool sidecar mounts only part of what that container sees.
+// A root with anything at its path stays, for the box to refuse when it is not that directory.
+func inContainer(scope sandbox.Scope) sandbox.Scope {
+	present := func(roots []string) []string {
+		var out []string
+		for _, root := range roots {
+			if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			out = append(out, root)
+		}
+		return out
+	}
+	return sandbox.Scope{Writable: present(scope.Writable), ReadOnly: present(scope.ReadOnly)}
 }
 
 // containerEnv is what a spawned command's environment starts from, before the request's own layer:

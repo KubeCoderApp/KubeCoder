@@ -5,6 +5,8 @@ import (
 	"net"
 	"os"
 	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 )
 
 // Command is one command to run in a daemon-bearing container. Stdin, Stdout and Stderr are the
@@ -13,12 +15,13 @@ import (
 // required unless TTY is set, in which case the daemon opens the pty itself and the caller passes
 // none.
 type Command struct {
-	Argv []string
-	Dir  string
-	Env  []string
-	TTY  bool
-	Rows uint16
-	Cols uint16
+	Argv    []string
+	Dir     string
+	Env     []string
+	TTY     bool
+	Rows    uint16
+	Cols    uint16
+	Sandbox *sandbox.Scope
 
 	Stdin  *os.File
 	Stdout *os.File
@@ -66,7 +69,7 @@ func StartOn(conn *net.UnixConn, cmd Command) (*Session, error) {
 		}
 		fds = []int{int(cmd.Stdin.Fd()), int(cmd.Stdout.Fd()), int(cmd.Stderr.Fd())}
 	}
-	req := Request{Argv: cmd.Argv, Dir: cmd.Dir, Env: cmd.Env, TTY: cmd.TTY, Rows: cmd.Rows, Cols: cmd.Cols}
+	req := Request{Argv: cmd.Argv, Dir: cmd.Dir, Env: cmd.Env, TTY: cmd.TTY, Rows: cmd.Rows, Cols: cmd.Cols, Sandbox: cmd.Sandbox}
 	if err := writeFrame(conn, req, fds); err != nil {
 		_ = conn.Close()
 		return nil, err

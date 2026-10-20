@@ -135,12 +135,13 @@ func attachExec(plan ExecPlan) (execsock.Status, error) {
 // a no-op once Wait has returned, and the disconnect-kill on any earlier return.
 func runOverSocket(plan ExecPlan, stdin, stdout, stderr *os.File) (execsock.Status, error) {
 	sess, err := startWhenServing(context.Background(), plan.Socket, execsock.Command{
-		Argv:   plan.Command,
-		Dir:    plan.Dir,
-		Env:    plan.Env,
-		Stdin:  stdin,
-		Stdout: stdout,
-		Stderr: stderr,
+		Argv:    plan.Command,
+		Dir:     plan.Dir,
+		Env:     plan.Env,
+		Sandbox: plan.Sandbox,
+		Stdin:   stdin,
+		Stdout:  stdout,
+		Stderr:  stderr,
 	})
 	if err != nil {
 		return execsock.Status{}, err
@@ -165,12 +166,13 @@ const terminalDrainBound = 2 * time.Second
 func attachTerminal(plan ExecPlan) (execsock.Status, error) {
 	rows, cols := terminalSize()
 	sess, err := startWhenServing(context.Background(), plan.Socket, execsock.Command{
-		Argv: plan.Command,
-		Dir:  plan.Dir,
-		Env:  plan.Env,
-		TTY:  true,
-		Rows: rows,
-		Cols: cols,
+		Argv:    plan.Command,
+		Dir:     plan.Dir,
+		Env:     plan.Env,
+		Sandbox: plan.Sandbox,
+		TTY:     true,
+		Rows:    rows,
+		Cols:    cols,
 	})
 	if err != nil {
 		return execsock.Status{}, err

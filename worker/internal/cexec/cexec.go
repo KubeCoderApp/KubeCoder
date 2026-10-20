@@ -48,6 +48,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 )
 
 // Exit codes (A4):
@@ -92,6 +93,10 @@ type ExecPlan struct {
 	Env   []string
 	Stdin bool // attach the caller's own stdin (a PTY, or a piped command); FALSE for -s (stdin already consumed)
 	TTY   bool // the PTY decision result (also gates local raw mode — V15)
+	// Sandbox is the write scope of the boxed session cexec runs in, read from its environment
+	// (sandbox.ScopeEnvVar); nil outside one. It crosses as a request field, since the mirror drops
+	// the whole KUBECODER_ prefix, and the daemon runs the command inside it.
+	Sandbox *sandbox.Scope
 }
 
 // ProbeRequest is the fully-resolved on-connect preflight probe the Probe seam runs: ONE non-TTY,
@@ -250,6 +255,11 @@ func buildPlan(d Deps, inv Invocation, act toolActivation) (ExecPlan, error) {
 		return ExecPlan{}, err
 	}
 
+	scope, err := sessionScope(d.Env)
+	if err != nil {
+		return ExecPlan{}, err
+	}
+
 	return ExecPlan{
 		Container: inv.Container,
 		Socket:    act.Socket,
@@ -258,7 +268,22 @@ func buildPlan(d Deps, inv Invocation, act toolActivation) (ExecPlan, error) {
 		Env:       forwardEnv(d.Env),
 		Stdin:     attachStdin,
 		TTY:       pty,
+		Sandbox:   scope,
 	}, nil
+}
+
+// sessionScope is the write scope a boxed session's environment carries, nil when it carries none.
+// A value that does not parse is refused rather than taken for no scope.
+func sessionScope(env map[string]string) (*sandbox.Scope, error) {
+	raw, ok := env[sandbox.ScopeEnvVar]
+	if !ok {
+		return nil, nil
+	}
+	var scope sandbox.Scope
+	if err := json.Unmarshal([]byte(raw), &scope); err != nil {
+		return nil, fmt.Errorf("%s does not hold a sandbox scope: %w", sandbox.ScopeEnvVar, err)
+	}
+	return &scope, nil
 }
 
 // heredocSentinel terminates the -s script's quoted heredoc when an activation wrapper wraps it.
