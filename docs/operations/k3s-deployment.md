@@ -12,8 +12,10 @@ implementation of these slots is [homelab-implementation.md](../platform/homelab
 
 ## 1. The VM
 
-Ubuntu 24.04 LTS running **rootful** k3s — 24.04's AppArmor restriction on unprivileged user
-namespaces only bites rootless runtimes. Size it from the homelab node: **8 vCPU, 20 GiB RAM**, plus a
+Ubuntu 24.04 LTS running **rootful** k3s. 24.04 restricts unprivileged user namespaces through
+AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`): rootful k3s itself is unaffected, but a
+container process that creates one is not — a sandboxed headless session's does, which is what the
+AppArmor profile of step 9 is for. Size it from the homelab node: **8 vCPU, 20 GiB RAM**, plus a
 **separate disk** for env storage, which grows with every environment's `work/` tree, home overlays and
 sidecar data. Give the VM the hostname the cluster should know the node by — it becomes a key in
 `controllerConfig.nodes` (step 7).
@@ -219,6 +221,10 @@ Each is a `controllerConfig` block; absent means the feature is absent.
 - **`kaniko`** — the image-builder sidecar; a repo opts in too, with `imageBuilder: true`
   ([image-builder.md](../platform/image-builder.md)).
 - **`headlampLogsUrl`** — a deep link to a log viewer; unset ⇒ no log link is rendered.
+- **`sandboxAppArmorProfile`** — the name of a node-loaded AppArmor profile, stamped on the dev
+  container and every tool/toolchain sidecar, that lets a headless session be created with a write
+  scope; unset ⇒ nothing is stamped and every sandboxed headless create is refused. Load the profile
+  on the nodes before setting it ([below](#the-sandbox-apparmor-profile)).
 
 The `fleetAdmin` capability is the one optional feature that is **not** a `controllerConfig` block:
 its deployment half is two environment variables on the controller Deployment,
@@ -228,6 +234,82 @@ key `token` — the same Secret the adapter itself reads). Set both and an envir
 `capabilities.fleetAdmin: true`; leave either unset or blank and every environment composes as
 before, an environment that asked carrying a warning
 ([fleet-admin.md](../platform/fleet-admin.md)).
+
+### The sandbox AppArmor profile
+
+A headless session created with `sandbox`, `sandboxWritableDirs` or `sandboxReadOnlyCwd` runs its
+`claude` — and each `cexec` it issues, in the tool sidecar — inside a user and mount namespace the
+worker builds, every mount outside the session's write scope remounted read-only
+([worker-api.md](../api/worker-api.md)). A container can only do that under an AppArmor profile
+that lets it mount inside a user namespace it owns, and neither stock choice does. 24.04's
+`kernel.apparmor_restrict_unprivileged_userns=1` moves an `Unconfined` container process that
+creates a user namespace into the kernel's restrictive `unprivileged_userns` profile, where it
+cannot write its uid map; a confined process keeps its own profile across the creation, so that
+profile's `mount` rule decides — and containerd's default profile says `deny mount,`. The profile
+KubeCoder needs is containerd 2.1's default template with `deny mount,` replaced by `mount,` and
+`pivot_root,`:
+
+```
+#include <tunables/global>
+
+profile kubecoder-sandbox flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  capability,
+  file,
+  umount,
+  mount,
+  pivot_root,
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=kubecoder-sandbox,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/mem rwklx,
+  deny @{PROC}/kmem rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  ptrace (trace,tracedby,read,readby) peer=kubecoder-sandbox,
+}
+```
+
+Install it on each node as `/etc/apparmor.d/kubecoder-sandbox` and load it with
+`apparmor_parser -r /etc/apparmor.d/kubecoder-sandbox`; `apparmor.service` reloads that directory at
+boot, before k3s. It is a node-level kernel object — no namespace, no cluster resource — so a
+privileged DaemonSet can load it where the node is not provisioned by hand. Then set
+`controllerConfig.sandboxAppArmorProfile: kubecoder-sandbox`.
+
+- **Every node an env pod can land on needs it once the key is set.** The composer stamps
+  `securityContext.appArmorProfile: {type: Localhost, localhostProfile: kubecoder-sandbox}` on every
+  env pod, and a container naming a profile its node has not loaded fails to create — so the
+  environment does not start, whether or not any session asks for a box.
+- **Env pods must be allowed to create user namespaces.** KubeCoder stamps no `seccompProfile`, so
+  this holds unless the kubelet defaults pods to `RuntimeDefault` (`seccompDefault`, off unless
+  configured): the runtime's default seccomp profile refuses the box's `unshare` to a container
+  without `CAP_SYS_ADMIN`.
+- **Unset, a sandboxed create is refused, never run unboxed.** With the key unset — or on a pod
+  composed before it was set — the worker refuses every headless create carrying a sandbox field
+  with `409 capability-unavailable`, naming `controllerConfig.sandboxAppArmorProfile`.
+  `disableFleetAdmin` needs no profile.
+
+What the profile loosens is narrow: a process under it may mount and `pivot_root` only inside a user
+namespace it owns — outside one, the container's empty capability set still refuses `mount` — and
+its `/proc` and `/sys` denies and its ptrace scope are containerd's defaults, unchanged.
 
 ## 10. First environment
 

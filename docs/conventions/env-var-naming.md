@@ -44,12 +44,15 @@ A repo manifest's own `secrets` keys are author-chosen names, not platform-owned
 absent from the set.
 
 The worker enforces the prefix at a third point, on the far side of the wire: `kc session
-create-headless -e NAME=VALUE` refuses a NAME under it, so `kc` cannot be used to hand the spawned
-Claude its own `KUBECODER_SESSION_NAME` or a forged token
-([headless-cli.md](../../worker/docs/sessions/headless-cli.md)). That check is the **prefix alone** —
-the seven exempt names are not consulted, and `-e HOME=…` passes — and it holds the prefix as its own
-Go constant, because the generated `internal/contracts` projection carries the wire models, not the
-authoring rules. It is a `kc`-side guard, not a property of the route the CLI posts to.
+create-headless -e NAME=VALUE` refuses a NAME under it before any request, and the headless-create
+route — the one `kc` posts to and the one ① relays a create to — refuses it again, `400
+validation-error` with no session created. So neither `kc` nor a client posting the route directly
+can hand the spawned Claude its own `KUBECODER_SESSION_NAME` or a forged token
+([headless-cli.md](../../worker/docs/sessions/headless-cli.md),
+[worker-api.md](../api/worker-api.md)). Both checks are the **prefix alone** — the seven exempt
+names are not consulted, and `-e HOME=…` passes — and both hold the prefix as the worker's own Go
+constant, because the generated `internal/contracts` projection carries the wire models, not the
+authoring rules.
 
 Which names land on which container is
 [pod-env.md](../../controller/docs/kubernetes/pod-env.md); the controller's own process settings are

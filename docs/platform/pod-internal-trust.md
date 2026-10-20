@@ -173,6 +173,41 @@ container running as uid 0:
 The residuals stand either way: the shared PID namespace (D117) and the loopback surfaces are
 properties of the composed pod, not of how fresh an image is.
 
+## A sandboxed headless session's box
+
+A headless session created with a write scope — `sandbox`, `sandboxWritableDirs`,
+`sandboxReadOnlyCwd` — runs its `claude`, and every `cexec` that `claude` issues, with every mount
+outside the scope read-only, enforced by the kernel in a user and mount namespace the worker builds
+([worker-api.md](../api/worker-api.md)); `disableFleetAdmin` takes the fleet tools and their bearer
+away from a session ([fleet-admin.md](fleet-admin.md)). The box sits **inside** the premise above,
+not against it: it keeps an agent driven unattended from stumbling into writing where it should
+not, or into the fleet, and is no wall against a process that sets out to leave. It adds no network
+and no PID namespace, so what this page calls shared pod-wide stays reachable from inside it, and
+these are its known ways out:
+
+- **A hand-made exec request without the scope.** The scope reaches a tool sidecar as a field of the
+  request `cexec` builds, and a mounted exec socket is a grant (above): a request a boxed process
+  writes to the socket itself, leaving the field out, runs unboxed in the sidecar.
+- **Another same-uid process's `/proc/<pid>/root` and `/proc/<pid>/environ`.** The shared PID
+  namespace leaves every unboxed process in the pod visible to a boxed one of the same uid:
+  `/proc/<pid>/root` opens that process's mount namespace, writable mounts and all, and
+  `/proc/<pid>/environ` its environment — the fleet bearer a `disableFleetAdmin` session was spawned
+  without included.
+- **The fleet tools on its own environment.** A session that keeps the `fleetAdmin` tools reaches
+  its own environment through the controller, and what it asks for there — a file written, a
+  session started, a project entry point run — happens unboxed. `disableFleetAdmin` closes this one.
+- **Timers.** A timer's prompt runs as a new headless session and a timer carries no sandbox field,
+  so a boxed session that creates one — `kc timer create`, or the fleet tool — schedules unboxed
+  work.
+- **Nested sessions.** A session started from inside a boxed one — `kc session create-headless`, or
+  the fleet tool — is a new context, boxed only if its own create asks for it.
+- **The unauthenticated loopback surfaces.** The worker's session and MCP listeners answer a boxed
+  caller like any co-pod one, so it can drive any session in the environment and start an unboxed
+  one.
+- **What the scope keeps writable.** `$HOME` and `/tmp` are writable roots in every box, and
+  unboxed processes read the same home: a file a boxed session leaves there that an unboxed one
+  later loads or runs — a shell profile, a Claude settings file — acts unboxed.
+
 ## Not covered here
 
 The Samba

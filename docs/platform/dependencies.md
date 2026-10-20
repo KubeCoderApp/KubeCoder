@@ -41,6 +41,7 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | Dependency | Category | Switch / seam | Where |
 | --- | --- | --- | --- |
 | A filesystem meeting the G1–G11 guarantees | Required | any local storage that meets them | [storage-requirements.md](storage-requirements.md) |
+| An AppArmor profile that lets a container mount inside a user namespace it owns, loaded on every node an env pod can land on, and env pods allowed to create user namespaces (no runtime-default seccomp) — what a sandboxed headless session's write scope is built under | Optional | `controllerConfig.sandboxAppArmorProfile` names it, unset by default: unset stamps nothing and every sandboxed headless create is refused (`409 capability-unavailable`); set, a pod on a node that has not loaded it fails to create | `config.py`'s `ControllerConfig.sandbox_app_armor_profile`, `podcomposer.py`'s `PodComposer._confine`; the `kubecoder-sandbox` text and how a node loads it: [k3s-deployment.md](../operations/k3s-deployment.md#the-sandbox-apparmor-profile) |
 | `controllerConfig.storage.zfsHostPath` — the node path env pods mount | Required, no default | config key | `config.py`'s `StorageConfig.zfs_host_path` |
 | One node — RWO local PV with hostname affinity, the env `placement.nodeAffinity` stamp, and a per-node admission cap | Required today | none | [storage-requirements.md](storage-requirements.md#the-single-node-coupling); *gap* |
 | ZFS specifically | **not a dependency** | no `zfs`/`zpool` call exists | [storage-requirements.md](storage-requirements.md) |

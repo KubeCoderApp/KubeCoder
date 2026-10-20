@@ -32,12 +32,12 @@ synchronous path.
   the rule that refused it — with **no** usage block (unlike a wrong positional count or a bad flag,
   which cobra rejects and prints *with* the usage block; see
   [../cli-exit-codes.md](../cli-exit-codes.md#no-rejection-is-ever-silent)).
-  **Both refusals are the CLI's alone, never the worker's.** The worker-side merge applies no NAME
-  filter and the headless-create route decodes `Env` off the request body without one, so nothing
-  below rejects a bad token and every northward path that reaches this route restates the two rules
-  for itself before calling — as the fleet MCP adapter's `start_headless_session` does
-  ([session-tools.md](../../../mcp-server/docs/session-tools.md)). A client posting the route
-  directly is bound by neither.
+  **The prefix refusal is the worker's too; the malformed-token one is the CLI's alone.** The
+  headless-create route refuses a NAME under `KUBECODER_` itself — `400 validation-error`, no
+  session created ([worker-api.md](../../../docs/api/worker-api.md)) — so a client posting the route
+  directly is bound by that rule. It does not check a token's shape: it accepts a malformed token,
+  and the spawn drops it silently. The fleet MCP adapter's `start_headless_session` checks both
+  rules before calling ([session-tools.md](../../../mcp-server/docs/session-tools.md)).
   The vars persist on the session and are merged onto the worker's own process
   env at **every turn's** spawn with the **pass-through winning** over an inherited same-name var, and
   **`CLAUDECODE` is always stripped** — even when passed via `-e` (the nesting-detection carve-out), so

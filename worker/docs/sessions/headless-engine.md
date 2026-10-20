@@ -88,9 +88,13 @@ turn from `env.json`'s flag rather than held on the session, so it cannot go sta
 An empty `mcpConfig` therefore emits no pair only where the environment holds no fleet reach.
 
 `strictMcpConfig` suppresses the prepended registration — a caller that asked for a closed set gets
-one, which mirrors what strict already does to the worker's loopback server, and makes that flag the
-only way a granted environment's session gives up the fleet tools. What `strictMcpConfig` costs the
-session's MCP reach is in [../api/mcp-server.md](../api/mcp-server.md).
+one, which mirrors what strict already does to the worker's loopback server. What `strictMcpConfig`
+costs the session's MCP reach is in [../api/mcp-server.md](../api/mcp-server.md).
+`disableFleetAdmin` is the second way a granted environment's session gives up the fleet tools, and
+the one that gives up the credential too: every turn spawns without the prepend **and** without
+`KUBECODER_MCP_URL` and `KUBECODER_MCP_TOKEN` in `claude`'s environment, where strict leaves both.
+The environment's other sessions keep their reach, and neither knob adds a registration where
+`env.json` grants none.
 
 ### A headless session refuses inbound peer messages (D241)
 

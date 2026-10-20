@@ -363,10 +363,10 @@ RESERVED_ENV_PREFIX = "KUBECODER_"
 def _validated_env_vars(env_vars: list[str] | None) -> list[str]:
     """Apply the in-pod CLI's two ``-e/--env`` rules to the fleet pass-through: a token is
     ``NAME=VALUE`` with a non-empty NAME (the VALUE may be empty and may itself contain ``=``), and
-    NAME does not begin with ``KUBECODER_``, the environment's own variable namespace. That refusal
-    is the CLI's alone — the worker-side merge is unrestricted and the contract calls the field
-    already-validated (``HeadlessCreateRequest.env``) — so a fleet path that skipped it would open
-    a hole ``kc session create-headless`` closes. Refused before the ① call, naming the token."""
+    NAME does not begin with ``KUBECODER_``, the environment's own variable namespace. The contract
+    calls the field already-validated (``HeadlessCreateRequest.env``) and the worker's create route
+    checks the prefix alone, accepting a malformed token that the spawn then drops silently.
+    Refused before the ① call, naming the token."""
     if not env_vars:
         return []
     for token in env_vars:

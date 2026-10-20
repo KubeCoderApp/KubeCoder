@@ -31,7 +31,10 @@ serves the listener either way, and only the spawned `claude` decides whether to
 In a `fleetAdmin` environment the same flag costs a second server. The north adapter's registration
 reaches a session through `--mcp-config` rather than through `~/.claude.json`, so strict does not
 ignore it — the engine drops it deliberately instead, on the same reasoning
-([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)). The two servers are
+([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)).
+`disableFleetAdmin` drops that registration alone and leaves this server's: it is the second way a
+session gives up the fleet tools, and it strips the adapter's credential from `claude`'s environment
+as well ([../sessions/headless-engine.md](../sessions/headless-engine.md)). The two servers are
 otherwise independent: a granted session carries both, under distinct keys
 (`kubecoder-worker` here, `kubecoder-fleet` there).
 

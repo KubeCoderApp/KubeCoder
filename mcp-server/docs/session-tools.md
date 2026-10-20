@@ -105,8 +105,10 @@ a token must split on `=` into a non-empty NAME and a VALUE (which may be empty,
 contain `=`), and NAME must not begin with `KUBECODER_`, the environment's own variable namespace.
 Those are the in-pod `kc session create-headless` rules
 ([headless-cli.md](../../worker/docs/sessions/headless-cli.md)) restated here on purpose: the
-contract calls `HeadlessCreateRequest.env` *already-validated* and the worker-side merge applies no
-filter of its own, so a fleet path that skipped the check would open the hole the CLI closes.
+contract calls `HeadlessCreateRequest.env` *already-validated*, and the worker's create route checks
+the prefix alone — it accepts a malformed token, which the spawn then drops silently. A
+`KUBECODER_` NAME let through here would still be refused, coming back from ① as
+`422 validation-error` with the worker's title; checking it here names the token before any call.
 
 Four of ①'s create fields stay unreachable from this surface — `disableSlashCommands`,
 `strictMcpConfig`, `mcpConfig` and `enableCrossSessionMessaging`, all of them plumbing a driver
