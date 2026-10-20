@@ -95,3 +95,29 @@ func TestRunInABoxTheTargetCannotBuildIsRefused(t *testing.T) {
 		t.Errorf("the box failed yet the command ran (%v)", err)
 	}
 }
+
+// The terminal transport carries the scope as well: a cexec at a terminal from a boxed session goes
+// through attachTerminal, and the same unbuildable box is the daemon refusing it there too.
+func TestAttachTerminalInABoxTheTargetCannotBuildIsRefused(t *testing.T) {
+	redirectTerminal(t)
+	d, errb := terminalDeps(t)
+	elsewhere, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(elsewhere, "link")
+	if err := os.Symlink(d.Pwd, link); err != nil {
+		t.Fatal(err)
+	}
+	d.Env = map[string]string{sandbox.ScopeEnvVar: `{"writable":["` + d.Pwd + `","` + link + `"],"readOnly":[]}`}
+
+	if code := Run(d, []string{"tool", "touch", "written"}); code != exitSetup {
+		t.Fatalf("Run = %d, want %d; stderr %q", code, exitSetup, errb.String())
+	}
+	if !strings.Contains(errb.String(), "refused the request: sandbox: ") {
+		t.Errorf("stderr = %q, want the daemon's refusal naming the box's failure", errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(d.Pwd, "written")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the box failed yet the command ran (%v)", err)
+	}
+}
