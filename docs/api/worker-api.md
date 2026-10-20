@@ -401,7 +401,8 @@ never disagree about either.
   "env": ["TZ=UTC", "GREETING=hello,world"],
   "disableSlashCommands": true, "strictMcpConfig": true,
   "mcpConfig": [".mcp.json", "{\"mcpServers\":{\"probe\":{\"command\":\"probe\"}}}"],
-  "enableCrossSessionMessaging": true, "disableFleetAdmin": true }
+  "enableCrossSessionMessaging": true, "disableFleetAdmin": true,
+  "sandbox": true, "sandboxWritableDirs": ["/work/DesignAssistant/out"], "sandboxReadOnlyCwd": true }
 ```
 `cwd` is a `/work`-relative or absolute launch path (D091); `resume` is a prior `sessionId` to
 resume; `agent` / `model` / `reasoningEffort` select the driven agent's parameters. `env` is an
@@ -421,6 +422,23 @@ outright: every turn of that session spawns without the registration **and** wit
 `KUBECODER_MCP_URL` / `KUBECODER_MCP_TOKEN` in `claude`'s environment, while the environment's
 other sessions keep both. It needs no sandbox profile, and on an environment without the grant it
 changes nothing: no create field adds a fleet reach `env.json` does not grant.
+
+`sandbox`, `sandboxWritableDirs` and `sandboxReadOnlyCwd` (defaults `false`, `[]`, `false`) box the
+session; either of the last two implies `sandbox`. Every turn of a boxed session runs `claude` in a
+user and mount namespace the worker builds, as the session's own uid with no capabilities, sharing
+the pod's network and PID namespaces. `$HOME`, `/tmp`, the cwd and each `sandboxWritableDirs` entry
+are its writable roots, and every other mount is read-only; `sandboxReadOnlyCwd` makes the cwd a
+read-only root instead. A path's nearest enclosing root decides, so a listed directory inside a
+read-only cwd is writable; `/proc`, `/sys` and `/dev` are left as they are. The roots are resolved
+through their symlinks at create, and the box is rebuilt from them at every turn's spawn: a turn
+whose box cannot be built — a listed directory gone since create among the causes — resolves as an
+error naming the cause and never runs unboxed. The turn's environment carries the scope as
+`KUBECODER_SANDBOX_SCOPE`, JSON `{"writable":[…],"readOnly":[…]}`. A boxed create is refused, and
+nothing is created, with `409 capability-unavailable` on a pod whose `env.json` carries no
+`sandboxAppArmorProfile`, and with `400 validation-error` for a `sandboxWritableDirs` entry that is
+not an absolute path to an existing directory, a cwd that does not exist, or a read-only cwd that is
+itself a writable root — `$HOME`, `/tmp` or a listed entry. Each refusal's title names the cause
+and the path. A create with none of the three spawns `claude` unboxed.
 
 `enableCrossSessionMessaging` is the same shape with the polarity **inverted**: `false` — the
 default, and what an absent field means — is the value that makes the worker emit something. Every
@@ -787,10 +805,10 @@ malformed/empty body reads as `""` — a clear):
 | `200` | read; tunnel state; sshd status; session list; session start op result; status snapshot; session log; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
 | `202` | headless turn accepted (`…/messages`) — no body |
 | `204` | tunnel stopped; session ended; turn interrupted; env-name updated/cleared; sshd host identity accepted |
-| `400` | `validation-error` — a headless create whose `env` carries a `KUBECODER_`-prefixed NAME; a headless `response` stream whose `format` is neither `condensed` nor `raw` |
+| `400` | `validation-error` — a headless create whose `env` carries a `KUBECODER_`-prefixed NAME, or whose sandbox scope the worker refuses; a headless `response` stream whose `format` is neither `condensed` nor `raw` |
 | `401` | bad/absent per-env control token (every route except the two probes) |
 | `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops); unknown project `{verb}` or component |
-| `409` | capability not enabled (`capability-unavailable`); headless send to a busy session (`session-busy`) |
+| `409` | capability not enabled (`capability-unavailable`), a boxed headless create on a pod without the sandbox profile among them; headless send to a busy session (`session-busy`) |
 | `503` | not ready (worker gating setup in progress) — on `/readyz` |
 | `500` | `internal` (incl. a malformed `.kubecoder/project.yaml` on the project route) |
 
@@ -834,7 +852,7 @@ implementer's call; this fixes the *content*.
   "imageBuilder": false,                    // present-flag: true iff this env's pod carries the image builder (the manifest's `imageBuilder` opt-in, resolved against the deployment's builder block). Read only to decide whether the rendered CLAUDE.md teaches the `kaniko` client. default false
   "fleetAdmin": false,                      // present-flag: true iff this env's pod carries fleet reach — the manifest's `capabilities.fleetAdmin` opt-in, resolved against the MCP adapter endpoint + bearer reference the controller's own deployment was handed. True is exactly the case where `KUBECODER_MCP_URL` and `KUBECODER_MCP_TOKEN` are set on the dev container (below), so the worker registers the adapter with Claude only where the credential to reach it exists. default false
   "samba": false,                           // present-flag: true iff this env's pod carries the Samba /work sidecar (D139). Deployment-wide — the controller composes the sidecar into every env pod or into none — so it is identical on every env of a deployment and says the sidecar is composed, not that it is up
-  "sandboxAppArmorProfile": "kubecoder-sandbox",   // the AppArmor profile THIS pod stamped as a `Localhost` `appArmorProfile` on its dev container and every tool sidecar (inline tools and catalog toolchains — the `cexec` targets; no service, samba or image-builder sidecar and no init container carries it): the deployment's `controllerConfig.sandboxAppArmorProfile` as the pod was composed with it, verbatim. Deployment-wide, so identical on every env composed under one config. default null — the key was unset when this pod was composed, or the pod predates it, and its containers carry no profile
+  "sandboxAppArmorProfile": "kubecoder-sandbox",   // the AppArmor profile THIS pod stamped as a `Localhost` `appArmorProfile` on its dev container and every tool sidecar (inline tools and catalog toolchains — the `cexec` targets; no service, samba or image-builder sidecar and no init container carries it): the deployment's `controllerConfig.sandboxAppArmorProfile` as the pod was composed with it, verbatim. Deployment-wide, so identical on every env composed under one config. default null — the key was unset when this pod was composed, or the pod predates it, and its containers carry no profile; the worker then refuses a boxed headless create
   "controlPort": 44555
 }
 ```

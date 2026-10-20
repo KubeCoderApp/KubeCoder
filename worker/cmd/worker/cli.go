@@ -441,8 +441,8 @@ func newSessionListCmd() *cobra.Command {
 // the request (the worker's ResolveLaunchCwd resolves --cwd, not the CLI). The repeatable -e/--env
 // NAME=VALUE flag passes env vars through to the spawned claude; a malformed token or a
 // KUBECODER_-prefixed NAME is a usage error (exit 2) raised in the CLI layer BEFORE any
-// request/network — and it is the only CLI-layer refusal here, --mcp-config deliberately having
-// none. It owns its exit code via the `exit` seam (0 success / 1 failure), like the connect
+// request/network — and it is the only CLI-layer refusal here: --mcp-config has none, and the
+// sandbox flags are the worker's to refuse, its cause printed. It owns its exit code via the `exit` seam (0 success / 1 failure), like the connect
 // subcommands.
 func newCreateHeadlessCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -462,7 +462,7 @@ func newCreateHeadlessCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("cwd", "", "launch directory (a relative path resolves against /work; not validated — a missing directory fails the spawn)")
+	cmd.Flags().String("cwd", "", "launch directory (a relative path resolves against /work; a missing directory fails the spawn, or refuses a sandboxed create)")
 	cmd.Flags().String("resume", "", "resume a prior session by its sessionId")
 	cmd.Flags().String("agent", "", "the agent to drive")
 	cmd.Flags().String("model", "", "the model to drive")
@@ -479,6 +479,10 @@ func newCreateHeadlessCmd() *cobra.Command {
 	// comma-split. Unvalidated here — a path and inline JSON are both legal, so claude judges the value.
 	cmd.Flags().StringArray("mcp-config", nil, "pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)")
 	cmd.Flags().Bool("disable-fleet-admin", false, "spawn claude without the environment's fleetAdmin tools and their credential (no effect where the environment holds no fleetAdmin grant)")
+	cmd.Flags().Bool("sandbox", false, "run every turn's claude in a write-scope box: $HOME, /tmp, the cwd and each --sandbox-writable-dir stay writable, every other mount is read-only (refused where the deployment configures no sandbox AppArmor profile)")
+	// StringArray, like --env: a path may contain `,`.
+	cmd.Flags().StringArray("sandbox-writable-dir", nil, "an absolute path to an existing directory the sandboxed claude may write (repeatable; implies --sandbox)")
+	cmd.Flags().Bool("sandbox-ro-cwd", false, "make the cwd read-only to the sandboxed claude (implies --sandbox)")
 	return cmd
 }
 
@@ -500,7 +504,7 @@ func envTokenError(kv string) string {
 // headlessCreateRequest builds the create request from the flags, setting each nullable field ONLY
 // when the flag was changed so an unset flag stays nil (the worker falls back to the env's configured
 // default). Presence via Flags().Changed keeps `--cwd ""` meaningful (force the env.cwd default) and
-// leaves the two repeatable lists empty when their flag was not supplied. The four boolean knobs
+// leaves the three repeatable lists empty when their flag was not supplied. The six boolean knobs
 // have no unset state — absent is false — so they read straight off the flag set;
 // --enable-cross-session-messaging is the one whose false makes the worker emit something (the
 // refusal settings) rather than nothing.
@@ -527,6 +531,11 @@ func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
 		req.McpConfig, _ = cmd.Flags().GetStringArray("mcp-config")
 	}
 	req.DisableFleetAdmin, _ = cmd.Flags().GetBool("disable-fleet-admin")
+	req.Sandbox, _ = cmd.Flags().GetBool("sandbox")
+	if cmd.Flags().Changed("sandbox-writable-dir") {
+		req.SandboxWritableDirs, _ = cmd.Flags().GetStringArray("sandbox-writable-dir")
+	}
+	req.SandboxReadOnlyCwd, _ = cmd.Flags().GetBool("sandbox-ro-cwd")
 	return req
 }
 

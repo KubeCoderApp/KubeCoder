@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 )
 
 // process is a running `claude` subprocess the engine drives for one turn: a raw-stdout line stream,
@@ -34,9 +35,10 @@ type process interface {
 }
 
 // spawnFunc spawns `claude`, delivers the one stream-json user envelope on stdin (left OPEN), and
-// returns a process handle. Injected on the engine so tests supply a scripted process instead of a
-// real binary. ctx cancellation kills the process.
-type spawnFunc func(ctx context.Context, argv []string, cwd string, env []string, prompt string) (process, error)
+// returns a process handle. A non-nil scope runs it inside the write-scope box, or not at all.
+// Injected on the engine so tests supply a scripted process instead of a real binary. ctx
+// cancellation kills the process.
+type spawnFunc func(ctx context.Context, argv []string, cwd string, env []string, scope *sandbox.Scope, prompt string) (process, error)
 
 // killGrace is how long CloseStdin/Wait waits for a graceful exit before SIGKILL.
 const killGrace = 15 * time.Second
@@ -135,6 +137,9 @@ type envOptions struct {
 	// disableFleetAdmin strips the fleet adapter's endpoint and bearer, so a turn of a session that
 	// gave the fleet tools up holds no credential to reach the adapter by hand either.
 	disableFleetAdmin bool
+
+	// scope is a boxed turn's sandbox.ScopeEnvVar NAME=VALUE entry; empty for a turn run unboxed.
+	scope string
 }
 
 // buildEnv is the spawned process environment (port of _build_env): the worker's own environment with
@@ -142,9 +147,10 @@ type envOptions struct {
 // inherited same-name var — de-duplicated so each NAME appears exactly once (Unix getenv resolves the
 // FIRST match, so a leftover `NAME=inherited` beside `NAME=passthrough` would invert the precedence).
 // CLAUDECODE is always stripped regardless of source, and under disableFleetAdmin so are
-// fleetmcp.URLEnvVar and fleetmcp.TokenEnvVar. The pass-through is unrestricted here (no NAME
-// allow/denylist); the stripped names are the sole carve-out. Called at every turn's spawn, so the
-// merge is re-applied per turn rather than cached.
+// fleetmcp.URLEnvVar and fleetmcp.TokenEnvVar. A boxed turn's scope entry wins over the pass-through
+// and the inherited env alike. The pass-through is unrestricted here (no NAME allow/denylist); the
+// stripped names are the sole carve-out. Called at every turn's spawn, so the merge is re-applied
+// per turn rather than cached.
 func buildEnv(opts envOptions) []string {
 	stripped := map[string]bool{claudeCodeVar: true}
 	if opts.disableFleetAdmin {
@@ -165,6 +171,12 @@ func buildEnv(opts envOptions) []string {
 			order = append(order, name)
 		}
 		override[name] = kv
+	}
+	if opts.scope != "" {
+		if _, ok := override[sandbox.ScopeEnvVar]; !ok {
+			order = append(order, sandbox.ScopeEnvVar)
+		}
+		override[sandbox.ScopeEnvVar] = opts.scope
 	}
 
 	src := os.Environ()
@@ -235,9 +247,10 @@ type osProcess struct {
 	killOnce sync.Once
 }
 
-// osSpawn is the production spawnFunc: it starts `claude`, delivers the envelope on stdin (left
-// open), drains stderr, streams stdout line-by-line, and kills the process when ctx is cancelled.
-func osSpawn(ctx context.Context, argv []string, cwd string, env []string, prompt string) (process, error) {
+// osSpawn is the production spawnFunc: it starts `claude` — inside the box when scope is non-nil —
+// delivers the envelope on stdin (left open), drains stderr, streams stdout line-by-line, and kills
+// the process when ctx is cancelled.
+func osSpawn(ctx context.Context, argv []string, cwd string, env []string, scope *sandbox.Scope, prompt string) (process, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = env
@@ -254,7 +267,11 @@ func osSpawn(ctx context.Context, argv []string, cwd string, env []string, promp
 	if err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	start := cmd.Start
+	if scope != nil {
+		start = func() error { return sandbox.Start(cmd, *scope) }
+	}
+	if err := start(); err != nil {
 		return nil, err
 	}
 

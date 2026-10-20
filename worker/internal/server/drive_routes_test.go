@@ -2,6 +2,8 @@ package server_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,6 +110,54 @@ func TestCreateHeadlessReservedEnv(t *testing.T) {
 				}
 				if len(fd.CreateReqs) != 0 {
 					t.Errorf("Create calls = %d, want 0", len(fd.CreateReqs))
+				}
+			})
+		}
+	}
+}
+
+// A create the engine refuses reaches the caller with its cause on both front doors: a pod without
+// the sandbox profile is 409 capability-unavailable, a scope the engine cannot hold 400
+// validation-error, each titled with the engine's own text; any other create failure stays 500
+// internal.
+func TestCreateHeadlessRefusals(t *testing.T) {
+	doors := []struct {
+		name string
+		post func(fd *internaltest.FakeDrive) *httptest.ResponseRecorder
+	}{
+		{"surface3", func(fd *internaltest.FakeDrive) *httptest.ResponseRecorder {
+			return doBodyToken(t, server.New(readyDrive(fd)), "POST", "/sessions/headless", authToken, `{"sandbox":true}`)
+		}},
+		{"local", func(fd *internaltest.FakeDrive) *httptest.ResponseRecorder {
+			return doBody(t, localDrive(fd), "POST", "/local/sessions/headless", `{"sandbox":true}`)
+		}},
+	}
+	invalid := fmt.Errorf("%w: sandboxWritableDirs entry %q does not exist", headless.ErrInvalidScope, "/work/gone")
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		typ    contracts.ProblemType
+		title  string
+	}{
+		{"no profile", headless.ErrSandboxUnavailable, http.StatusConflict, contracts.ProblemTypeCapabilityUnavailable,
+			"sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile"},
+		{"invalid scope", invalid, http.StatusBadRequest, contracts.ProblemTypeValidationError,
+			`invalid sandbox scope: sandboxWritableDirs entry "/work/gone" does not exist`},
+		{"anything else", errors.New("disk full"), http.StatusInternalServerError, contracts.ProblemTypeInternal,
+			"failed to create headless session"},
+	}
+	for _, door := range doors {
+		for _, tc := range cases {
+			t.Run(door.name+"/"+tc.name, func(t *testing.T) {
+				rec := door.post(&internaltest.FakeDrive{CreateErr: tc.err})
+				if rec.Code != tc.status {
+					t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+				}
+				var p contracts.Problem
+				decode(t, rec, &p)
+				if p.Type != string(tc.typ) || p.Title != tc.title || p.Status != tc.status {
+					t.Errorf("problem = %+v, want %s %q", p, tc.typ, tc.title)
 				}
 			})
 		}

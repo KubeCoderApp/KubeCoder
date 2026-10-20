@@ -13,6 +13,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
@@ -29,8 +30,12 @@ var (
 )
 
 // TestMain removes the built shim after the package's tests. The build itself is lazy, so a run
-// that touches no end-to-end test builds nothing.
+// that touches no end-to-end test builds nothing. A boxed spawn re-execs this binary as the box's
+// init (sandbox.Start runs os.Executable under sandbox.InitName), which the first arm serves.
 func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == sandbox.InitName {
+		os.Exit(sandbox.RunInit(os.Args[1:], os.Stderr))
+	}
 	status := m.Run()
 	if shimBinaryDir != "" {
 		_ = os.RemoveAll(shimBinaryDir)

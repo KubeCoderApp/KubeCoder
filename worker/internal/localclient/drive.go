@@ -23,7 +23,7 @@ var ErrBusy = fmt.Errorf("session busy")
 // would abort every real turn (M-R3).
 type DriveClient interface {
 	// CreateHeadless registers a headless session and returns its create-time status snapshot
-	// (POST /local/sessions/headless).
+	// (POST /local/sessions/headless). A refused create is a *RefusalError.
 	CreateHeadless(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error)
 	// SendHeadless delivers one message to a headless session (POST .../messages). A 202 is nil; a
 	// 409 is ErrBusy (an in-flight turn); a 404 is ErrNotFound (unknown / non-headless name).
@@ -47,7 +47,8 @@ type DriveClient interface {
 }
 
 // CreateHeadless POSTs /local/sessions/headless with the create request and decodes the create-time
-// StatusSnapshot (name assigned, status starting→idle, sessionId empty).
+// StatusSnapshot (name assigned, status starting→idle, sessionId empty). A refused create is a
+// *RefusalError carrying the worker's cause.
 func (c *HTTPClient) CreateHeadless(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
 	var out contracts.StatusSnapshot
 	body, err := json.Marshal(req)
@@ -60,12 +61,38 @@ func (c *HTTPClient) CreateHeadless(req contracts.HeadlessCreateRequest) (contra
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return out, ErrRequestFailed
+		return out, refusal(resp)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, err
 	}
 	return out, nil
+}
+
+// RefusalError is a request the worker refused: a 4xx carrying a problem document, whose title is
+// the cause.
+type RefusalError struct {
+	Problem contracts.Problem
+}
+
+func (e *RefusalError) Error() string {
+	if e.Problem.Detail != nil {
+		return e.Problem.Title + ": " + *e.Problem.Detail
+	}
+	return e.Problem.Title
+}
+
+// refusal is the error a non-200 answer is: a *RefusalError for a 4xx carrying a titled problem
+// document, else ErrRequestFailed.
+func refusal(resp *http.Response) error {
+	if resp.StatusCode/100 != 4 {
+		return ErrRequestFailed
+	}
+	var p contracts.Problem
+	if err := json.NewDecoder(resp.Body).Decode(&p); err != nil || p.Title == "" {
+		return ErrRequestFailed
+	}
+	return &RefusalError{Problem: p}
 }
 
 // SendHeadless POSTs one message to a headless session, mapping the status codes: 202 → nil (the

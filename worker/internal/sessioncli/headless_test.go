@@ -216,6 +216,22 @@ func TestCreateHeadlessError(t *testing.T) {
 	}
 }
 
+// A refused create prints the worker's cause, not a generic failure.
+func TestCreateHeadlessPrintsTheWorkersCause(t *testing.T) {
+	cause := `invalid sandbox scope: sandboxWritableDirs entry "out" is not an absolute path`
+	f := &fakeDriveClient{createErr: &localclient.RefusalError{Problem: contracts.Problem{Title: cause, Status: 400}}}
+	d, out, errb := driveDepsFor(f)
+	if code := CreateHeadless(d, contracts.HeadlessCreateRequest{SandboxWritableDirs: []string{"out"}}); code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout = %q, want empty on a refusal", out.String())
+	}
+	if want := "failed to create headless session: " + cause + "\n"; errb.String() != want {
+		t.Errorf("stderr = %q, want %q", errb.String(), want)
+	}
+}
+
 // --- send ---
 
 func TestSendPromptFileToStdout(t *testing.T) {

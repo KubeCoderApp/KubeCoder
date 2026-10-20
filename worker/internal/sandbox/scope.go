@@ -11,6 +11,10 @@ import (
 	"strings"
 )
 
+// ScopeEnvVar is the variable a boxed headless turn's environment carries its Scope in, as JSON. It
+// is informational: the mounts are the enforcement.
+const ScopeEnvVar = "KUBECODER_SANDBOX_SCOPE"
+
 // Scope is a box's write scope: its writable roots and its read-only roots, each an absolute, clean
 // path with no symlink in it.
 type Scope struct {

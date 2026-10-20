@@ -13,6 +13,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
@@ -102,6 +103,12 @@ type sessionState struct {
 	// disableFleetAdmin is re-read at every turn's spawn too: it drops the fleet registration
 	// (turnMCPConfig) and the adapter's credential (buildEnv).
 	disableFleetAdmin bool
+
+	// scope is the write scope every turn's `claude` runs boxed in, resolved at create and rebuilt
+	// into a fresh box at every spawn; nil for a session created without the sandbox knobs. scopeEnv
+	// is its sandbox.ScopeEnvVar entry.
+	scope    *sandbox.Scope
+	scopeEnv string
 
 	// sessionID is the conversation this session is bound to and the id every spawn passes to
 	// `--resume`: the create-supplied resume id, overwritten by the id each turn reports.
@@ -211,11 +218,22 @@ func (e *Engine) signal(s *sessionState) {
 // Create registers a headless session (status starting → idle) and allocates its empty condensed log
 // and raw file; no subprocess is spawned yet. It returns the status snapshot (the assigned name;
 // sessionId the `resume` id when one was given, else empty until the first turn). The name comes
-// from the cross-kind authority so it never collides with a tmux session.
+// from the cross-kind authority so it never collides with a tmux session. A sandboxed create the
+// worker cannot hold (ErrSandboxUnavailable, ErrInvalidScope) creates nothing.
 func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
 	cwd := e.cfg.LaunchCwd()
 	if req.Cwd != nil && *req.Cwd != "" {
 		cwd = config.ResolveLaunchCwd(e.cfg.WorkRoot, *req.Cwd)
+	}
+	scope, err := e.resolveScope(req, cwd)
+	if err != nil {
+		return contracts.StatusSnapshot{}, err
+	}
+	var scopeEnv string
+	if scope != nil {
+		if scopeEnv, err = scopeEnvEntry(*scope); err != nil {
+			return contracts.StatusSnapshot{}, err
+		}
 	}
 
 	name := e.authority.Allocate(contracts.SessionModeHeadless)
@@ -245,6 +263,8 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 		enableCrossSessionMessaging: req.EnableCrossSessionMessaging,
 		mcpConfig:                   req.McpConfig,
 		disableFleetAdmin:           req.DisableFleetAdmin,
+		scope:                       scope,
+		scopeEnv:                    scopeEnv,
 		status:                      contracts.HeadlessStatusIdle,
 		lastRequest:                 e.now(),
 		log:                         log,
@@ -302,13 +322,14 @@ func (e *Engine) Send(name, message string) error {
 		mcpConfig:                   e.turnMCPConfig(s),
 	})
 	cwd := s.cwd
-	envOpts := envOptions{passthrough: s.env, disableFleetAdmin: s.disableFleetAdmin}
+	envOpts := envOptions{passthrough: s.env, disableFleetAdmin: s.disableFleetAdmin, scope: s.scopeEnv}
+	scope := s.scope
 	turn := s.turn + 1 // the number finishTurn stamps on this turn's result
 	e.signal(s)
 	e.mu.Unlock()
 
 	e.statusSignal()
-	go e.runTurn(s, turnCtx, argv, cwd, envOpts, message, turn)
+	go e.runTurn(s, turnCtx, argv, cwd, envOpts, scope, message, turn)
 	return nil
 }
 
@@ -330,9 +351,9 @@ func (e *Engine) turnMCPConfig(s *sessionState) []string {
 // runTurn drives one turn: spawn claude, stream stdout → condense → append to the log and the raw
 // file, detect the terminal result, capture the session id, then close stdin/reap and resolve. Runs
 // off the lock; only the per-line append + the resolution touch mu (short critical sections). turn
-// is the number the turn's message lines carry.
-func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, envOpts envOptions, message string, turn int) {
-	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(envOpts), message)
+// is the number the turn's message lines carry; a non-nil scope boxes the turn's `claude`.
+func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, envOpts envOptions, scope *sandbox.Scope, message string, turn int) {
+	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(envOpts), scope, message)
 	if err != nil {
 		e.finishTurn(s, "spawn failed: "+err.Error(), true)
 		return

@@ -264,7 +264,7 @@ func TestOsSpawnRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	proc, err := osSpawn(ctx, []string{"sh", "-c", "cat"}, "", os.Environ(), "hello-prompt")
+	proc, err := osSpawn(ctx, []string{"sh", "-c", "cat"}, "", os.Environ(), nil, "hello-prompt")
 	if err != nil {
 		t.Fatalf("osSpawn: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestOsSpawnKill(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	proc, err := osSpawn(ctx, []string{"sh", "-c", "sleep 30"}, "", os.Environ(), "x")
+	proc, err := osSpawn(ctx, []string{"sh", "-c", "sleep 30"}, "", os.Environ(), nil, "x")
 	if err != nil {
 		t.Fatalf("osSpawn: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestOsSpawnCtxCancelKills(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 
-	proc, err := osSpawn(ctx, []string{"sh", "-c", "sleep 30"}, "", os.Environ(), "x")
+	proc, err := osSpawn(ctx, []string{"sh", "-c", "sleep 30"}, "", os.Environ(), nil, "x")
 	if err != nil {
 		t.Fatalf("osSpawn: %v", err)
 	}

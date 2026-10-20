@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 )
 
 // Every engine test but the end-to-end ones drives a fake behind the four-method seam (process,
@@ -23,7 +25,7 @@ const contractTimeout = 10 * time.Second
 // behaviour every hand-driven fakeProcess in this package models.
 func scriptedSpawn(t *testing.T) spawnFunc {
 	t.Helper()
-	return func(ctx context.Context, argv []string, cwd string, env []string, prompt string) (process, error) {
+	return func(ctx context.Context, argv []string, cwd string, env []string, _ *sandbox.Scope, prompt string) (process, error) {
 		lines, _ := shimTurn{prompt: prompt}.run(t)
 		p := newFakeProcess()
 		// Mirror osSpawn: the turn ctx owns the kill from the moment the process exists.
@@ -56,7 +58,7 @@ func spawnOne(t *testing.T, spawn spawnFunc, prompt string) process {
 	t.Setenv("HOME", t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	proc, err := spawn(ctx, buildArgv(argvOptions{}), t.TempDir(), buildEnv(envOptions{}), prompt)
+	proc, err := spawn(ctx, buildArgv(argvOptions{}), t.TempDir(), buildEnv(envOptions{}), nil, prompt)
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,6 +157,9 @@ func TestCreateHeadlessClaudeFlagKnobs(t *testing.T) {
 		{"enable-cross-session-messaging", "bool"},
 		{"mcp-config", "stringArray"},
 		{"disable-fleet-admin", "bool"},
+		{"sandbox", "bool"},
+		{"sandbox-writable-dir", "stringArray"},
+		{"sandbox-ro-cwd", "bool"},
 	} {
 		f := cmd.Flags().Lookup(tc.name)
 		if f == nil {
@@ -175,9 +179,9 @@ func TestCreateHeadlessClaudeFlagKnobs(t *testing.T) {
 }
 
 // TestCreateHeadlessClaudeFlagKnobsThread: the flags thread verbatim into the request body — all
-// four bools true, and repeated --mcp-config values in order, duplicates kept, a value carrying `,`
-// and `=` unsplit. Nothing here is validated: a path and inline JSON are both legal, and claude
-// judges the value.
+// six bools true, and repeated --mcp-config and --sandbox-writable-dir values in order, duplicates
+// kept, a value carrying `,` and `=` unsplit. Nothing here is validated: a path and inline JSON are
+// both legal, and claude judges the value; the worker judges a writable dir.
 func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
 	orig := createHeadlessSession
 	t.Cleanup(func() { createHeadlessSession = orig })
@@ -194,9 +198,14 @@ func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
 		"--strict-mcp-config",
 		"--enable-cross-session-messaging",
 		"--disable-fleet-admin",
+		"--sandbox",
+		"--sandbox-ro-cwd",
 		"--mcp-config", ".mcp.json",
 		"--mcp-config", inline,
 		"--mcp-config", ".mcp.json",
+		"--sandbox-writable-dir", "/work/a,b",
+		"--sandbox-writable-dir", "relative",
+		"--sandbox-writable-dir", "/work/a,b",
 	})
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
@@ -213,6 +222,12 @@ func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
 	if !gotReq.DisableFleetAdmin {
 		t.Error("req.DisableFleetAdmin = false, want true")
 	}
+	if !gotReq.Sandbox || !gotReq.SandboxReadOnlyCwd {
+		t.Errorf("req.Sandbox, req.SandboxReadOnlyCwd = %v, %v; want true, true", gotReq.Sandbox, gotReq.SandboxReadOnlyCwd)
+	}
+	if want := []string{"/work/a,b", "relative", "/work/a,b"}; !slices.Equal(gotReq.SandboxWritableDirs, want) {
+		t.Errorf("req.SandboxWritableDirs = %v, want %v (StringArray, in order, duplicates kept)", gotReq.SandboxWritableDirs, want)
+	}
 	want := []string{".mcp.json", inline, ".mcp.json"}
 	if len(gotReq.McpConfig) != len(want) {
 		t.Fatalf("req.McpConfig = %v, want %v (StringArray, in order, duplicates kept)", gotReq.McpConfig, want)
@@ -228,9 +243,9 @@ func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
 // field. The thread test passes all four on one invocation, where a swapped read of the flag names
 // is invisible — `--disable-slash-commands` alone would then spawn `--strict-mcp-config`, which with
 // no --mcp-config alongside it strips every MCP server from the session, or would silently open the
-// session to inbound peer turns or strip its fleet tools.
+// session to inbound peer turns or strip its fleet tools, or box it under the wrong scope.
 func TestCreateHeadlessBooleanKnobsMapIndependently(t *testing.T) {
-	type knobs struct{ disable, strict, enable, noFleet bool }
+	type knobs struct{ disable, strict, enable, noFleet, sandbox, roCwd bool }
 	for _, tc := range []struct {
 		flag string
 		want knobs
@@ -239,6 +254,8 @@ func TestCreateHeadlessBooleanKnobsMapIndependently(t *testing.T) {
 		{"--strict-mcp-config", knobs{strict: true}},
 		{"--enable-cross-session-messaging", knobs{enable: true}},
 		{"--disable-fleet-admin", knobs{noFleet: true}},
+		{"--sandbox", knobs{sandbox: true}},
+		{"--sandbox-ro-cwd", knobs{roCwd: true}},
 	} {
 		t.Run(tc.flag, func(t *testing.T) {
 			orig := createHeadlessSession
@@ -253,10 +270,14 @@ func TestCreateHeadlessBooleanKnobsMapIndependently(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit = %d, want 0", code)
 			}
-			got := knobs{gotReq.DisableSlashCommands, gotReq.StrictMcpConfig, gotReq.EnableCrossSessionMessaging, gotReq.DisableFleetAdmin}
+			got := knobs{gotReq.DisableSlashCommands, gotReq.StrictMcpConfig, gotReq.EnableCrossSessionMessaging,
+				gotReq.DisableFleetAdmin, gotReq.Sandbox, gotReq.SandboxReadOnlyCwd}
 			if got != tc.want {
-				t.Errorf("%s → {disableSlashCommands strictMcpConfig enableCrossSessionMessaging disableFleetAdmin} = %+v, want %+v",
+				t.Errorf("%s → {disableSlashCommands strictMcpConfig enableCrossSessionMessaging disableFleetAdmin sandbox sandboxReadOnlyCwd} = %+v, want %+v",
 					tc.flag, got, tc.want)
+			}
+			if gotReq.SandboxWritableDirs != nil {
+				t.Errorf("%s → sandboxWritableDirs = %v, want none", tc.flag, gotReq.SandboxWritableDirs)
 			}
 		})
 	}

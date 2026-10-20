@@ -10,16 +10,19 @@ Usage:
   kc session create-headless [flags]
 
 Flags:
-      --agent string                     the agent to drive
-      --cwd string                       launch directory (a relative path resolves against /work; not validated — a missing directory fails the spawn)
-      --disable-fleet-admin              spawn claude without the environment's fleetAdmin tools and their credential (no effect where the environment holds no fleetAdmin grant)
-      --disable-slash-commands           pass --disable-slash-commands to the spawned claude
-      --enable-cross-session-messaging   let the spawned claude take inbound messages from other sessions and discover them (off by default: inbound is refused and peer discovery denied)
-  -e, --env stringArray                  pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins; NAME must not begin with KUBECODER_)
-  -h, --help                             help for create-headless
-      --mcp-config stringArray           pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)
-      --model string                     the model to drive
-      --reasoning-effort string          the reasoning-effort level
-      --resume string                    resume a prior session by its sessionId
-      --strict-mcp-config                pass --strict-mcp-config to the spawned claude
+      --agent string                       the agent to drive
+      --cwd string                         launch directory (a relative path resolves against /work; a missing directory fails the spawn, or refuses a sandboxed create)
+      --disable-fleet-admin                spawn claude without the environment's fleetAdmin tools and their credential (no effect where the environment holds no fleetAdmin grant)
+      --disable-slash-commands             pass --disable-slash-commands to the spawned claude
+      --enable-cross-session-messaging     let the spawned claude take inbound messages from other sessions and discover them (off by default: inbound is refused and peer discovery denied)
+  -e, --env stringArray                    pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins; NAME must not begin with KUBECODER_)
+  -h, --help                               help for create-headless
+      --mcp-config stringArray             pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)
+      --model string                       the model to drive
+      --reasoning-effort string            the reasoning-effort level
+      --resume string                      resume a prior session by its sessionId
+      --sandbox                            run every turn's claude in a write-scope box: $HOME, /tmp, the cwd and each --sandbox-writable-dir stay writable, every other mount is read-only (refused where the deployment configures no sandbox AppArmor profile)
+      --sandbox-ro-cwd                     make the cwd read-only to the sandboxed claude (implies --sandbox)
+      --sandbox-writable-dir stringArray   an absolute path to an existing directory the sandboxed claude may write (repeatable; implies --sandbox)
+      --strict-mcp-config                  pass --strict-mcp-config to the spawned claude
 ```

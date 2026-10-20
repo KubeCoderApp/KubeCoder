@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
@@ -29,6 +30,48 @@ func TestCreateHeadless(t *testing.T) {
 	}
 	if snap.Name != "claude-3" || snap.Mode != contracts.SessionModeHeadless {
 		t.Fatalf("snap = %+v, want claude-3/headless", snap)
+	}
+}
+
+// A refused create is a *RefusalError carrying the worker's problem whole, its title the cause; a
+// 5xx, or a 4xx without a titled problem document, is ErrRequestFailed.
+func TestCreateHeadlessRefusal(t *testing.T) {
+	const cause = `invalid sandbox scope: sandboxWritableDirs entry "out" is not an absolute path`
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		refused bool
+	}{
+		{"400 problem", http.StatusBadRequest, `{"type":"validation-error","title":"` + strings.ReplaceAll(cause, `"`, `\"`) + `","status":400}`, true},
+		{"409 problem", http.StatusConflict, `{"type":"capability-unavailable","title":"` + strings.ReplaceAll(cause, `"`, `\"`) + `","status":409}`, true},
+		{"500 problem", http.StatusInternalServerError, `{"type":"internal","title":"failed to create headless session","status":500}`, false},
+		{"400 without a problem", http.StatusBadRequest, `400 page`, false},
+		{"400 untitled problem", http.StatusBadRequest, `{"type":"validation-error","status":400}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := localclient.NewWithBaseURL(srv.URL).CreateHeadless(contracts.HeadlessCreateRequest{Sandbox: true})
+			var refusal *localclient.RefusalError
+			if !tc.refused {
+				if !errors.Is(err, localclient.ErrRequestFailed) {
+					t.Fatalf("err = %v, want ErrRequestFailed", err)
+				}
+				return
+			}
+			if !errors.As(err, &refusal) {
+				t.Fatalf("err = %v (%T), want a *RefusalError", err, err)
+			}
+			if err.Error() != cause || refusal.Problem.Status != tc.status {
+				t.Errorf("refusal = %q (status %d), want %q (status %d)", err, refusal.Problem.Status, cause, tc.status)
+			}
+		})
 	}
 }
 

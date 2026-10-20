@@ -70,8 +70,8 @@ type OpenResponse struct {
 var ErrNotFound = errors.New("session not found")
 
 // ErrRequestFailed is the fall-through every op returns for a status its own switch does not map —
-// ErrBusy and ErrNotFound claim the two the code can tell apart, and this one is what is left when
-// it can tell nothing further apart. Every print site wraps it behind a lead naming the op, so it
+// ErrBusy, ErrNotFound and a create's *RefusalError claim what the code can tell apart, and this one
+// is what is left when it can tell nothing further apart. Every print site wraps it behind a lead naming the op, so it
 // names no method, path or status code of its own; a `kc` mode has no log to put those in either.
 var ErrRequestFailed = errors.New("this environment could not carry out the request; retry it, and if it keeps failing run `kc env restart`")
 

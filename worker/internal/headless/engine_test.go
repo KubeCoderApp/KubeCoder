@@ -10,6 +10,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
@@ -99,6 +100,7 @@ type spawnCall struct {
 	argv   []string
 	cwd    string
 	env    []string
+	scope  *sandbox.Scope
 	prompt string
 }
 
@@ -115,9 +117,9 @@ type fakeSpawner struct {
 
 func newFakeSpawner() *fakeSpawner { return &fakeSpawner{procs: make(chan *fakeProcess, 8)} }
 
-func (s *fakeSpawner) fn(ctx context.Context, argv []string, cwd string, env []string, prompt string) (process, error) {
+func (s *fakeSpawner) fn(ctx context.Context, argv []string, cwd string, env []string, scope *sandbox.Scope, prompt string) (process, error) {
 	s.mu.Lock()
-	s.calls = append(s.calls, spawnCall{ctx: ctx, argv: argv, cwd: cwd, env: env, prompt: prompt})
+	s.calls = append(s.calls, spawnCall{ctx: ctx, argv: argv, cwd: cwd, env: env, scope: scope, prompt: prompt})
 	err := s.err
 	hold := s.hold
 	s.mu.Unlock()
@@ -704,7 +706,7 @@ func TestEndDuringInFlightTurnDoesNotCorruptReusedLog(t *testing.T) {
 	e, _ := newTestEngine(t)
 	spawnStarted := make(chan struct{})
 	resumeSpawn := make(chan struct{})
-	e.spawn = func(_ context.Context, _ []string, _ string, _ []string, _ string) (process, error) {
+	e.spawn = func(_ context.Context, _ []string, _ string, _ []string, _ *sandbox.Scope, _ string) (process, error) {
 		close(spawnStarted)
 		<-resumeSpawn
 		p := newFakeProcess()

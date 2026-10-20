@@ -29,11 +29,14 @@ const statusWaitCapMs = 10000
 // coordinator (rt.Drive) — one engine, two front doors, no second implementation. Request bodies are
 // decoded forgivingly (the ③ session routes do the same; the localhost surface is a trusted in-pod
 // client), and errors map through the raw engine/manager sentinels: headless.IsBusy → 409
-// session-busy, headless/session.IsUnknownSession → 404 not-found, else 500.
+// session-busy, headless/session.IsUnknownSession → 404 not-found, the create's sandbox refusals →
+// 409 capability-unavailable / 400 validation-error, else 500.
 
 // createHeadless registers a headless session and returns its status snapshot (200). An env NAME
 // under session.ReservedEnvPrefix is refused with 400 validation-error before anything is created:
-// a pass-through KUBECODER_SESSION_NAME would re-key the session's registry row.
+// a pass-through KUBECODER_SESSION_NAME would re-key the session's registry row. A sandboxed create
+// on a pod without the profile is 409 capability-unavailable, one whose scope the engine refuses 400
+// validation-error, each titled with the engine's cause.
 func createHeadless(rt *runtime.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req contracts.HeadlessCreateRequest
@@ -50,11 +53,16 @@ func createHeadless(rt *runtime.Runtime) http.HandlerFunc {
 			}
 		}
 		snap, err := rt.Drive.Create(req)
-		if err != nil {
+		switch {
+		case err == nil:
+			writeJSON(w, http.StatusOK, snap)
+		case headless.IsSandboxUnavailable(err):
+			problem.Write(w, problem.New(http.StatusConflict, contracts.ProblemTypeCapabilityUnavailable, err.Error()))
+		case headless.IsInvalidScope(err):
+			problem.Write(w, problem.New(http.StatusBadRequest, contracts.ProblemTypeValidationError, err.Error()))
+		default:
 			writeInternal(w, "failed to create headless session")
-			return
 		}
-		writeJSON(w, http.StatusOK, snap)
 	}
 }
 

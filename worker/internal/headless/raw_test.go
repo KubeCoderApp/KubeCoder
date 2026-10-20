@@ -11,6 +11,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
@@ -79,7 +80,7 @@ func requireLines(t *testing.T, what string, got, want []string) {
 // bufferedSpawn hands the engine processes whose whole stdout is already buffered when the spawn
 // returns, so lines the engine drains after the terminal result are there to drain.
 func bufferedSpawn(e *Engine, lines []string) {
-	e.spawn = func(_ context.Context, _ []string, _ string, _ []string, _ string) (process, error) {
+	e.spawn = func(_ context.Context, _ []string, _ string, _ []string, _ *sandbox.Scope, _ string) (process, error) {
 		p := newFakeProcess()
 		emitAll(p, lines)
 		return p, nil
