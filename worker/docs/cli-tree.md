@@ -20,9 +20,10 @@ per-session, so a category would be a misnomer (D185). `kc status` deliberately 
 the per-session `kc session status <name>`: the top-level one takes `NoArgs`, the per-session one
 `ExactArgs(1)`, and they hang off different parents, so cobra resolves each unambiguously.
 
-`sandbox-hook` earns the top level because no operator and no agent runs it: it is the **PreToolUse
-hook** a sandboxed headless session's `claude` runs before each file-tool call (slice 249), deciding
-the payload on its stdin against the write scope its own environment carries. It acts on no env and
+`sandbox-hook` earns the top level because no operator and no agent runs it (D293): it is the
+**PreToolUse hook** a sandboxed headless session's `claude` runs before each file-tool call, deciding
+the payload on its stdin against the write scope its own environment carries
+([sandbox.md](sandbox.md#the-write-scope-hook)). It acts on no env and
 on no named session, so neither category fits, and under `session` it would read as a verb on one.
 Its exit codes are the hook contract's rather than the tree's — 0 lets the call through, 2 denies it,
 1 is a hook error the call runs past — so cobra's exit-2 usage rejection reads as a denial; the
@@ -35,7 +36,7 @@ registration passes no argument.
 | `kc session [--new\|--ui] [--attach\|--no-attach] [--cwd P] [--omit-current-folder]` | the **one** interactive connect verb: bare is the smart default, `--new` always creates, `--ui` always opens the two-tab picker; `--omit-current-folder` leaves the current-folder row off its New tab ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session attach <name>` | non-interactive attach to a named live session; never creates, and needs a terminal ([sessions/attach.md](sessions/attach.md)) |
 | `kc session list [--output=json]` | read-only, cross-kind list, one `mode`- and `title`-carrying row each ([sessions/session-list-cli.md](sessions/session-list-cli.md)) |
-| `kc session create-headless [--cwd] [--resume] [--agent] [--model] [--reasoning-effort] [-e NAME=VALUE]… [--disable-slash-commands] [--strict-mcp-config] [--enable-cross-session-messaging] [--mcp-config V]…` | create a headless session and print its name ([sessions/headless-cli.md](sessions/headless-cli.md)) |
+| `kc session create-headless [--cwd] [--resume] [--agent] [--model] [--reasoning-effort] [-e NAME=VALUE]… [--disable-slash-commands] [--strict-mcp-config] [--enable-cross-session-messaging] [--mcp-config V]… [--disable-fleet-admin] [--sandbox] [--sandbox-writable-dir D]… [--sandbox-ro-cwd]` | create a headless session and print its name ([sessions/headless-cli.md](sessions/headless-cli.md)) |
 | `kc session send <name> [--prompt-file F] [--response-file F] [-v]` | synchronous send; headless-only ([sessions/headless-cli.md](sessions/headless-cli.md)) |
 | `kc session interrupt <name>` | interrupt an in-flight turn; headless-only |
 | `kc session status <name> [--output=json]` | render one session's status, both kinds |

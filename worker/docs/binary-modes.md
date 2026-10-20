@@ -11,6 +11,7 @@ before any arm runs.
 | `kaniko` (exact `==`) | the pre-cobra image-builder **client**; `argv[1:]` is the build's flags ([image-builder-client.md](image-builder-client.md)) |
 | `cexecd` | the in-pod **exec daemon** a tool sidecar runs as its container command; its one argument is the socket path to bind ([exec-socket.md](exec-socket.md)) |
 | `kanikod` | the image builder's **daemon**, run by the builder sidecar; its first argument is the socket path to bind and the rest are the executor flags it prepends to every build |
+| `sandboxinit` (exact `==`) | the write-scope box's **init**, which `sandbox.Start` starts in a fresh user and mount namespace; it lays the box's mounts and execs the boxed command in its own process ([sandbox.md](sandbox.md)) |
 | `worker` (exact `==`) | the env daemon — binds the three listeners and holds the pod open until SIGTERM ([startup-and-lifecycle.md](startup-and-lifecycle.md)) |
 | anything else, canonically `kc` | the user-facing CLI, a cobra tree ([cli-tree.md](cli-tree.md)) |
 
@@ -24,6 +25,9 @@ Three properties of that order are load-bearing:
   invocations serve.
 - Each daemon's error maps to **exit 1** directly in its own arm, bypassing cobra, so a daemon
   failure can never collapse into the CLI's usage-error code.
+- The box's init is checked after the two clients and before the daemons, on the same exact `==`.
+  It returns only when the boxed command never ran, and exits **125** then, with the failed step
+  written to the status descriptor its command line names, or to stderr where that is not open.
 
 Bare `kc` prints help; it does **not** serve. There is no `serve` subcommand — the daemon is reachable
 only through the `worker` invocation name. Conversely the daemon parses no subcommands and prints no
@@ -37,17 +41,19 @@ it buys is that a test can drive any arm, cobra's included, from an argv it comp
 
 ## Why argv[0] selects the mode (D125)
 
-One image file has to be six things, and each role wants its own name: the controller launches
+One image file has to be seven things, and each role wants its own name: the controller launches
 `/opt/kubecoder/bin/worker` as the dev container's command, `…/bin/cexecd <socket>` as every tool
 sidecar's and `/kubecoderenvtools/bin/kanikod <socket> …` as the image builder's, the operator and
 the in-pod agent type `kc session` / `kc project test` / `kc cexec`, and `cexec esp-idf …` and
-`kaniko --destination …` are the two short-circuit symlinks. One binary, no second artifact, no flag
+`kaniko --destination …` are the two short-circuit symlinks. The seventh, `sandboxinit`, is the
+one name no symlink carries: `sandbox.Start` sets it as the argv[0] of its own re-exec of the binary,
+so a box needs nothing on any image beyond the mounted worker. One binary, no second artifact, no flag
 to remember. The CLI is named `kc` rather than `worker` so the user-facing surface reads as a tool of
 its own, with the daemons kept off it entirely.
 
 The module builds one other `package main` — the `claude` shim, `cmd/claude-shim`, a separate binary
 in a separate image ([claude-shim/image.md](claude-shim/image.md)). It reads nothing off its own
-argv[0] and is no seventh mode of this one.
+argv[0] and is no eighth mode of this one.
 
 That the builder's client and daemon are one binary from one mounted image is load-bearing beyond
 convenience: a pod can never hold two versions of the protocol between them, so there is nothing to
@@ -56,7 +62,8 @@ version-negotiate across the build socket ([exec-socket.md](exec-socket.md)).
 ## slog is the daemon's channel (D155)
 
 `slog` belongs to the daemons. The `worker`, `cexecd` and `kanikod` arms install a text handler at
-`INFO` on stderr — all three are servers; **every other arm gets a dead handler** — not enabled at
+`INFO` on stderr — all three are servers; **every other arm gets a dead handler**, the box's init
+included — not enabled at
 any level *and* with no sink, so a record can neither be formatted nor written. A CLI path with something to say must
 **print** it; there is no level above which logging leaks back in.
 

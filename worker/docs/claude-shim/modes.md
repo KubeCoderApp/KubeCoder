@@ -64,9 +64,11 @@ key whose scopes add rather than the highest winning, which is the property the 
 registration rests on ([../setup/claude-launch.md](../setup/claude-launch.md)). A file that is not
 there registers nothing; one that cannot be read or parsed is reported on stderr and skipped.
 
-The events are the three the worker registers. An interactive run fires all three: `SessionStart`
-once at the start — `source` `startup`, or `resume` when `--resume` named an id — then
-`UserPromptSubmit` and `Stop` around every typed line. A headless run fires `SessionStart` alone.
+The events are the three the worker registers in managed settings. An interactive run fires all
+three: `SessionStart` once at the start — `source` `startup`, or `resume` when `--resume` named an
+id — then `UserPromptSubmit` and `Stop` around every typed line. A headless run fires `SessionStart`
+alone. The `PreToolUse` hook a sandboxed turn registers rides its `--settings` value, which the shim
+does not read, and the shim runs no tool to fire it on.
 Each run's command, exit status and stdout land in the introspection log.
 
 Headless mode also brackets each SessionStart hook in the `system/hook_started` /

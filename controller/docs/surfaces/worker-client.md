@@ -107,6 +107,16 @@ worker-origin non-2xx is reconstructed as the controller's own problem+json rath
   problem `type`;
 - everything else, including `500` → `500 internal`.
 
+The headless **create** relays two worker refusals instead of mapping them, because their cause is
+the caller's to fix and only the worker can name it: a worker `400 validation-error` — a `KUBECODER_`
+env NAME, a sandbox scope the worker cannot hold — answers `422 validation-error`, ①'s one
+malformed-request code, and a worker `409 capability-unavailable` — a sandboxed create on a pod
+composed without the sandbox profile — answers `409 capability-unavailable`. Each carries the
+worker's own `title` and `detail`, the cause naming the path or the missing configuration, and logs
+at `debug` as an ordinary result. The relay keys on the worker's status alone (`SessionService._proxy`'s
+`refusals`, `_CREATE_REFUSALS`), since the create route answers 400 and 409 with nothing else; every
+other status it answers, and every other op, keeps the map above.
+
 That map is the **session** proxy's. Each proxy family owns its own, because a worker `409` means
 something different at each: the project proxy maps only `404` (an unknown verb or component) and
 sends everything else — a `409` included — to `500 internal`, and the tunnel proxy maps `409` to

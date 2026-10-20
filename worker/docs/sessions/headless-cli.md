@@ -13,7 +13,7 @@ synchronous path.
 
 ## The verbs
 
-- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e|--env NAME=VALUE]… [--disable-slash-commands] [--strict-mcp-config] [--enable-cross-session-messaging] [--mcp-config V]…`**
+- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e|--env NAME=VALUE]… [--disable-slash-commands] [--strict-mcp-config] [--enable-cross-session-messaging] [--mcp-config V]… [--disable-fleet-admin] [--sandbox] [--sandbox-writable-dir D]… [--sandbox-ro-cwd]`**
   — POST `/local/sessions/headless` and print the assigned name. Every flag is threaded verbatim into
   the create request; the nullable ones are set **only when changed** (an unset flag stays nil → the
   worker's env default), and `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it.
@@ -44,17 +44,26 @@ synchronous path.
   the nested `claude` still looks like a fresh top-level session.
   `--disable-slash-commands`, `--strict-mcp-config` and `--mcp-config` carry the three same-named
   `claude` flags into the spawned argv ([headless-engine.md](headless-engine.md) holds the emission
-  rule), and `--enable-cross-session-messaging` is a fourth create knob with no same-named `claude`
-  flag behind it. All three booleans have **no unset state** — absent is `false` — so they read straight off the
-  flag set with no `Changed` check. For the first two, `false` means the flag is not passed; for
-  `--enable-cross-session-messaging` the polarity is **inverted**, and `false` is what makes the
-  worker pass `claude` the settings that refuse inbound peer messages and deny peer discovery, on
-  every turn of the session. Absent therefore leaves the protection on. `--mcp-config` is a
+  rule); `--enable-cross-session-messaging`, `--disable-fleet-admin`, `--sandbox`,
+  `--sandbox-writable-dir` and `--sandbox-ro-cwd` are create knobs with no same-named `claude` flag
+  behind them. The six booleans have **no unset state** — absent is `false` — so they read straight
+  off the flag set with no `Changed` check. For `--disable-slash-commands` and `--strict-mcp-config`,
+  `false` means the flag is not passed; for `--enable-cross-session-messaging` the polarity is
+  **inverted**, and `false` is what makes the worker pass `claude` the settings that refuse inbound
+  peer messages and deny peer discovery, on every turn of the session. Absent therefore leaves the
+  protection on. `--disable-fleet-admin` spawns every turn without the environment's fleet tools and
+  their credential; `--sandbox` boxes every turn in a write scope, which `--sandbox-writable-dir`
+  (repeatable, each an absolute path) widens and `--sandbox-ro-cwd` narrows, each of the two implying
+  `--sandbox` ([headless-engine.md](headless-engine.md#a-boxed-session)). `--mcp-config` is a
   **repeatable** `StringArray` like `-e`/`--env` (never comma-split — a VALUE may be inline JSON
   carrying `,` or `=`; order and duplicates are preserved) and is the one create knob the CLI does
   not check at all: a filesystem path and inline JSON are both legal, so `kc` passes the string
-  through and lets `claude` reject a bad one. It raises no refusal of its own, so the two `-e/--env`
-  rules above stay this command's only CLI-layer refusals.
+  through and lets `claude` reject a bad one. It raises no refusal of its own, and neither do the
+  sandbox flags, which the worker judges, so the two `-e/--env` rules above stay this command's only
+  CLI-layer refusals. A create the worker refuses — a sandboxed one on a pod composed without the
+  sandbox profile, a scope it cannot hold — exits 1 with `failed to create headless session:` and the
+  worker's own title, which states the cause (`localclient.RefusalError`); any other
+  failed create prints the generic retry-or-restart line.
 - **`kc session send <name> [--prompt-file F] [--response-file F] [-v|--verbose]`** — the **synchronous**
   send (below).
 - **`kc session interrupt <name>`** — POST `.../interrupt` (204). **Headless-only.**
@@ -132,7 +141,7 @@ Every rendered field exists on the flat `StatusSnapshot` (which carries `name`/`
 ## Exit codes
 
 See [cli-exit-codes.md](../cli-exit-codes.md#per-command-codes). In brief: **0** success · **1** a
-generic runtime failure · **2** usage · **3** (`send`) session-busy · **4** the name can't serve this op
+generic runtime failure, a create the worker refused included · **2** usage · **3** (`send`) session-busy · **4** the name can't serve this op
 (unknown, or interactive for a headless-only op) · **130** (`send`) killed, after firing an interrupt
 once the message is sent.
 

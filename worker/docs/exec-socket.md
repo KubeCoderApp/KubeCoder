@@ -26,7 +26,8 @@ it says otherwise.
 ## One connection is one command
 
 The client connects, sends a single request — the argv, the working directory, the environment
-variables to apply, and whether the command wants a terminal — and the connection then belongs to
+variables to apply, whether the command wants a terminal, and, from a sandboxed session, its write
+scope — and the connection then belongs to
 that command until it ends. There is no session, no reattach and no multiplexing; a **client
 disconnect kills the command's process group**, which is why the daemon gives each child a group of
 its own (`Setsid` for a terminal command, which also makes it the session leader that can claim the
@@ -83,7 +84,8 @@ can tell a queue wait apart from a transport failure.
 ### `failed` carries a reason, and the two classes map apart
 
 - **`setup`** — the daemon refusing the request itself: a malformed request, the wrong descriptor
-  count, a pty it could not allocate. `cexec`'s own setup class (255).
+  count, a pty it could not allocate, a write scope that is invalid or whose box it could not build
+  ([below](#a-request-can-carry-a-write-scope)). `cexec`'s own setup class (255).
 - **`start`** — the command failing to start: a working directory that does not exist in the target,
   an unresolvable executable. This keeps the **remote-command-failure** class (1) rather than
   becoming a setup error, because that is the class it had when the working directory travelled as a
@@ -129,6 +131,37 @@ tool process's argv or its world-readable `/proc/<pid>/cmdline`. It is still in 
 `environ` for its lifetime — the accepted residual
 ([pod-internal-trust.md](../../docs/platform/pod-internal-trust.md)).
 
+## A request can carry a write scope
+
+A `cexec` run inside a sandboxed session's box — by the session's `claude`, or by a command a boxed
+`cexec` started — finds the box's scope in its own `KUBECODER_SANDBOX_SCOPE` and sends it as the
+request's **`sandbox`** field (`Request.Sandbox`, the scope's JSON, absent outside a box). The env
+mirror drops the whole `KUBECODER_` prefix ([cexec-env-mirror.md](cexec-env-mirror.md)), so the
+scope crosses as a field of its own. A value that does not parse is `cexec`'s setup error, never
+taken for no scope, and the plain and the terminal transport both send the field.
+
+The `cexecd` daemon runs a scoped request's command inside the write-scope box
+([sandbox.md](sandbox.md)):
+
+- **It validates the scope first**, so a relative root is a `setup` refusal rather than a root
+  dropped below.
+- **It leaves out every root its own container has nothing at**, by `Lstat`: the scope was resolved
+  in the dev container, and a tool sidecar mounts only part of what that container sees. A root with
+  anything at its path stays, for the box to refuse when it is not that directory.
+- **It checks the working directory before building the box**, so a missing one is the `start`
+  failure it is unboxed rather than a failure of the box's own step.
+- **A box it cannot build is a `setup` failure**, and the command never ran: `cexec` exits 255 with
+  `cexec: the exec daemon in <tool> refused the request: sandbox: <step>: <cause>`. A sidecar running
+  as root refuses every scoped request so, since the box runs its command as its caller's uid.
+- **The boxed command's environment carries the request's scope** as `KUBECODER_SANDBOX_SCOPE`, over
+  the request's own layer, so a `cexec` it issues boxes its own target in turn.
+
+The `kanikod` mode ignores the field — its request is a build of the daemon's own composition, in a
+sidecar that sees no workspace — and so does `cexec`'s on-connect preflight probe, which never sends
+it ([cexec-tool-activation.md](cexec-tool-activation.md)). The socket does not demand the field: a
+request written to it without one runs unboxed, which is one of the box's known ways out
+([pod-internal-trust.md](../../docs/platform/pod-internal-trust.md#a-sandboxed-headless-sessions-box)).
+
 ## Filesystem reachability is the whole boundary
 
 The daemon binds **unlink-then-bind** (a container restart leaves the previous socket file behind in
@@ -151,7 +184,8 @@ through it.
 ## What the daemon logs, and what it does not
 
 The daemon takes the live slog channel — it is a daemon (D155) — and leaves one line per lifecycle
-step: serving, started (the executable, the working directory, the terminal flag and the pid),
+step: serving, started (the executable, the working directory, the terminal flag, whether the
+command runs in a write-scope box, and the pid),
 finished (the pid and the status), and the disconnect kill. **The argv is deliberately not logged**:
 it carries the caller's command body, which for the `-s` form is an arbitrary script.
 

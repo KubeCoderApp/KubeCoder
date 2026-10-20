@@ -239,6 +239,11 @@ sandbox, so **no test reads a real `/proc`** — the scan is pointed at a fixtur
 proves the walk and its fail-closed cases but not that a live window's process tree has the shape the
 fence expects.
 
+The write-scope box is in the set as well. It needs an AppArmor profile that lets a process mount
+inside a user namespace it owns, and under any other its init stops before the first mount, so the
+suite proves the box's pure parts and its refusal branch and leaves the boxed branch to a live check
+in a pod running under that profile ([sandbox.md](sandbox.md#what-the-suite-proves)).
+
 ## Faking policy
 
 Fake only what we do not control

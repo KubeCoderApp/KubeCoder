@@ -11,7 +11,8 @@ The rule holds at every level the platform sets a variable: the controller's own
 `KUBECODER_DEPLOYMENT_ID`, …), the chart's deployment env for the bot and the MCP adapter
 (`KUBECODER_BOT_TOKEN`, `KUBECODER_ALLOWED_CHAT_IDS`, `KUBECODER_MCP_AUTH_TOKEN`, …), and the block
 the controller projects onto an env pod (`KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROL_TOKEN`,
-`KUBECODER_ENV_TOKEN`, …). A name KubeCoder code merely *reads* is set at none of those levels and
+`KUBECODER_ENV_TOKEN`, …), and the names the worker sets on a process it starts
+(`KUBECODER_SESSION_NAME`, `KUBECODER_SANDBOX_SCOPE`). A name KubeCoder code merely *reads* is set at none of those levels and
 stays outside the rule — the `claude` stand-in the worker's suite drives names its log file that way
 ([introspection-log.md](../../worker/docs/claude-shim/introspection-log.md)), and an author-supplied
 name is what the two `env:` levels below accept while a prefixed one is what they refuse.

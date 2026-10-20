@@ -20,7 +20,9 @@ only I/O, and the reason composition belongs on the bring-up and restart-validat
 ## The dev container is the profile's raw container spec (D030)
 
 `_dev_container` shallow-copies `profile.mainContainer` — image, name, resources, everything the
-operator authored ([config-model.md](../config/config-model.md)) — and fills in exactly five keys:
+operator authored ([config-model.md](../config/config-model.md)) — and fills in exactly five keys,
+plus the sandbox AppArmor profile [below](#the-sandbox-apparmor-profile-is-stamped-over-an-authored-one-d294)
+where the deployment names one:
 
 - **`args`** — `[/opt/kubecoder/bin/worker]`; the daemon is launched by invoking the binary under the
   name `worker`, with no subcommand ([worker-delivery.md](worker-delivery.md)).
@@ -74,11 +76,34 @@ sidecar**, because kaniko's executor unpacks image layers into its own root file
 
 A **catalog** entry can override it too, and the composer neither adds that nor questions it: a
 service's or toolchain's `container` is copied verbatim, so a `securityContext` authored there wins
-over the pod-level one ([catalogs.md](../config/catalogs.md)). The recurring reason is the uid
+over the pod-level one ([catalogs.md](../config/catalogs.md)) — its one composer-owned key, a
+toolchain's sandbox AppArmor profile, aside. The recurring reason is the uid
 itself — a third-party image usually carries no `/etc/passwd` entry for it, so anything that resolves
 the calling user (a database entrypoint, an Erlang runtime, a git library committing as *somebody*)
 fails on a name lookup rather than on a permission. `runAsUser: 0` on the entry is what the operator
 writes for that, and several shipped service entries carry it.
+
+## The sandbox AppArmor profile is stamped over an authored one (D294)
+
+Where `controllerConfig.sandboxAppArmorProfile` names a profile, `_confine` stamps
+`securityContext.appArmorProfile: {type: Localhost, localhostProfile: <name>}` on the dev container,
+every inline tool sidecar and every catalog toolchain sidecar — the containers a sandboxed headless
+session's write-scope box is built in: its `claude`, and every `cexec` target
+([sandbox.md](../../../worker/docs/sandbox.md)). The service, samba and image-builder sidecars and
+the run-to-completion init containers are no `cexec` target and get none.
+
+The stamp is merged into a **new** `securityContext`: the composer's `appArmorProfile` wins over one
+the operator authored, and every other authored key survives. It has to win because `env.json`
+carries the same name ([env-configmap.md](env-configmap.md)), and the worker reads it as the fact
+that every container it may build a box in runs under that profile. The dict is new because
+`main_container` and a toolchain's `container` are shallow copies of config-owned dicts, which no
+composition writes to.
+
+The profile is a node-level kernel object, so a container naming one its node has not loaded fails
+to create and the environment does not start, whether or not a session ever asks for a box
+([k3s-deployment.md](../../../docs/operations/k3s-deployment.md#the-sandbox-apparmor-profile)).
+Unset, which is the default, nothing is stamped and the pod composes exactly as it would with no
+such key.
 
 ## Placement is stamped, because nothing pins the pod implicitly
 

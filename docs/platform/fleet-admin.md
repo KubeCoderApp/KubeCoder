@@ -168,7 +168,10 @@ with, it does.
   reply fields only `wait_ended: expired`; the rest are in the tool descriptions, because every
   granted session pays for the preamble in context.
 - **`start_headless_session` takes `agent`, `model`, `reasoning_effort` and `env_vars`** beside
-  `cwd` and `resume`, so an unattended run chooses what its session drives with. `env_vars` is an
+  `cwd` and `resume`, so an unattended run chooses what its session drives with, and
+  `sandbox`, `sandbox_writable_dirs`, `sandbox_read_only_cwd` and `disable_fleet_admin`, so it can
+  box the session's writes or start it without these tools — each only narrowing what the session
+  reaches ([session-tools.md](../../mcp-server/docs/session-tools.md)). `env_vars` is an
   ordered list of `NAME=VALUE` strings — not `env`, which names the environment on every fleet tool
   that acts on one — and a malformed token, or a NAME under the environment's reserved `KUBECODER_`
   prefix, is refused by the adapter before the ① call, as `kc session create-headless` refuses it in

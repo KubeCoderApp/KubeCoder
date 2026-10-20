@@ -103,7 +103,8 @@ look like a push, which pins [polling-only](adapter-shape.md); the ping interval
 stream is built with is asserted at 60 seconds or under before the test shortens it to run fast, so
 an upgrade that moves sse_starlette's default fails even while pings still arrive; the start verbs'
 argument schemas are pinned by equality, so the two verbs never collapse into a boolean, the first-turn seed stays
-interactive-only while `resume` and the four launch knobs stay headless-only, and the four create
+interactive-only while `resume`, the four launch knobs and the four sandbox and fleet opt-out knobs
+stay headless-only, and the four create
 knobs the fleet surface deliberately withholds are asserted *disjoint* from that schema; the
 conversation guard is asserted present and optional on every handle-taking tool and absent from both
 start verbs; the four clients' timeouts are asserted against the constants they must clear; and the resource-server wiring is pinned where

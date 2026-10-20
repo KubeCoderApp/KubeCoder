@@ -13,13 +13,14 @@ those two as possible.
 `Detail` is never populated by any worker call site — the constructor takes no detail — so a worker
 problem document is always `{type, title, status}`.
 
-## The five slugs
+## The six slugs
 
 | Slug | Status | When |
 | --- | --- | --- |
+| `validation-error` | 400 | a headless create whose `env` carries a `KUBECODER_`-prefixed NAME or whose sandbox scope the worker cannot hold, and a headless response stream whose `format` is neither `condensed` nor `raw` |
 | `unauthenticated` | 401 | missing, invalid, or no configured control token ([auth.md](auth.md)) |
 | `not-found` | 404 | a `{name}` op on an unknown session name, **and** an unknown project verb or component |
-| `capability-unavailable` | 409 | a tunnel route on an env with no tunnel capability, or an sshd route on an env with no sshd block |
+| `capability-unavailable` | 409 | a tunnel route on an env with no tunnel capability, an sshd route on an env with no sshd block, or a sandboxed headless create on a pod composed without the sandbox AppArmor profile |
 | `session-busy` | 409 | a headless `send` to a session already busy with an in-flight turn |
 | `internal` | 500 | see below |
 

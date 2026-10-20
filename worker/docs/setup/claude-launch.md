@@ -112,8 +112,10 @@ just appended to. It never reads stdin either.
 
 It is registered on **`UserPromptSubmit` and `Stop`** — the prompt landing in the transcript, and the
 answer being complete — the two events that bracket one turn. The per-tool events (`PreToolUse` /
-`PostToolUse`) are deliberately **not** registered: they fire many times inside a single turn and
-would poke per tool call.
+`PostToolUse`) are deliberately **not** registered here: they fire many times inside a single turn
+and would poke per tool call. The one `PreToolUse` hook the worker does register — a sandboxed
+headless turn's write-scope check — rides that turn's own `--settings` value, never managed settings
+([../sessions/headless-engine.md](../sessions/headless-engine.md#a-boxed-session)).
 
 ## The launch + survival dance (D049)
 

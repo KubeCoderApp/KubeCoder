@@ -77,6 +77,10 @@ check, the Service ports, the activation map, the instruction sections.
   over the catalog's, `limits` and `requests` merged key by key, into a new dict — the catalog's
   block is shared by every env and is never written to.
 
+Both forms carry the deployment's sandbox AppArmor profile where it names one, merged into any
+`securityContext` a toolchain authored
+([pod-composition.md](pod-composition.md#the-sandbox-apparmor-profile-is-stamped-over-an-authored-one-d294)).
+
 **Neither form authors the container command.** It is the controller's, in both: the exec daemon
 bound to that container's own socket, which is at once what makes the container reachable by `cexec`
 and what holds it open ([exec-socket.md](../../../worker/docs/exec-socket.md)). There is no

@@ -240,7 +240,7 @@ before, an environment that asked carrying a warning
 A headless session created with `sandbox`, `sandboxWritableDirs` or `sandboxReadOnlyCwd` runs its
 `claude` — and each `cexec` it issues, in the tool sidecar — inside a user and mount namespace the
 worker builds, every mount outside the session's write scope remounted read-only
-([worker-api.md](../api/worker-api.md)). A container can only do that under an AppArmor profile
+([sandbox.md](../../worker/docs/sandbox.md), [worker-api.md](../api/worker-api.md)). A container can only do that under an AppArmor profile
 that lets it mount inside a user namespace it owns, and neither stock choice does. 24.04's
 `kernel.apparmor_restrict_unprivileged_userns=1` moves an `Unconfined` container process that
 creates a user namespace into the kernel's restrictive `unprivileged_userns` profile, where it

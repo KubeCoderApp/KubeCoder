@@ -91,10 +91,38 @@ An empty `mcpConfig` therefore emits no pair only where the environment holds no
 one, which mirrors what strict already does to the worker's loopback server. What `strictMcpConfig`
 costs the session's MCP reach is in [../api/mcp-server.md](../api/mcp-server.md).
 `disableFleetAdmin` is the second way a granted environment's session gives up the fleet tools, and
-the one that gives up the credential too: every turn spawns without the prepend **and** without
+the one that gives up the credential too (D295): every turn spawns without the prepend **and** without
 `KUBECODER_MCP_URL` and `KUBECODER_MCP_TOKEN` in `claude`'s environment, where strict leaves both.
 The environment's other sessions keep their reach, and neither knob adds a registration where
-`env.json` grants none.
+`env.json` grants none: a create can narrow what a session reaches, never widen it.
+
+### A boxed session
+
+`sandbox`, `sandboxWritableDirs` and `sandboxReadOnlyCwd` — any one of them — run every turn's
+`claude` in the write-scope box ([../sandbox.md](../sandbox.md)). `Create` resolves the scope once
+(`resolveScope`): the writable roots are the cwd, `$HOME`, `/tmp` and each `sandboxWritableDirs`
+entry, except that `sandboxReadOnlyCwd` makes the cwd the scope's one read-only root. Each root is
+resolved through its symlinks and listed once. A create the worker cannot hold creates nothing —
+`ErrSandboxUnavailable` on a pod whose `env.json` carries no `sandboxAppArmorProfile`,
+`ErrInvalidScope` for an entry that is not an absolute path to an existing directory, a cwd that
+does not exist, a read-only cwd that is also a writable root (named by what put it there: `$HOME`,
+`/tmp`, or the entry as given, compared after resolution), or a scope `Scope.Validate` refuses. The
+statuses they answer are [worker-api.md](../../../docs/api/worker-api.md#create-a-headless-session)'s.
+An unboxed create leaves its cwd unchecked, and a missing one fails the first turn's spawn instead.
+A `$HOME` or `/tmp` that will not resolve is an internal error rather than a refusal.
+
+The scope is held on the session with the two things built from it at create: its
+`KUBECODER_SANDBOX_SCOPE` entry and its turns' `--settings` value. Every turn's spawn builds a fresh
+box from it — `osSpawn` calls `sandbox.Start` in place of `cmd.Start()` — so a root gone or moved
+since create fails that turn as a spawn error naming it, never an unboxed run and never a narrower
+scope. The turn's environment carries the scope entry, which wins over the pass-through and the
+inherited environment alike.
+
+A boxed turn passes `claude` one `--settings` value (`boxSettings`) — the flag is taken once — that
+carries the write-scope hook's `PreToolUse` registration beside the cross-session refusal below, or
+alone where the session enabled cross-session messaging. The hook rides that value and never the
+managed settings, so it exists in boxed turns alone and the managed registrations
+([../setup/claude-launch.md](../setup/claude-launch.md)) are the same in every session.
 
 ### A headless session refuses inbound peer messages (D241)
 
@@ -107,7 +135,9 @@ turn of such a session carries
 ```
 
 between the two booleans and the `--mcp-config` pairs, which is where it has to sit: the pairs stay
-last. Setting the knob true suppresses the payload and restores Claude Code's own peer messaging.
+last. Setting the knob true suppresses the payload and restores Claude Code's own peer messaging. A
+boxed session's turns carry the payload inside their one `--settings` value, beside the write-scope
+hook ([A boxed session](#a-boxed-session)).
 
 The default exists because the headless turn model assumes every turn starts with the session's own
 `send`. An inbound peer message to an idle `-p` session starts an unsolicited turn nobody reads, so

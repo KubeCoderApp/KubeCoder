@@ -54,9 +54,9 @@ All nineteen slugs the controller raises, with the status each is raised at:
 | `not-a-directory` | 409 | an env file listing of something that is not a directory, or a write that needs a directory where something else stands |
 | `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |
-| `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the deployment composes no tunnel, so the env's worker config carries no `codeTunnel` block, and the worker's own slug is kept |
+| `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the deployment composes no tunnel, so the env's worker config carries no `codeTunnel` block, and the worker's own slug is kept; a headless create the worker refused as sandboxed on a pod composed without the sandbox profile, relayed with the worker's title |
 | `file-too-large` | 413 | an env file read or write over 16 MiB, carrying a `maxBytes` extension |
-| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a client name that fails the charset or length rule; a timer create that breaks one of its rules; a restart whose configuration the composer refused (a name the deployment does not offer — a catalog key it lacks, or a `capabilities` grant it declares no `kubeconfigs` entry for — included), or whose `.kubecoder/config.yaml` is gone from the checkout — one slug, told apart by `title` |
+| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a client name that fails the charset or length rule; a timer create that breaks one of its rules; a restart whose configuration the composer refused (a name the deployment does not offer — a catalog key it lacks, or a `capabilities` grant it declares no `kubeconfigs` entry for — included), or whose `.kubecoder/config.yaml` is gone from the checkout; a headless create the worker refused with its own `400` — a `KUBECODER_` env NAME, a sandbox scope it cannot hold — relayed with the worker's title — one slug, told apart by `title` |
 | `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env whose record could not be read back after its own write — a worker-origin status with no mapping, or **any exception no handler maps**, through the backstop above |
 | `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the proxies' reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |
@@ -81,8 +81,9 @@ distinction is real; it is carried in operator-facing copy rather than a slug be
 reads the title in the bot, and an ① driver that wanted to branch on the pair would have to match on
 `title` — copy, not contract.
 `capability-unavailable` originates on surface ③ — it is what the worker answers a tunnel route on
-an env with no tunnel capability — and the tunnel proxy keeps that slug rather than inventing one,
-so the same meaning reads the same on both surfaces.
+an env with no tunnel capability, and a sandboxed headless create on a pod with no sandbox profile —
+and the tunnel proxy and the headless create keep that slug rather than inventing one, so the same
+meaning reads the same on both surfaces.
 
 Three mappings are worth knowing because they are not one-to-one. A worker `409` on a headless send
 becomes `session-busy`, not the controller's own env-not-running `conflict`, so a driver can tell

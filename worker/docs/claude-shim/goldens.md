@@ -7,13 +7,15 @@ value the shim authors rather than replays is what a *failing* hook reports, bec
 hook succeeded ([modes.md](modes.md)). How a capture becomes one run's output is
 [templating.md](templating.md).
 
-`internal/claudeshim/goldens/` holds the eighteen captures, the `capture.sh` that produced them, and a
+`internal/claudeshim/goldens/` holds the twenty-one captures, the `capture.sh` that produced them, and a
 `provenance.json` recording, per capture, the binary and date it came from and its argv, stdin and
 exit status, plus an `env` where the run added variables to the binary's environment. They sit
-**beside** the library: `goldens.go` embeds the eighteen and exports
+**beside** the library: `goldens.go` embeds the twenty-one and exports
 `Golden(name)` plus a `Golden…` constant per name, so a reader package's agreement test parses the
 raw capture through that accessor and the import direction stays one-way. `capture.sh` and `provenance.json` are the record, not
-inputs, and are not embedded.
+inputs, and are not embedded. The three `PreToolUse` payloads are the one family the shim never
+emits — it runs no tool — and are what the write-scope hook's tests decide over
+([../sandbox.md](../sandbox.md#the-write-scope-hook)).
 
 | Capture | What it holds |
 | --- | --- |
@@ -31,11 +33,12 @@ inputs, and are not embedded.
 | `transcript_headless.jsonl` | the transcript that successful turn wrote |
 | `transcript_interactive.jsonl` | an interactive session's transcript after one turn |
 | `status_interactive.json` | the `~/.claude/sessions/<pid>.json` of an idle interactive session, copied while it was alive |
-| `hook_session_start_startup.json`, `hook_session_start_resume.json`, `hook_user_prompt_submit.json`, `hook_stop.json` | the stdin body of each hook event the worker registers |
+| `hook_session_start_startup.json`, `hook_session_start_resume.json`, `hook_user_prompt_submit.json`, `hook_stop.json` | the stdin body of each hook event the worker registers in managed settings |
+| `hook_pre_tool_use_write.json`, `hook_pre_tool_use_edit.json`, `hook_pre_tool_use_notebook_edit.json` | the stdin body of the `PreToolUse` hook a sandboxed turn registers, for a `Write`, an `Edit` and a `NotebookEdit` call — the last naming its target in `tool_input.notebook_path`. `MultiEdit`, in the same matcher, is no tool of the captured binary and has no capture |
 
 ## What `capture.sh` does
 
-With no argument a run takes every scenario and produces all eighteen, into a throwaway `HOME` under
+With no argument a run takes every scenario and produces all twenty-one, into a throwaway `HOME` under
 the fixed capture root `/tmp/claude-shim-capture`. Fixed rather than overridable because the
 captures embed it — `cwd`, `transcript_path`, the transcript's project directory — so a re-capture
 diffs only where the binary's output actually changed. The script owns that tree and wipes it on
@@ -73,7 +76,11 @@ scrub's redaction check refuses.
   agentId is the only address a sub-agent has.
 - **The hook bodies** come from a hook of the script's own, registered through `--settings`, which
   fires *beside* the managed registrations rather than replacing them — the same additive merge the
-  shim itself implements — so one run yields all three events' stdin.
+  shim itself implements — so one run yields all three events' stdin. The `PreToolUse` captures come
+  from a turn whose `--settings` value has the shape a sandboxed turn's carries — the cross-session
+  refusal plus a `PreToolUse` group on the file tools — with a capture hook in place of
+  `kc sandbox-hook` that lets every call through; the turn is told to write, edit, and edit a seeded
+  notebook, and a tool whose hook never fired fails the capture.
 - **The interactive artefacts** come from a session on a private tmux server: the status file is
   copied while the session idles, because the binary removes it at exit, and the transcript once the
   answer and its `aiTitle` record have both landed. `KUBECODER_SESSION_NAME` is deliberately not

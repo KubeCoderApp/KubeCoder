@@ -16,7 +16,8 @@ The two start verbs are deliberately **two verbs, not one with an `interactive` 
 sessions with different capabilities, so a boolean would hide the branch that actually matters. The
 suite pins that split and both asymmetries by asserting the two schemas by equality —
 `{env, project, cwd, initial_prompt}` interactive, `{env, project, cwd, resume, agent, model,
-reasoning_effort, env_vars}` headless (`tests/test_session_tools.py`'s `test_two_distinct_start_verbs_no_interactive_boolean`).
+reasoning_effort, env_vars, sandbox, sandbox_writable_dirs, sandbox_read_only_cwd,
+disable_fleet_admin}` headless (`tests/test_session_tools.py`'s `test_two_distinct_start_verbs_no_interactive_boolean`).
 
 ## The handle is the name, never a UUID
 
@@ -85,17 +86,18 @@ someone types into it from Telegram or a terminal in the pod.
 `start_headless_session` takes no seed: a headless client creates and then sends, so one there would
 be a second way to do what `send_session_message` already does. Its own extra arguments launch the
 session rather than seeding a turn — `resume` picks a conversation up
-([session-conversation.md](session-conversation.md)), and `agent`, `model`, `reasoning_effort` and
-`env_vars` choose what the session drives with (below).
+([session-conversation.md](session-conversation.md)), `agent`, `model`, `reasoning_effort` and
+`env_vars` choose what the session drives with, and the sandbox knobs and `disable_fleet_admin`
+narrow what it can reach (below).
 
 ## The headless start chooses what the session drives with
 
 Beside `resume`, `start_headless_session` carries four launch knobs onto the ① create body:
 `agent`, `model`, `reasoning_effort` (camelCased to `reasoningEffort` on the wire) and `env_vars`.
 Each is optional. An absent `agent`, `model` or `reasoning_effort` is not sent at all, so nothing in
-KubeCoder picks one: Claude's own configuration in the environment decides. A create that asks for
-none of the six knobs sends **no body at all**, which is the same call the tool made before they
-existed. The reply echoes `agent` and `model` off the create snapshot, which records them as the
+KubeCoder picks one: Claude's own configuration in the environment decides. A start that asks for
+nothing — no launch directory, no `resume`, none of these knobs or the ones below — sends **no body
+at all**. The reply echoes `agent` and `model` off the create snapshot, which records them as the
 request gave them — so a null there is Claude's own default, never a value KubeCoder resolved.
 
 The pass-through list is `env_vars` and not `env`, because `env` is the environment id on every tool
@@ -110,10 +112,29 @@ the prefix alone — it accepts a malformed token, which the spawn then drops si
 `KUBECODER_` NAME let through here would still be refused, coming back from ① as
 `422 validation-error` with the worker's title; checking it here names the token before any call.
 
+## The headless start can only narrow what the session reaches
+
+Four more knobs ride the same body: `sandbox`, `sandbox_writable_dirs`, `sandbox_read_only_cwd` and
+`disable_fleet_admin` (camelCased on the wire), each false or absent by default and none required.
+The three sandbox knobs box every turn of the session in a kernel-enforced write scope, its `cexec`
+commands included — `sandbox_writable_dirs` adds directories to it, `sandbox_read_only_cwd` takes the
+launch directory out, and either implies `sandbox`
+([sandbox.md](../../worker/docs/sandbox.md)); `disable_fleet_admin` starts the session without the
+environment's fleet tools and their credential, and changes nothing in an environment without them.
+Every one of them only narrows what the session can reach: no argument here widens it past what
+the environment holds. The tool forwards `sandbox_writable_dirs` as given, order and duplicates kept,
+and checks none of it — the worker is the one judge. Its refusals reach the caller through ①
+unchanged in their cause: a sandboxed start in an environment whose pod was composed without the
+deployment's sandbox profile is `[capability-unavailable, status 409]`, and a listed directory that
+is not an absolute path to an existing one, a launch directory that does not exist, or a read-only
+launch directory that is also `$HOME`, `/tmp` or a listed directory is
+`[validation-error, status 422]`, each followed by the worker's title naming the cause
+([error-mapping.md](error-mapping.md)).
+
 Four of ①'s create fields stay unreachable from this surface — `disableSlashCommands`,
 `strictMcpConfig`, `mcpConfig` and `enableCrossSessionMessaging`, all of them plumbing a driver
 does not choose per session. The suite asserts the tool's schema **disjoint** from those four, so
-exposing a fifth knob is a deliberate edit rather than a silent widening.
+exposing one of them is a deliberate edit rather than a silent widening.
 
 ## The drive tools check the kind first
 

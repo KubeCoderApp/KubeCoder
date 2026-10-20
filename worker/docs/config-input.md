@@ -50,7 +50,9 @@ variable is unset, which is how it resolves a target when it runs inside a tool 
 one path: when that channel is unreadable, whether `Load` succeeds is what tells `cexec` whether
 `kc env restart` can still run, and only the error is looked at ([cexec.md](cexec.md)).
 The `cexecd` exec daemon loads nothing at all: its socket path is its single argument
-([exec-socket.md](exec-socket.md)).
+([exec-socket.md](exec-socket.md)). Nor do `kc sandbox-hook`, which reads its scope from
+`KUBECODER_SANDBOX_SCOPE`, and the box's `sandboxinit`, whose whole job is on its command line
+([sandbox.md](sandbox.md)).
 
 One pod variable belongs to no mode's config at all. `KUBECODER_MANUAL_URL` — the operator manual's
 address, which the controller stamps on the dev container — is not a `Config` field and no path

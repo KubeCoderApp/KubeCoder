@@ -35,7 +35,10 @@ this deployment projects under `~/.kube` (D085,
 and `env` maps every env's dev container receives, catalog secrets and plain values (D275,
 [pod-env.md](../kubernetes/pod-env.md#deployment-wide-catalog-secrets-d275); D280,
 [pod-env.md](../kubernetes/pod-env.md#deployment-wide-plain-values-d280)); `externalBaseUrl`,
-`internalBaseUrl` and the optional `headlampLogsUrl`; the
+`internalBaseUrl` and the optional `headlampLogsUrl`; the optional `sandboxAppArmorProfile`, the
+node-loaded AppArmor profile stamped on every container a sandboxed headless session's box is built in
+([pod-composition.md](../kubernetes/pod-composition.md#the-sandbox-apparmor-profile-is-stamped-over-an-authored-one-d294));
+the
 `exposure` block that names and publishes an environment
 ([env-exposure.md](../kubernetes/env-exposure.md)); `maxTunnels`
 ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); the optional `timers` block, whose
@@ -284,6 +287,9 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   every environment composed after it
   ([env-exposure.md](../kubernetes/env-exposure.md)).
 - **Per-toolchain field validation** runs on the model itself ([catalogs.md](catalogs.md)).
+- **`sandboxAppArmorProfile`, when present, is not empty** — a field constraint on the model: the API
+  server rejects a `Localhost` profile with an empty `localhostProfile`, so an empty name refuses the
+  controller's start rather than every environment's.
 
 `timezone` and `headlampLogsUrl` are the deliberate exceptions — operator-owned verbatim
 pass-throughs, never validated. A bogus timezone is projected as-is, and a logs template carrying no

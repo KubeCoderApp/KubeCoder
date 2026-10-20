@@ -147,7 +147,8 @@ mode was silent re-interpretation — `sh -c 'exit 7'` collapsed to `sh -c exit 
 
 The body carries the command and **nothing else**. The working directory and the mirrored environment
 are request fields the daemon applies before the shell starts, so neither is ever rendered into shell
-text or onto the tool process's argv.
+text or onto the tool process's argv. So is a sandboxed session's write scope, which the daemon builds
+the command's box from ([exec-socket.md](exec-socket.md#a-request-can-carry-a-write-scope)).
 
 ## The cwd mirror
 

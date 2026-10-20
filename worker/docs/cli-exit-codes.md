@@ -148,13 +148,19 @@ Local commands:
   working directory that does not exist in the target, a container image carrying no `bash`) — a
   remote failure, not a `cexec` one; 125 an exec-socket transport failure (with a distinguishing stderr
   line); 255 a cexec setup or usage error, including a tool this environment does not have, an
-  activation channel it cannot read, an unresolvable declared activation wrapper, and a request the
-  daemon refuses;
+  activation channel it cannot read, an unresolvable declared activation wrapper, a
+  `KUBECODER_SANDBOX_SCOPE` that does not parse, and a request the daemon refuses — a write-scope box
+  the target cannot build among them, the command then never having run
+  ([exec-socket.md](exec-socket.md#a-request-can-carry-a-write-scope));
   128+N when a terminating signal is caught locally. A leading `-h` prints usage to stdout and exits
   0. The generic cobra usage code
   **2 is unreachable through `cexec`**: it sets `DisableFlagParsing` and carries no `Args` validator,
   so cobra parses nothing after the verb and the grammar is the sole parser and sole reporter of a bad
   invocation — in both the `kc cexec …` and the bare-symlink form.
+- **`kc sandbox-hook`** — the `PreToolUse` hook contract's, not the tree's: **0** the file-tool call
+  may run, **2** it is refused with the reason on stderr, **1** a hook error the call runs past
+  ([sandbox.md](sandbox.md#the-write-scope-hook)). Cobra's usage rejection is also 2, so it reads as a
+  refusal; the registration passes no argument.
 - **`kaniko`** — the same taxonomy, over the same transport
   ([image-builder-client.md](image-builder-client.md)): the executor's own code passes through
   verbatim and 128+N when a signal killed it; **1** when the builder could not start the executor;

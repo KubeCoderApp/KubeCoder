@@ -8,12 +8,13 @@ the root [`docs/`](../../docs/index.md).
 ## The binary and its modes
 
 - [binary-modes.md](binary-modes.md) — argv[0]-basename mode select (`worker` → env daemon, `cexecd`
-  → exec daemon, `kanikod` → build daemon, `kc` → CLI, `cexec`/`kaniko` → the two short-circuits),
+  → exec daemon, `kanikod` → build daemon, `kc` → CLI, `cexec`/`kaniko` → the two short-circuits,
+  `sandboxinit` → the write-scope box's init),
   why every daemon match is an exact `==`, the daemon-only slog channel (D155), the generated `kc`
   reference and its two drift gates, the `scratch` ImageVolume layout with the one entry kaniko
   cannot let sit at the root, its two mount paths (D068/D121), and the no-VS-Code-tasks rule (D073).
 - [cli-tree.md](cli-tree.md) — the whole `kc` tree (`session` / `env` / `project` / `timer` /
-  `catalog` / `status` / `sandbox-hook` / `cexec`), the category-vs-vetted-top-level rule (D100/D185), **which nine
+  `catalog` / `status` / `sandbox-hook` / `cexec`), the category-vs-vetted-top-level rule (D100/D185/D293), **which nine
   verbs dial the controller** while the daemon dials nothing, and shell completion: how it is enabled, the four
   targets that register candidates, and the in-pod-only, silent-on-failure rules they all obey (D195).
 - [cli-exit-codes.md](cli-exit-codes.md) — the single `exit` seam, cobra's two rejection shapes and
@@ -51,7 +52,8 @@ the root [`docs/`](../../docs/index.md).
   container's command and `kanikod` as its second mode, one-connection-one-command, stdio as passed
   descriptors (`SCM_RIGHTS`) with the pty master coming back, the bounded wait for `started`, the
   request environment layered over the container's — its `PATH` led by the daemon's own bin
-  directory, which is what makes `cexec` resolve inside a sidecar — `0666` + mount reachability as
+  directory, which is what makes `cexec` resolve inside a sidecar — the write scope a request from a
+  sandboxed session carries and the box the daemon runs its command in, `0666` + mount reachability as
   the whole boundary, and the disconnect-kills-the-process-group rule.
 - [image-builder-daemon.md](image-builder-daemon.md) — `kanikod` (D199): why every request runs the
   kaniko executor and nothing else, the two flags the daemon appends last, the pre-build root reset
@@ -62,7 +64,14 @@ the root [`docs/`](../../docs/index.md).
   queue-wait-then-stream with its pipe and EPIPE rules, the three designed failure messages, and how
   the context is packed and `.dockerignore`d.
 - [cexec-env-mirror.md](cexec-env-mirror.md) — the **denylist** boundary (ambient − `KUBECODER_*` −
-  the curated list) and the ruling that secrets **do** cross into a tool sidecar (D118).
+  the curated list), the ruling that secrets **do** cross into a tool sidecar (D118), and the three
+  `KUBECODER_*` names with no tool-side copy, the sandbox scope among them, which crosses as a request
+  field instead.
+- [sandbox.md](sandbox.md) — the write-scope box a sandboxed headless session's `claude` and its
+  `cexec` commands run in (D292): kernel-enforced by read-only mounts in a user and mount namespace
+  the worker builds itself, the deepest-root scope rule, the `sandboxinit` steps and why each, the
+  `KUBECODER_SANDBOX_SCOPE` variable, the `kc sandbox-hook` that tells the agent first, and what the
+  suite can and cannot prove.
 - [cexec-tool-activation.md](cexec-tool-activation.md) — the per-tool exec socket, activation wrapper
   and skip-parity flag, their off-codegen delivery channel, the always-`bash` login shell, and the
   on-connect preflight (D117).
@@ -101,7 +110,7 @@ the root [`docs/`](../../docs/index.md).
   validated instead, and the remote project surface's deliberately `repoDirs`-only fan-out (D203).
 - [api/auth.md](api/auth.md) — the constant-time per-env bearer check, why it is wrapped **per route**,
   and why it is not the self-action token.
-- [api/problem-json.md](api/problem-json.md) — the five slugs, the always-absent `detail`, and the two
+- [api/problem-json.md](api/problem-json.md) — the six slugs, the always-absent `detail`, and the two
   non-2xx paths that are plain text because the worker never renders them.
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
   sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the two hook routes —
@@ -178,8 +187,9 @@ the root [`docs/`](../../docs/index.md).
   replayable on-disk log with its offset stream, the message line that carries each main-thread
   assistant message whole and when it is settled final or not, the raw file of `claude`'s stdout
   less the nudge's turn and its own offset stream (D291), the idle reaper, pod-restart non-survival
-  and the boot sweep (D149/D150), and why a headless turn refuses inbound peer messages unless the create
-  opted in (D241).
+  and the boot sweep (D149/D150), the two ways a session gives up the fleet tools and the one that
+  takes the credential too (D295), a boxed session's scope, refusals and per-turn box and hook, and
+  why a headless turn refuses inbound peer messages unless the create opted in (D241).
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /
   `--new` / `--ui`), TTY detection and the no-TTY create rule, the two-tab picker's construction, and
   the two tabs' row rules (D072/D163/D172).
@@ -200,7 +210,8 @@ the root [`docs/`](../../docs/index.md).
   against the caller's pwd, and the deliberate `--cwd ""` asymmetry.
 - [sessions/headless-cli.md](sessions/headless-cli.md) — the headless-drive verbs
   (create-headless / send / interrupt / status / end): the synchronous `send` contract, the dedicated
-  streaming client, the reconnect ceiling, and the two `-e/--env` refusals.
+  streaming client, the reconnect ceiling, the two `-e/--env` refusals, the fleet and sandbox flags,
+  and how a create the worker refused prints.
 - [sessions/attach.md](sessions/attach.md) — the non-interactive `kc session attach <name>` the
   extension runs (poll-then-attach, never creates, needs a terminal).
 - [sessions/phantom-attach-reaper.md](sessions/phantom-attach-reaper.md) — detaching the tmux clients
@@ -231,7 +242,7 @@ the root [`docs/`](../../docs/index.md).
 - [claude-shim/modes.md](claude-shim/modes.md) — what each mode then does: the headless turn loop
   ended by EOF and its two-prefix scripting table, the interactive start order and its never-`busy`
   status file, and the command-hook discovery both modes share.
-- [claude-shim/goldens.md](claude-shim/goldens.md) — the eighteen captures of the real binary, the
+- [claude-shim/goldens.md](claude-shim/goldens.md) — the twenty-one captures of the real binary, the
   dev-container-only `capture.sh` that takes them, all or the named scenarios (holding stdin open
   for the ones a stdin EOF would distort) and the `provenance.json` that records what produced them,
   the standing chore that catches drift from the real binary, the textual per-group scrub with its

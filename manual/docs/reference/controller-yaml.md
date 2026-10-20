@@ -66,7 +66,9 @@ spellings of one key.
 
 **Container specs are raw Kubernetes YAML, not a KubeCoder schema.** A profile's `mainContainer` and
 every service's and toolchain's `container` are passed through to the pod as-is, except that an
-image a [`digestRegistries`](#digestregistries) registry serves is run by digest (below). Anything valid in a
+image a [`digestRegistries`](#digestregistries) registry serves is run by digest (below), and that a
+[`sandboxAppArmorProfile`](#sandboxapparmorprofile) is written into the `securityContext` of
+`mainContainer` and every toolchain `container`. Anything valid in a
 Kubernetes container spec is valid there — `securityContext`, `env`, `args`, `imagePullPolicy`,
 whatever — and KubeCoder validates almost none of it. The keys documented under
 [`profiles`](#profiles), [`services`](#services) and [`toolchains`](#toolchains) are the *siblings*
@@ -165,6 +167,7 @@ start — logging the problem and exiting — when:
   controller's environment — the provisioner password, and a `KUBECODER_STEP_CA_ROOT` naming a CA
   root certificate the controller can read. Missing either one would leave every environment
   permanently reporting an uncertified host key, with nothing pointing at which half is absent;
+- [`sandboxAppArmorProfile`](#sandboxapparmorprofile) is present but empty;
 - the file is missing, is not valid YAML, or is not a YAML mapping.
 
 Everything else — including `timezone` — is taken at face value.
@@ -206,7 +209,8 @@ Two things around this are easy to get wrong:
   limit and `env`, a service's `container`, its [`secrets`](#services) and its `mountWork`, every
   toolchain's `container` and its [`homeOverlays`](#toolchains), the [`kubeconfigs`](#kubeconfigs)
   it projects and the grant defaults an environment does not override itself, the [`env`](#env) and
-  [`secrets`](#secrets) every environment gets, and the [`sshd`](#sshd) keys that may log in to it.
+  [`secrets`](#secrets) every environment gets, the [`sshd`](#sshd) keys that may log in to it, and
+  the [`sandboxAppArmorProfile`](#sandboxapparmorprofile) its containers run under.
 
     You will not normally have to do that, because the deploy that delivered the change already
     recreated every running environment, or stopped it. It shows up when one was left behind — the
@@ -350,6 +354,10 @@ samba:
   credentialSecret: kubecoder-samba-credential
   resources:
     limits: { memory: 256Mi }         # REQUIRED
+
+# OPTIONAL. The AppArmor profile, loaded on every node, that lets a headless session be
+# sandboxed. Absent = nothing is stamped, and every sandboxed session is refused.
+sandboxAppArmorProfile: kubecoder-sandbox
 
 # OPTIONAL. Present = a repository may opt into a container-image builder with
 # `imageBuilder: true`. Absent = no environment gets one, whatever its manifest says.
@@ -966,6 +974,32 @@ presence of the block is the deployment-wide on/off switch.
 
 All four are required when the block is present. The controller references the ConfigMap and Secret
 by name and passes `resources` through verbatim.
+
+### `sandboxAppArmorProfile`
+
+**Optional**, a profile name. Set, it lets a headless session be
+[sandboxed](../using/automation.md#boxing-what-a-session-can-write) — every write outside the
+folders it was given refused by the kernel. KubeCoder runs every environment's dev container and
+tool containers under the named AppArmor profile, and a sandboxed session is built inside them.
+Absent, they run under the runtime's default, and every request for a sandboxed session is refused
+with a message naming this key; a session that asks for no box works the same either way.
+
+The profile has to let a container `mount` and `pivot_root` inside a user namespace it owns, which
+the runtime's default profile forbids: containerd's default profile with its `deny mount,` rule
+replaced by `mount,` and `pivot_root,` is what KubeCoder needs, and the KubeCoder repository's
+deployment guide (`docs/operations/k3s-deployment.md`) carries that text and how a node loads it.
+
+- **Load it on every node first.** A container naming a profile its node has not loaded fails to
+  start, so with the key set, every environment on such a node stops starting — whether or not
+  anyone asks for a sandbox.
+- **Environment pods must be allowed to create user namespaces.** KubeCoder sets no seccomp profile,
+  which leaves that open unless your kubelet defaults pods to the runtime's seccomp profile.
+- **It replaces an `appArmorProfile` you wrote** in a profile's `mainContainer` or a toolchain's
+  `container`; the rest of that `securityContext` is kept. Service containers, the `samba` sidecar and
+  the image builder never get it.
+- **An environment takes it on when its pod is rebuilt.** One started before you set the key keeps
+  refusing sandboxed sessions until it is [restarted](../behavior/restart.md).
+- An empty value refuses startup.
 
 ### `kaniko`
 

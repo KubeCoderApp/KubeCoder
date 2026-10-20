@@ -76,7 +76,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   raw-YAML dev container (D030), why a profile lists no capabilities and every composition gate is
   deployment-wide (D161), the Samba block (D139), the SSH transport and code-tunnel blocks and why
   `enabled` rather than presence is their switch (D219), the image-builder block and its required
-  `executorFlags` (D199), the `exposure` block's own place in the file, and the startup guards.
+  `executorFlags` (D199), the `exposure` block's own place in the file, the optional
+  `sandboxAppArmorProfile`, and the startup guards.
 - [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
   YAML with per-env `dataPath` (D029/D065) and the `mountWork` key that gives one `/work` (D289),
   the `secrets:` map a service entry may declare and the
@@ -231,7 +232,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   read is absent rather than an error, and never retried), and one log line per mutating operation.
 - [kubernetes/pod-composition.md](kubernetes/pod-composition.md) — the env Pod: the dev container as
   the profile's raw spec (D030), every container running as the configured home uid (D056) and the
-  three root carve-outs, stamped placement, the pod-level fields (`shareProcessNamespace`,
+  three root carve-outs, the sandbox AppArmor profile stamped over an authored one on the dev
+  container and every tool sidecar (D294), stamped placement, the pod-level fields (`shareProcessNamespace`,
   `enableServiceLinks: false` D105, D136), its controller-internal annotations, the timer overflow
   lease among them, the memory-request zeroing that
   makes the count cap the only scheduling gate (D124), and the two image classes: facility images
@@ -239,7 +241,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/env-configmap.md](kubernetes/env-configmap.md) — the per-env ConfigMap as the worker
   input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, what composition resolves
   rather than copies — including the deployment-gated `codeTunnel` and `sshd` blocks and the composed
-  ports, services, DNS name and memory limit — why the file is a compose-time snapshot rather than a
+  ports, services, DNS name and memory limit, and the sandbox profile the pod was stamped with — why
+  the file is a compose-time snapshot rather than a
   live view (D260), the per-in-use instruction projection (D147), and the `tool-activation.json`
   second key.
 - [kubernetes/worker-delivery.md](kubernetes/worker-delivery.md) — the worker reaches the pod as a
@@ -316,7 +319,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150), the project-command proxy (D152), the two pushes and what a failed one costs,
-  and the error mapping.
+  and the error mapping, with the headless create's relayed refusals.
 - [surfaces/project-list.md](surfaces/project-list.md) — `GET …/projects` answered off the share in
   every env status, no worker call: a running env walks the repos its pod was composed with (the env
   ConfigMap's `repoDirs`, shared clones found through the pod's mounts), every other env its declared

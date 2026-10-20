@@ -184,6 +184,19 @@ image's own profile is sourced *over* the mirrored environment: a profile that a
 mirrored overrides your value, and the `PATH` that profile leaves behind is what resolves your command
 — so the toolchain's own installation is what runs.
 
+## From a sandboxed session
+
+Run from inside a [sandboxed headless session](../using/automation.md#boxing-what-a-session-can-write),
+`kc cexec` takes the session's write scope with it: the command runs in the tool container with
+everything read-only except the same folders — the ones that container has; a folder it does not
+have is left out. A write outside them fails there with `Read-only file system`, as it would in the
+session, and a `kc cexec` that command issues in turn is boxed in its own target the same way.
+
+A tool container that cannot build the box refuses the command before it runs: exit **255**, with
+`cexec: the exec daemon in <tool> refused the request: sandbox: …` naming the step that failed. A
+tool image that runs as root is one such case — the box runs your command as the user the tool
+container runs as, and never as root.
+
 ## What runs before your command
 
 A toolchain can declare an [`activationWrapper`](../reference/controller-yaml.md#toolchains) — an argv
@@ -290,7 +303,7 @@ mode, and `reset` is what gets your shell back. Use Ctrl-C.
 | the command's own | your command ran and exited; a signal-killed remote command reports **128+N**, as a shell reports one |
 | **1** | the tool could not *start* the command — a working directory that does not exist there, an image with no `bash`. A remote failure, not a `kc cexec` one |
 | **125** | the connection to the tool failed, with a line on stderr saying so |
-| **255** | a `kc cexec` problem: a tool this environment does not have, an environment that cannot report its tools, a declared activation wrapper that cannot be run, a request the tool refuses, a bad invocation |
+| **255** | a `kc cexec` problem: a tool this environment does not have, an environment that cannot report its tools, a declared activation wrapper that cannot be run, a request the tool refuses — a [sandboxed session's](#from-a-sandboxed-session) command it cannot box among them — a bad invocation |
 | **128+N** | a terminating signal reached `kc cexec` itself |
 
 `kc cexec -h` prints usage on stdout and exits **0**. After a container name `-h` belongs to the

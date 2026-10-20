@@ -328,7 +328,9 @@ at pod start ([where it goes](../behavior/persistence.md#work-your-checkouts)).
 
 `true` | `false`, default `false`. It lets the agent in this environment drive **the whole KubeCoder
 fleet** rather than only the environment it is running in: KubeCoder's own MCP tools are registered
-in every Claude session the environment launches, and through them the agent can list, create,
+in every Claude session the environment launches — a headless session created without them
+([`--disable-fleet-admin`](../using/automation.md#headless-sessions-from-a-script)) aside — and
+through them the agent can list, create,
 start, stop and delete *other* environments, run their projects' build/test/lint commands, hold
 sessions inside them, read and write the files in their `/work`, and manage every project's
 [timers](../behavior/timers.md).

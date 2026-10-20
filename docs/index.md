@@ -131,8 +131,9 @@ Code and product conventions:
   in the shared `~/.claude` tier (D162); KubeCoder ships no delivery seam, and that is the design.
 - [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — who inside an env pod is trusted
   with what (D136): why no container holds a Kubernetes credential, the shared network + PID
-  namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, and the
-  three accepted residuals.
+  namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, the
+  three accepted residuals, and where a sandboxed headless session's box sits against them, with its
+  known ways out.
 - [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba sidecar
   exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), and the
   root + shared-PID exposure the LAN-narrow mitigates.
@@ -147,7 +148,7 @@ Code and product conventions:
 - [platform/fleet-admin.md](platform/fleet-admin.md) — the `fleetAdmin` capability (D258): the
   controller-Deployment variables plus the manifest key that both have to be set, why the deployment
   half is an env var rather than a `controllerConfig` key, the per-pod `--mcp-config` registration
-  both launchers pass, why the bearer rather than the route is what an ungranted env lacks, and the
+  both launchers pass and the two ways a headless session gives it up, why the bearer rather than the route is what an ungranted env lacks, and the
   drive contract a granted pod holds: the waits and their two levels, the registration's 65-minute
   call timeout, when a long call is handed back and when it is not, and the restart recipe.
 - [platform/cluster-quirks.md](platform/cluster-quirks.md) — prd-cluster facts that constrain pod
@@ -218,7 +219,8 @@ Code and product conventions:
   suites needs (no cluster, no network), and the one non-isolated step.
 - [operations/k3s-deployment.md](operations/k3s-deployment.md) — the setup guide for a fresh
   single-node k3s VM, written as the target shape with every not-yet-built piece marked inline as a
-  gap.
+  gap; its optional-pieces step carries the sandbox AppArmor profile's text, how a node loads it,
+  and what env pods need for a sandboxed headless session's box.
 
 ## Maintaining this index
 

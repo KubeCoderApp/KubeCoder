@@ -29,7 +29,8 @@ doc — read the entry for the area you are changing.
 - [session-tools.md](session-tools.md) — the family that actually translates: the name-not-UUID
   handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
   interactive start's first-turn seed, the headless start's four launch knobs and the `env_vars`
-  refusal beside them, the headless-only guard, and the long-poll that delivers a turn on the
+  refusal beside them, its sandbox and fleet opt-out knobs that only narrow and the worker refusals
+  they can meet, the headless-only guard, and the long-poll that delivers a turn on the
   surface's shared 15/60-minute wait budget.
 - [session-conversation.md](session-conversation.md) — the second identity beside the handle (D259):
   `conversation_id` on both readers, `resume` carrying a conversation across a pod restart, and the

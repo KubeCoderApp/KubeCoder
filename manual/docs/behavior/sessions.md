@@ -334,7 +334,9 @@ standing in. Nothing checks the folder as the session is created, so a mis-resol
 to *exist* silently becomes the session's directory rather than failing. One that does **not** exist
 fails later instead: `create-headless` still prints you a name, and the first `send` to that name
 dies with a spawn error — so an otherwise unexplained `send` failure is worth tracing back to the
-`--cwd` the session was created with.
+`--cwd` the session was created with. A
+[sandboxed](../using/automation.md#boxing-what-a-session-can-write) session is the exception: its
+folder must exist at create, or nothing is created.
 
 Three rules matter:
 

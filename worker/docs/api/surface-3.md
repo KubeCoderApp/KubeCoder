@@ -31,7 +31,7 @@ the same fixture. Add a route there, not only here.
 | `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) — the same set `/status` carries |
 | `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
 | `DELETE /sessions/{name}` | bearer | the **unified** end (kind-aware: headless teardown or tmux stop); idempotent 204 |
-| `POST /sessions/headless` | bearer | create a headless session → 200 status snapshot |
+| `POST /sessions/headless` | bearer | create a headless session → 200 status snapshot; **400 `validation-error`** for a `KUBECODER_` env NAME or a sandbox scope it cannot hold, **409 `capability-unavailable`** for a sandboxed create on a pod without the sandbox profile — nothing created either way |
 | `POST /sessions/headless/{name}/messages` | bearer | send a turn → **202 no body**; **409 `session-busy`** if busy; 404 unknown |
 | `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`/`format`); see below |
 | `GET /sessions/headless/{name}/log` | bearer | condensed-log `head`/`tail` (condensed lines only) |

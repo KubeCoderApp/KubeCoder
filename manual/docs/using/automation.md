@@ -318,7 +318,18 @@ Conventions for writing a session client:
   anything is created and with the pair and the reason in the error: a malformed one, and any NAME
   starting with `KUBECODER_`. It answers `{session_id, agent, model}`: the handle, and the agent and
   model the session was launched with — null for one you left out. `start_session` takes none of
-  the four and answers the handle alone. What stays pod-only either way are the flags `kc` hands Claude itself
+  the four and answers the handle alone.
+- **`start_headless_session` can also narrow what the session reaches.** `sandbox`,
+  `sandbox_writable_dirs` and `sandbox_read_only_cwd` box where the session can write, and
+  `disable_fleet_admin` starts it without the fleet tools — the same four switches as
+  `create-headless`'s `--sandbox`, `--sandbox-writable-dir`, `--sandbox-ro-cwd` and
+  `--disable-fleet-admin`, [described below](#boxing-what-a-session-can-write). All four are off
+  unless you set them, and none of them can give a session more than its environment has. A start
+  the environment refuses is a tool error naming the reason —
+  `controller rejected the request [capability-unavailable, status 409]` where sandboxing is not
+  enabled, `[validation-error, status 422]` for a directory that cannot be used — and nothing is
+  created. `start_session` takes none of them: an interactive session is never boxed. What stays
+  pod-only either way are the flags `kc` hands Claude itself
   (`--disable-slash-commands`, `--strict-mcp-config`, `--mcp-config`) and
   `--enable-cross-session-messaging`: a session that needs one of those is created in the pod.
 - **The drive tools are headless-only.** `send_session_message`, `get_session_response`,
@@ -647,8 +658,14 @@ and no `--mcp-config` covering that server therefore cannot notify you at all.
 
 **In a [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) environment it costs you
 the fleet tools as well.** Every session there is normally launched with the adapter registered for
-it, whether or not you passed `--mcp-config`; `--strict-mcp-config` is what suppresses that, and it
-is the only way to create a headless session in a granted environment that cannot reach the fleet.
+it, whether or not you passed `--mcp-config`, and `--strict-mcp-config` suppresses that along with
+everything else.
+
+**`--disable-fleet-admin` takes the fleet tools away and nothing else.** A session created with it
+gets neither the adapter's registration nor the credential that reaches it, so it cannot act on
+other environments even by calling the adapter by hand — while it keeps the in-pod tools, and the
+environment's other sessions keep the fleet. In an environment without `fleetAdmin` it changes
+nothing.
 
 [`send`](../reference/cli/kc-session-send.md) is **synchronous**: it posts the prompt, waits
 through the whole turn, and prints the answer to stdout (or to `--response-file`); a turn that
@@ -689,6 +706,48 @@ it asked for a format that does not exist.
 [`end`](../reference/cli/kc-session-end.md) tears the session down and is idempotent — ending a
 name that is already gone succeeds.
 
+### Boxing what a session can write
+
+`--sandbox` runs every turn of the session — Claude, every command it runs, and every
+[`kc cexec`](../behavior/cexec.md#from-a-sandboxed-session) it issues into a tool container — with
+the whole filesystem **read-only except its write scope**: the session's folder (`--cwd`), your home
+directory, `/tmp`, and each directory you add with `--sandbox-writable-dir`. Use it for unattended
+work you want kept to its own folder.
+
+```sh
+name=$(kc session create-headless --cwd MyRepo --sandbox-ro-cwd \
+         --sandbox-writable-dir /work/MyRepo/out)
+```
+
+- **`--sandbox-writable-dir <path>`** (repeatable) adds a directory. It must be an absolute path to a
+  directory that already exists — nothing is created for you.
+- **`--sandbox-ro-cwd`** takes the session's folder out of the scope, so the session can read its
+  repository but not change it. A directory you add inside that folder stays writable: the deepest
+  folder of the scope that holds a path decides.
+- Either of the two turns `--sandbox` on by itself.
+
+The kernel enforces the scope, so it holds for a shell command exactly as for Claude's file tools: a
+write outside it fails with `Read-only file system`. Claude's `Write`, `Edit` and `NotebookEdit`
+calls are checked before they run as well, and one aimed outside the scope comes back to Claude as an
+error naming the folders it may write, so it learns the boundary instead of hitting it. `/proc`,
+`/sys` and `/dev` are left as they are, and the session keeps the environment's network. Your home
+directory staying writable is what keeps Claude's own settings and memory working.
+
+`create-headless` refuses a sandboxed session — exit `1`, nothing created, the reason on stderr —
+when sandboxing is not enabled for the environment, when a `--sandbox-writable-dir` is not an
+absolute path to an existing directory, when the `--cwd` folder does not exist, and when
+`--sandbox-ro-cwd` would make read-only a folder that is also your home directory, `/tmp` or one you
+listed. Sandboxing is enabled by whoever runs your KubeCoder deployment, and an environment started
+before it was enabled is refused until it is restarted. A listed directory that is gone by a later
+turn fails that turn with the reason; the turn never runs unboxed.
+
+The box keeps a session from writing where it should not by mistake; it is no wall against a session
+that sets out to leave it. Several things it can reach run unboxed: a session it starts, unless that
+session asks for a box itself; a [timer](../behavior/timers.md) it creates; the fleet tools in a
+`fleetAdmin` environment (add `--disable-fleet-admin`); and the environment's other processes, which
+share its network and can be driven over it. A file it leaves in your home directory — a shell
+profile, a Claude settings file — is read by unboxed sessions too.
+
 ### Exit codes are the contract
 
 A script's branches hang off these, so they are pinned:
@@ -696,7 +755,7 @@ A script's branches hang off these, so they are pinned:
 | Exit | Meaning |
 | --- | --- |
 | `0` | success |
-| `1` | a runtime failure — daemon unreachable, a transport error, a prompt-read failure, a persistent response-stream failure, or a `send` whose turn resolved as error/interrupted |
+| `1` | a runtime failure — daemon unreachable, a transport error, a prompt-read failure, a persistent response-stream failure, a `create-headless` the environment refused (a [sandboxed](#boxing-what-a-session-can-write) one it cannot hold), or a `send` whose turn resolved as error/interrupted |
 | `2` | a usage error — a wrong argument count, a bad flag, or a bad flag *value*: a `-e NAME=VALUE` that is malformed or names a reserved `KUBECODER_` variable, an `--output` that is neither `human` nor `json` |
 | `3` | (`send` only) the session is **busy** with an in-flight turn — retry later |
 | `4` | the named session cannot serve this operation: unknown (for `send` / `interrupt` / `status`), or interactive where headless is required (`send` / `interrupt`) |
@@ -725,7 +784,9 @@ Neither appears on the MCP adapter above. Whether the adapter's tools appear *he
 on one key: in an ordinary environment they do not, and in one granted
 [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) they do — registered into every
 session the environment launches, interactive and headless alike, so the agent has both sets and can
-act on the whole fleet. Nothing about the two tools below changes; the fleet tools sit beside them.
+act on the whole fleet. A headless session created with `--disable-fleet-admin` or
+`--strict-mcp-config` is the exception: it has no fleet tools. Nothing about the two tools below
+changes; the fleet tools sit beside them.
 
 ### `notification` — reaching you
 

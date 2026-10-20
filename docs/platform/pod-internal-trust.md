@@ -178,7 +178,7 @@ properties of the composed pod, not of how fresh an image is.
 A headless session created with a write scope — `sandbox`, `sandboxWritableDirs`,
 `sandboxReadOnlyCwd` — runs its `claude`, and every `cexec` that `claude` issues, with every mount
 outside the scope read-only, enforced by the kernel in a user and mount namespace the worker builds
-([worker-api.md](../api/worker-api.md)); `disableFleetAdmin` takes the fleet tools and their bearer
+([sandbox.md](../../worker/docs/sandbox.md), [worker-api.md](../api/worker-api.md)); `disableFleetAdmin` takes the fleet tools and their bearer
 away from a session ([fleet-admin.md](fleet-admin.md)). The box sits **inside** the premise above,
 not against it: it keeps an agent driven unattended from stumbling into writing where it should
 not, or into the fleet, and is no wall against a process that sets out to leave. It adds no network

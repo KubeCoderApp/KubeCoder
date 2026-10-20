@@ -70,6 +70,13 @@ and never off the manifest key alone
 footing but deployment-wide (D139): the controller composes the `/work` sidecar into every env pod or
 into none, so the flag says the sidecar is composed, not that it is up.
 
+`sandboxAppArmorProfile` is not a flag but the name itself — the very value `_confine` stamped on
+this pod's dev container and tool sidecars
+([pod-composition.md](pod-composition.md#the-sandbox-apparmor-profile-is-stamped-over-an-authored-one-d294)),
+`null` when the key was unset at compose. The worker builds a sandboxed headless session's box only
+where it is set, so it refuses one on exactly the pods whose containers carry no profile, and a key
+set after a pod was composed reaches that pod only when it is composed again.
+
 ## The file is a compose-time snapshot (D260)
 
 **The controller writes this ConfigMap only immediately before creating the pod that mounts it.**
