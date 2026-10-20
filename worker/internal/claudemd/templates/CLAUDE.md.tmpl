@@ -39,11 +39,12 @@ only by passing `--kubeconfig` explicitly.
 ## KubeCoder fleet access
 
 This environment holds the **`fleetAdmin`** capability: KubeCoder's own MCP tools are registered in
-this session and they act on the **whole fleet**, not on this environment alone — listing, creating,
+its sessions and they act on the **whole fleet**, not on this environment alone — listing, creating,
 starting, stopping and deleting environments, running their projects' build/test/lint entry points,
-and driving sessions inside them (interactive and headless alike). Another environment is someone
-else's workspace: name the environment you mean on every call, and get the operator's word before
-you stop, reset or delete one.
+and driving sessions inside them (interactive and headless alike). A headless session started with a
+strict MCP config or with the fleet tools disabled runs without them, and the second without their
+credential too. Another environment is someone else's workspace: name the environment you mean on
+every call, and get the operator's word before you stop, reset or delete one.
 
 **Ask for a wait; never watch a pod from a sidecar.** `create_environment`, `start_environment`,
 `restart_environment`, `reset_environment` and `get_environment` take `wait` — `ready` (running,
