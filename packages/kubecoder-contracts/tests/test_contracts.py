@@ -3244,6 +3244,15 @@ def test_headless_create_request_all_fields_optional() -> None:
     assert req.mcp_config == []
     # slice 194: the inverted knob is False-defaulted the same way — absent ⇒ inbound refused.
     assert req.enable_cross_session_messaging is False
+    # slice 249: the sandbox and fleet opt-out knobs are False/[]-defaulted — absent ⇒ unboxed,
+    # fleet tools as the environment grants them.
+    assert req.sandbox is False
+    assert req.sandbox_writable_dirs == []
+    assert req.sandbox_read_only_cwd is False
+    assert req.disable_fleet_admin is False
+    # The fleet tool sends no body for a start equal to the default request, so an empty body must
+    # still validate to exactly that.
+    assert req == HeadlessCreateRequest()
 
 
 def test_headless_create_request_rejects_unknown_key() -> None:
@@ -3315,6 +3324,34 @@ def test_headless_create_request_cross_session_messaging_knob_round_trips() -> N
     assert wire["enableCrossSessionMessaging"] is True
     assert HeadlessCreateRequest.model_validate(wire) == req
     assert HeadlessCreateRequest().model_dump(by_alias=True)["enableCrossSessionMessaging"] is False
+
+
+def test_headless_create_request_sandbox_knobs_round_trip_on_their_aliases() -> None:
+    # slice 249: the three booleans serialize on their camelCase wire keys and round-trip; plain
+    # bools, so `False` is emitted rather than omitted, like the slice-179 knobs.
+    req = HeadlessCreateRequest(sandbox=True, sandbox_read_only_cwd=True, disable_fleet_admin=True)
+    wire = req.model_dump(by_alias=True)
+    assert wire["sandbox"] is True
+    assert wire["sandboxReadOnlyCwd"] is True
+    assert wire["disableFleetAdmin"] is True
+    assert HeadlessCreateRequest.model_validate(wire) == req
+    default = HeadlessCreateRequest().model_dump(by_alias=True)
+    assert default["sandbox"] is False
+    assert default["sandboxReadOnlyCwd"] is False
+    assert default["disableFleetAdmin"] is False
+    assert default["sandboxWritableDirs"] == []
+
+
+def test_headless_create_request_sandbox_writable_dirs_round_trips_ordered() -> None:
+    # slice 249: `sandboxWritableDirs` keeps order and duplicates verbatim; the contract does not
+    # validate entries — the worker refuses a relative or missing directory at create.
+    dirs = ["/work/scratch", "/work/DesignAssistant/out", "relative/dir", "/work/scratch"]
+    req = HeadlessCreateRequest(sandbox_writable_dirs=dirs)
+    wire = req.model_dump(by_alias=True)
+    assert wire["sandboxWritableDirs"] == dirs  # order + the duplicate `/work/scratch` preserved
+    assert HeadlessCreateRequest.model_validate(wire) == req
+    empty = HeadlessCreateRequest.model_validate({"sandboxWritableDirs": []})
+    assert empty.sandbox_writable_dirs == []
 
 
 def test_headless_send_request_round_trips() -> None:

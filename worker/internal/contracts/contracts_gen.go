@@ -107,19 +107,49 @@ const GithubLevelRw GithubLevel = "rw"
 // suppresses that
 // payload, restoring Claude Code's own peer messaging.
 //
+// “sandbox“ / “sandbox_writable_dirs“ / “sandbox_read_only_cwd“ box the
+// session (slice
+// 249): every turn's “claude“ runs in a user and mount namespace the worker
+// builds, in which
+// every mount but “/proc“, “/sys“ and “/dev“ is read-only outside the write
+// scope — the
+// cwd, each “sandbox_writable_dirs“ entry, “$HOME“ and “/tmp“.
+// “sandbox_writable_dirs“
+// is an ordered list of absolute paths to existing directories in the dev
+// container, order and
+// duplicates preserved and unvalidated here — the worker refuses the create naming
+// a bad entry.
+// “sandbox_read_only_cwd“ takes the cwd out of the scope. A non-empty
+// “sandbox_writable_dirs“ or a true “sandbox_read_only_cwd“ implies
+// “sandbox“; “sandbox“
+// alone keeps the cwd writable and everything else outside the scope read-only.
+//
+// “disable_fleet_admin“ gives up the environment's fleet tools for the session
+// (slice 249): the
+// worker prepends no fleet “--mcp-config“ registration and strips the fleet
+// credential from the
+// spawned “claude“ environment. It does not imply “sandbox“, and on an
+// environment without
+// the “fleetAdmin“ capability it changes nothing. Every one of the four is
+// “False“/“[]“-defaulted, and each non-default value only narrows what the
+// session can reach.
+//
 // An absent “cwd“ launches in the env's configured cwd; an absent “agent“ /
 // “model“ /
 // “reasoning_effort“ passes no flag, so “claude“'s own configuration decides;
 // an
-// absent/empty “env“ adds no pass-through vars, and an absent/empty
-// “mcp_config“ adds no
-// “--mcp-config“ flags.
+// absent/empty “env“ adds no pass-through vars, an absent/empty “mcp_config“
+// adds no
+// “--mcp-config“ flags, and absent sandbox knobs run the session unboxed.
 type HeadlessCreateRequest struct {
 	// Agent corresponds to the JSON schema field "agent".
 	Agent *string `json:"agent,omitempty"`
 
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd *string `json:"cwd,omitempty"`
+
+	// DisableFleetAdmin corresponds to the JSON schema field "disableFleetAdmin".
+	DisableFleetAdmin bool `json:"disableFleetAdmin,omitempty"`
 
 	// DisableSlashCommands corresponds to the JSON schema field
 	// "disableSlashCommands".
@@ -143,6 +173,15 @@ type HeadlessCreateRequest struct {
 
 	// Resume corresponds to the JSON schema field "resume".
 	Resume *string `json:"resume,omitempty"`
+
+	// Sandbox corresponds to the JSON schema field "sandbox".
+	Sandbox bool `json:"sandbox,omitempty"`
+
+	// SandboxReadOnlyCwd corresponds to the JSON schema field "sandboxReadOnlyCwd".
+	SandboxReadOnlyCwd bool `json:"sandboxReadOnlyCwd,omitempty"`
+
+	// SandboxWritableDirs corresponds to the JSON schema field "sandboxWritableDirs".
+	SandboxWritableDirs []string `json:"sandboxWritableDirs,omitempty"`
 
 	// StrictMcpConfig corresponds to the JSON schema field "strictMcpConfig".
 	StrictMcpConfig bool `json:"strictMcpConfig,omitempty"`

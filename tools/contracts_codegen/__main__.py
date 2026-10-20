@@ -470,7 +470,8 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     # order-preserving, values may legitimately contain `,`/`=`, none containing `<`/`>`/`&`), the
     # two `bool,omitempty` flags true, and a non-empty `mcpConfig` list carrying both legal value
     # shapes, a path and inline JSON (slice 179), plus the inverted-polarity cross-session opt-in
-    # true (slice 194). The empty-body ({}) case lives in the minimal fixture + pytest tests.
+    # true (slice 194), and the four slice-249 knobs set: the three booleans true and two absolute
+    # writable dirs. The empty-body ({}) case lives in the minimal fixture + pytest tests.
     "HeadlessCreateRequest": HeadlessCreateRequest(
         cwd="DesignAssistant/docs",
         resume="sess-prev99",
@@ -482,6 +483,10 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         strict_mcp_config=True,
         mcp_config=[".mcp.json", '{"mcpServers":{"probe":{"command":"probe"}}}'],
         enable_cross_session_messaging=True,
+        sandbox=True,
+        sandbox_writable_dirs=["/work/DesignAssistant/out", "/work/scratch"],
+        sandbox_read_only_cwd=True,
+        disable_fleet_admin=True,
     ),
     # The single required `message` (slice 075): plain ASCII, no `<`/`>`/`&`.
     "HeadlessSendRequest": HeadlessSendRequest(message="run the test suite"),

@@ -209,7 +209,7 @@ def test_create_headless_sends_the_create_fields_as_the_camelcase_body() -> None
     # slice 194: the create body is a verbatim camelCase dump of the request, so a knob the
     # controller knows nothing about still reaches the worker. `enableCrossSessionMessaging` is
     # `False`-defaulted, and a `False` bool rides the body — `exclude_none` drops absent optionals,
-    # never a flag whose default is what the worker acts on.
+    # never a flag whose default is what the worker acts on. The slice-249 knobs ride the same way.
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -227,7 +227,12 @@ def test_create_headless_sends_the_create_fields_as_the_camelcase_body() -> None
             },
         )
 
-    request = HeadlessCreateRequest(cwd="DA/pkg", enable_cross_session_messaging=True)
+    request = HeadlessCreateRequest(
+        cwd="DA/pkg",
+        enable_cross_session_messaging=True,
+        sandbox_writable_dirs=["/work/scratch"],
+        disable_fleet_admin=True,
+    )
     result = asyncio.run(_client(handler).create_headless("10.2.0.9", "env-token", request))
 
     assert seen["url"] == "http://10.2.0.9:44555/sessions/headless"
@@ -238,6 +243,10 @@ def test_create_headless_sends_the_create_fields_as_the_camelcase_body() -> None
         "strictMcpConfig": False,
         "mcpConfig": [],
         "enableCrossSessionMessaging": True,
+        "sandbox": False,
+        "sandboxWritableDirs": ["/work/scratch"],
+        "sandboxReadOnlyCwd": False,
+        "disableFleetAdmin": True,
     }
     assert result.name == "claude-2"
 
