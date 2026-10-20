@@ -483,7 +483,7 @@ func newCreateHeadlessCmd() *cobra.Command {
 	// comma-split. Unvalidated here — a path and inline JSON are both legal, so claude judges the value.
 	cmd.Flags().StringArray("mcp-config", nil, "pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)")
 	cmd.Flags().Bool("disable-fleet-admin", false, "spawn claude without the environment's fleetAdmin tools and their credential (no effect where the environment holds no fleetAdmin grant)")
-	cmd.Flags().Bool("sandbox", false, "run every turn's claude in a write-scope box: $HOME, /tmp, the cwd and each --sandbox-writable-dir stay writable, every other mount is read-only (refused where the deployment configures no sandbox AppArmor profile)")
+	cmd.Flags().Bool("sandbox", false, "run every turn's claude in a write-scope box: $HOME, /tmp, the cwd and each --sandbox-writable-dir stay writable, every other mount is read-only (refused where the environment's pod was composed without a sandbox AppArmor profile: restart the environment once the deployment configures one)")
 	// StringArray, like --env: a path may contain `,`.
 	cmd.Flags().StringArray("sandbox-writable-dir", nil, "an absolute path to an existing directory the sandboxed claude may write (repeatable; implies --sandbox)")
 	cmd.Flags().Bool("sandbox-ro-cwd", false, "make the cwd read-only to the sandboxed claude (implies --sandbox)")

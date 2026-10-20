@@ -141,7 +141,7 @@ func TestCreateHeadlessRefusals(t *testing.T) {
 		title  string
 	}{
 		{"no profile", headless.ErrSandboxUnavailable, http.StatusConflict, contracts.ProblemTypeCapabilityUnavailable,
-			"sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile"},
+			"sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile; restart the environment once that key is set"},
 		{"invalid scope", invalid, http.StatusBadRequest, contracts.ProblemTypeValidationError,
 			`invalid sandbox scope: sandboxWritableDirs entry "/work/gone" does not exist`},
 		{"anything else", errors.New("disk full"), http.StatusInternalServerError, contracts.ProblemTypeInternal,

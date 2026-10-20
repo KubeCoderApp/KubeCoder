@@ -21,7 +21,7 @@ Flags:
       --model string                       the model to drive
       --reasoning-effort string            the reasoning-effort level
       --resume string                      resume a prior session by its sessionId
-      --sandbox                            run every turn's claude in a write-scope box: $HOME, /tmp, the cwd and each --sandbox-writable-dir stay writable, every other mount is read-only (refused where the deployment configures no sandbox AppArmor profile)
+      --sandbox                            run every turn's claude in a write-scope box: $HOME, /tmp, the cwd and each --sandbox-writable-dir stay writable, every other mount is read-only (refused where the environment's pod was composed without a sandbox AppArmor profile: restart the environment once the deployment configures one)
       --sandbox-ro-cwd                     make the cwd read-only to the sandboxed claude (implies --sandbox)
       --sandbox-writable-dir stringArray   an absolute path to an existing directory the sandboxed claude may write (repeatable; implies --sandbox)
       --strict-mcp-config                  pass --strict-mcp-config to the spawned claude

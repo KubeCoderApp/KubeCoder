@@ -280,7 +280,7 @@ func TestSandboxedCreateRefusals(t *testing.T) {
 	gone := filepath.Join(dir, "gone")
 	tmp := realTmp(t)
 
-	unavailable := "sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile"
+	unavailable := "sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile; restart the environment once that key is set"
 	for _, tc := range []struct {
 		name      string
 		cfg       *config.Config

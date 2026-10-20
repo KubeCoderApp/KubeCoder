@@ -17,7 +17,7 @@ import (
 // the box's mounts need (env.json's sandboxAppArmorProfile is null). ErrInvalidScope refuses one
 // whose scope cannot be resolved; it is wrapped with the cause and the path.
 var (
-	ErrSandboxUnavailable = errors.New("sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile")
+	ErrSandboxUnavailable = errors.New("sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile; restart the environment once that key is set")
 	ErrInvalidScope       = errors.New("invalid sandbox scope")
 )
 

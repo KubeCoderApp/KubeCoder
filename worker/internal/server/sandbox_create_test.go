@@ -41,7 +41,7 @@ func TestSandboxedCreateRefusalReachesTheClient(t *testing.T) {
 	}{
 		{"no profile", withoutProfile, contracts.HeadlessCreateRequest{Sandbox: true},
 			http.StatusConflict, contracts.ProblemTypeCapabilityUnavailable,
-			"sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile"},
+			"sandboxing is not enabled for this environment: its pod was composed without controllerConfig.sandboxAppArmorProfile; restart the environment once that key is set"},
 		{"relative writable dir", withProfile, contracts.HeadlessCreateRequest{Cwd: &home, SandboxWritableDirs: []string{"out"}},
 			http.StatusBadRequest, contracts.ProblemTypeValidationError,
 			`invalid sandbox scope: sandboxWritableDirs entry "out" is not an absolute path`},
