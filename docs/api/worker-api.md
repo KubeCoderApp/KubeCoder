@@ -447,7 +447,10 @@ turn of such a session, not only the first, carries
 spawned `claude` refuses inbound messages from other sessions and cannot discover them; a headless
 turn always starts with the session's own send, so an inbound message to an idle session would start
 an unsolicited turn nobody reads. `true` passes no settings and leaves Claude Code's own peer
-messaging as it ships. `SendMessage` is **not** denied either way — the same tool serves a
+messaging as it ships. A boxed session is the exception to both: every turn carries one
+`--settings` value holding the write-scope `PreToolUse` hook beside that refusal, or the hook alone
+when the field is `true`
+([headless-engine.md](../../worker/docs/sessions/headless-engine.md#a-boxed-session)). `SendMessage` is **not** denied either way — the same tool serves a
 session's own resumed sub-agents — so outbound messaging stays soft: an agent that learns a peer's
 name another way can still send to it.
 
