@@ -134,6 +134,40 @@ func realTempDir(t *testing.T) string {
 	return dir
 }
 
+// A root that resolves elsewhere since it was resolved fails the start with a *BoxError naming it,
+// the init's first step, and the command never runs. A root caller is refused, and a host denying
+// user namespaces fails the clone, before the init runs.
+func TestStartRefusesARootThatResolvesElsewhere(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the box refuses a root caller before its init runs")
+	}
+	in, out := realTempDir(t), realTempDir(t)
+	link := filepath.Join(out, "link")
+	if err := os.Symlink(in, link); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := &exec.Cmd{Path: self, Args: []string{probeName, out}, Dir: in, Stderr: os.Stderr}
+
+	err = Start(cmd, Scope{Writable: []string{in, link}})
+	var box *BoxError
+	if !errors.As(err, &box) {
+		t.Fatalf("Start = %v (%T), want a *BoxError", err, err)
+	}
+	if strings.HasPrefix(err.Error(), "sandbox: start the box: ") {
+		t.Skipf("the init cannot run here: %v", err)
+	}
+	if want := "sandbox: scope root " + link + " resolves to " + in; err.Error() != want {
+		t.Errorf("Start = %q, want %q", err, want)
+	}
+	if _, statErr := os.Stat(filepath.Join(in, "written-from-cwd")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("the box failed (%v) yet the command ran", err)
+	}
+}
+
 // A scope the box cannot hold is refused before anything starts.
 func TestStartRefusesAnInvalidScope(t *testing.T) {
 	cmd := exec.Command("/bin/true")
