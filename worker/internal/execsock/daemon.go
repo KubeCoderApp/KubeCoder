@@ -2,6 +2,7 @@ package execsock
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -321,7 +322,7 @@ func (s *Server) startProcess(req Request, fds []int) (*process, *failure) {
 	// precisely so the image's own value wins.
 	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
 	cmd.Dir = req.Dir
-	cmd.Env = layerEnv(s.containerEnv(), req.Env)
+	cmd.Env = s.commandEnv(req, scope != nil)
 
 	if !req.TTY {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = files[0], files[1], files[2]
@@ -399,6 +400,19 @@ func inContainer(scope sandbox.Scope) sandbox.Scope {
 		return out
 	}
 	return sandbox.Scope{Writable: present(scope.Writable), ReadOnly: present(scope.ReadOnly)}
+}
+
+// commandEnv is a spawned command's environment: the request's layer over containerEnv. A boxed
+// command also carries the request's scope as sandbox.ScopeEnvVar, which the mirror never forwards,
+// so a `cexec` it issues boxes its own target too.
+func (s *Server) commandEnv(req Request, boxed bool) []string {
+	env := layerEnv(s.containerEnv(), req.Env)
+	if !boxed {
+		return env
+	}
+	// A Scope is two string slices; marshalling it cannot fail.
+	b, _ := json.Marshal(*req.Sandbox)
+	return layerEnv(env, []string{sandbox.ScopeEnvVar + "=" + string(b)})
 }
 
 // containerEnv is what a spawned command's environment starts from, before the request's own layer:

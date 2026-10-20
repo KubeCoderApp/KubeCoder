@@ -1,6 +1,7 @@
 package execsock
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -280,5 +281,37 @@ func TestInContainerLeavesOutTheRootsThisContainerLacks(t *testing.T) {
 	}
 	if want := []string{dangling}; !slices.Equal(got.ReadOnly, want) {
 		t.Errorf("read-only roots = %v, want %v", got.ReadOnly, want)
+	}
+}
+
+// A boxed command carries the scope it was boxed in, as the request sent it, in its environment: the
+// mirror never forwards sandbox.ScopeEnvVar, and a `cexec` the command issues reads it there to box
+// its own target. An unboxed command carries none.
+func TestBoxedCommandCarriesItsScope(t *testing.T) {
+	scope := &sandbox.Scope{Writable: []string{"/work/repo", "/absent"}, ReadOnly: []string{"/work"}}
+	s := &Server{binDir: "/opt/kubecoder/bin"}
+	req := Request{Argv: []string{"true"}, Env: []string{"FOO=bar"}, Sandbox: scope}
+
+	var carried []string
+	for _, kv := range s.commandEnv(req, true) {
+		if value, ok := strings.CutPrefix(kv, sandbox.ScopeEnvVar+"="); ok {
+			carried = append(carried, value)
+		}
+	}
+	if len(carried) != 1 {
+		t.Fatalf("a boxed command carries %d %s entries, want one", len(carried), sandbox.ScopeEnvVar)
+	}
+	var got sandbox.Scope
+	if err := json.Unmarshal([]byte(carried[0]), &got); err != nil {
+		t.Fatalf("%s=%s does not hold a scope: %v", sandbox.ScopeEnvVar, carried[0], err)
+	}
+	if !slices.Equal(got.Writable, scope.Writable) || !slices.Equal(got.ReadOnly, scope.ReadOnly) {
+		t.Errorf("the command carries scope %+v, want the request's %+v", got, *scope)
+	}
+
+	for _, kv := range s.commandEnv(req, false) {
+		if strings.HasPrefix(kv, sandbox.ScopeEnvVar+"=") {
+			t.Errorf("an unboxed command carries %s", kv)
+		}
 	}
 }

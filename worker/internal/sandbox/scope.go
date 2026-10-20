@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// ScopeEnvVar is the variable a boxed headless turn's environment carries its Scope in, as JSON. It
+// ScopeEnvVar is the variable a boxed command's environment carries its Scope in, as JSON. It
 // is informational: the mounts are the enforcement.
 const ScopeEnvVar = "KUBECODER_SANDBOX_SCOPE"
 
