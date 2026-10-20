@@ -308,8 +308,9 @@ privileged DaemonSet can load it where the node is not provisioned by hand. Then
   `disableFleetAdmin` needs no profile.
 
 What the profile loosens is narrow: a process under it may mount and `pivot_root` only inside a user
-namespace it owns — outside one, the container's empty capability set still refuses `mount` — and
-its `/proc` and `/sys` denies and its ptrace scope are containerd's defaults, unchanged.
+namespace it owns, because outside one `mount` still needs `CAP_SYS_ADMIN` — which a container
+holds only where its authored `securityContext` adds it, and such a container can then mount outside
+one too. Its `/proc` and `/sys` denies and its ptrace scope are containerd's defaults, unchanged.
 
 ## 10. First environment
 
