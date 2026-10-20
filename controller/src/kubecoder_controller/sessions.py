@@ -20,15 +20,17 @@ Unlike the tunnel proxy, the worker's session ops carry a richer error surface. 
 own HTTP responses pass through, reconstructed as the controller's own problem+json: a worker
 ``404`` (unknown session) → ``404 not-found``; a worker **``409`` (headless send to a busy
 session) → ``409 session-busy``** — kept distinct from the controller's own env-not-running
-``409 conflict`` by its problem ``type`` (M3); a worker ``500`` → ``500 internal``. Transport
-failures stay ``502 worker-unreachable``.
+``409 conflict`` by its problem ``type`` (M3); a worker ``500`` → ``500 internal``. The headless
+create alone relays its refusals instead, with the worker's type and title (``_CREATE_REFUSALS``).
+Transport failures stay ``502 worker-unreachable``.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import AbstractAsyncContextManager
+from types import MappingProxyType
 from typing import Literal, TypeVar
 from urllib.parse import quote
 
@@ -38,6 +40,7 @@ import httpx
 from kubecoder_contracts import (
     EnvStatus,
     HeadlessCreateRequest,
+    Problem,
     ProblemType,
     SessionCwdsResponse,
     SessionListResponse,
@@ -67,6 +70,21 @@ T = TypeVar("T")
 
 # The response stream's ``format`` vocabulary, the worker's (worker-api.md § Response stream (SSE)).
 ResponseFormat = Literal["condensed", "raw"]
+
+# A worker status ① relays rather than maps → the ① status and type it answers with.
+Refusals = Mapping[int, tuple[int, ProblemType]]
+_NO_REFUSALS: Refusals = MappingProxyType({})
+
+# The headless create's refusals (worker-api.md § Create a headless session): its `KUBECODER_` env
+# NAME and its sandbox scope refusals are the worker's 400 validation-error, which ① answers as 422,
+# its one malformed-request code; a sandboxed create on a pod composed without the profile is the
+# worker's 409 capability-unavailable. The worker titles each with its cause.
+_CREATE_REFUSALS: Refusals = MappingProxyType(
+    {
+        400: (422, ProblemType.validation_error),
+        409: (409, ProblemType.capability_unavailable),
+    }
+)
 
 # A response-stream source: given (pod_ip, token, name, wait_ms, offset, response_format), an
 # async context manager that opens the worker's headless response SSE and yields the (body-unread)
@@ -159,6 +177,7 @@ class SessionService:
         return await self._proxy(
             env_id,
             lambda pod_ip, token: self._worker.create_headless(pod_ip, token, request),
+            _CREATE_REFUSALS,
         )
 
     async def send(self, env_id: str, name: str, message: str) -> None:
@@ -240,17 +259,40 @@ class SessionService:
             await cm.__aexit__(None, None, None)
 
     async def _proxy(
-        self, env_id: str, call: Callable[[str, str], Coroutine[object, object, T]]
+        self,
+        env_id: str,
+        call: Callable[[str, str], Coroutine[object, object, T]],
+        refusals: Refusals = _NO_REFUSALS,
     ) -> T:
         """Resolve the target, run the worker call off the result, and map both transport
-        failures (→ 502) and worker-origin HTTP errors (404 → not-found, 500 → internal)."""
+        failures (→ 502) and worker-origin HTTP errors: a status in ``refusals`` is relayed with
+        the worker's title, every other one goes through :meth:`_worker_origin`."""
         pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
         try:
             return await call(pod_ip, token)
         except WorkerUnreachable as exc:
             raise self._unreachable(env_id, exc) from exc
         except httpx.HTTPStatusError as exc:
-            raise self._worker_origin(env_id, exc.response.status_code, str(exc)) from exc
+            status = exc.response.status_code
+            if status in refusals:
+                raise self._refusal(env_id, *refusals[status], exc.response) from exc
+            raise self._worker_origin(env_id, status, str(exc)) from exc
+
+    @staticmethod
+    def _refusal(
+        env_id: str, status: int, type_: ProblemType, response: httpx.Response
+    ) -> ProblemException:
+        """A worker refusal relayed to the ① caller: ``status`` and ``type_`` are this surface's
+        for it, the title and detail the worker's own problem — the refusal's cause. An ordinary
+        result, so it logs at ``debug``."""
+        worker = Problem.model_validate_json(response.content)
+        logger.debug(
+            "worker session op refused env=%s status=%s: %s",
+            env_id,
+            response.status_code,
+            worker.title,
+        )
+        return ProblemException(status, type_, worker.title, detail=worker.detail)
 
     def _resolve(self, env_id: str) -> tuple[str, str]:
         """(pod IP, control token) for a running env, or a mapped ProblemException.

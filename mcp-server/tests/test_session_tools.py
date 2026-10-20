@@ -10,8 +10,9 @@ readers' one shape, the M2 **start-cwd resolution**
 alone or beside a resolved cwd; the headless verb takes none), the headless-only **resume** (its own
 body field, alone or beside a resolved cwd) and the **conversation id** it round-trips with (carried
 beside the handle on both readers, null where the ① shape carries none), the headless **create
-knobs** the fleet exposes (agent / model / reasoning-effort and the validated ``NAME=VALUE``
-pass-through, the four unexposed ones absent from the schema), the opt-in **conversation
+knobs** the fleet exposes (agent / model / reasoning-effort, the validated ``NAME=VALUE``
+pass-through, the three sandbox knobs and the fleet opt-out, the four unexposed ones absent from
+the schema) and the create refusals ① relays, the opt-in **conversation
 guard** (every handle-taking tool refuses a handle that now names another conversation — or none —
 before it acts), the **headless-only guard**
 (the drive tools reject an interactive session), and the **long-poll
@@ -265,7 +266,8 @@ def test_two_distinct_start_verbs_no_interactive_boolean() -> None:  # the two-v
         "initial_prompt",
     }
     # The resume is headless-only (slice 215): an interactive session takes no `--resume`. The four
-    # drive knobs beside it are headless-only for the same reason (slice 216).
+    # drive knobs beside it are headless-only for the same reason (slice 216), and so are the
+    # sandbox and fleet opt-out knobs (slice 249): an interactive session launches unboxed.
     assert set(_tool_input_schema(context, "start_headless_session")["properties"]) == {
         "env",
         "project",
@@ -275,6 +277,10 @@ def test_two_distinct_start_verbs_no_interactive_boolean() -> None:  # the two-v
         "model",
         "reasoning_effort",
         "env_vars",
+        "sandbox",
+        "sandbox_writable_dirs",
+        "sandbox_read_only_cwd",
+        "disable_fleet_admin",
     }
 
 
@@ -852,6 +858,126 @@ def test_headless_env_var_name_refuses_the_reserved_prefix() -> None:
     assert "KUBECODER_ENV_TOKEN=stolen" in text
     assert "KUBECODER_" in text
     assert seen == []
+
+
+# --- the sandbox and fleet opt-out knobs (slice 249) ---------------------------------------
+
+SANDBOX_KNOBS = ("sandbox", "sandbox_writable_dirs", "sandbox_read_only_cwd", "disable_fleet_admin")
+
+
+def _create_route(seen: list, response: httpx.Response | None = None):
+    return _route(
+        seen,
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): response
+            or httpx.Response(200, json=snapshot_json(name="claude-3"))
+        },
+    )
+
+
+def test_headless_sandbox_knobs_are_optional() -> None:
+    context = make_context(lambda request: httpx.Response(200, json=snapshot_json()))
+
+    schema = _tool_input_schema(context, "start_headless_session")
+
+    assert set(SANDBOX_KNOBS).isdisjoint(schema.get("required", []))
+
+
+def test_headless_sandbox_knobs_ride_the_create_body() -> None:
+    seen: list = []
+    context = make_context(_create_route(seen))
+
+    result = call_tool(
+        context,
+        "start_headless_session",
+        {
+            "env": ENV,
+            "sandbox": True,
+            "sandbox_writable_dirs": ["/work/App/out", "/work/scratch", "/work/App/out"],
+            "sandbox_read_only_cwd": True,
+            "disable_fleet_admin": True,
+        },
+    )
+
+    assert result.isError is False
+    body = json.loads(seen[-1]["body"])
+    assert body["sandbox"] is True
+    # Order and duplicates preserved: the worker, not the adapter, judges each entry.
+    assert body["sandboxWritableDirs"] == ["/work/App/out", "/work/scratch", "/work/App/out"]
+    assert body["sandboxReadOnlyCwd"] is True
+    assert body["disableFleetAdmin"] is True
+
+
+def test_headless_each_knob_alone_sends_a_body() -> None:
+    # Each knob alone is "asked for something": the guard compares the whole request, so none of
+    # them is dropped for riding without the others.
+    for args, key, value in (
+        ({"sandbox": True}, "sandbox", True),
+        ({"sandbox_writable_dirs": ["/work/App/out"]}, "sandboxWritableDirs", ["/work/App/out"]),
+        ({"sandbox_read_only_cwd": True}, "sandboxReadOnlyCwd", True),
+        ({"disable_fleet_admin": True}, "disableFleetAdmin", True),
+    ):
+        seen: list = []
+        context = make_context(_create_route(seen))
+
+        result = call_tool(context, "start_headless_session", {"env": ENV, **args})
+
+        assert result.isError is False
+        assert json.loads(seen[-1]["body"])[key] == value
+
+
+def test_headless_knobs_at_their_defaults_still_send_no_body() -> None:
+    seen: list = []
+    context = make_context(_create_route(seen))
+
+    call_tool(
+        context,
+        "start_headless_session",
+        {
+            "env": ENV,
+            "sandbox": False,
+            "sandbox_writable_dirs": [],
+            "sandbox_read_only_cwd": False,
+            "disable_fleet_admin": False,
+        },
+    )
+
+    assert seen[-1]["body"] == b""
+
+
+def test_headless_create_refusal_reaches_the_caller_with_its_cause() -> None:
+    # ① relays the worker's create refusals with their type and the worker's title, which names
+    # the cause; the caller reads both.
+    for status, type_, title in (
+        (
+            409,
+            "capability-unavailable",
+            "sandboxing is not enabled for this environment: its pod was composed without "
+            "controllerConfig.sandboxAppArmorProfile",
+        ),
+        (
+            422,
+            "validation-error",
+            'invalid sandbox scope: sandboxWritableDirs entry "/work/gone" does not exist',
+        ),
+    ):
+        seen: list = []
+        refusal = httpx.Response(
+            status,
+            headers={"content-type": "application/problem+json"},
+            json={"type": type_, "title": title, "status": status},
+        )
+        context = make_context(_create_route(seen, refusal))
+
+        result = call_tool(
+            context,
+            "start_headless_session",
+            {"env": ENV, "sandbox_writable_dirs": ["/work/gone"]},
+        )
+
+        text = tool_error_text(result)
+        assert type_ in text
+        assert title in text
 
 
 def test_get_session_carries_the_conversation_id_beside_the_handle() -> None:

@@ -160,6 +160,42 @@ StartEnvVars = Annotated[
         "`env_vars` because `env` is the environment id. Absent ⇒ no pass-through variables."
     ),
 ]
+StartSandbox = Annotated[
+    bool,
+    Field(
+        description="Box the headless session: every turn runs `claude` with every mount "
+        "read-only except its write scope — the launch directory, `$HOME`, `/tmp` and each "
+        "`sandbox_writable_dirs` entry — enforced by the kernel, `cexec` included. Refused when "
+        "the environment's pod was composed without the deployment's sandbox profile. "
+        "Implied by the other two sandbox knobs. Default false ⇒ unboxed."
+    ),
+]
+StartSandboxWritableDirs = Annotated[
+    list[str] | None,
+    Field(
+        description="Optional directories the boxed session may also write — each an absolute "
+        "path to an existing directory in the environment. The start is refused, naming the "
+        "entry, when one is not. Implies `sandbox`. Absent ⇒ none beyond the launch directory, "
+        "`$HOME` and `/tmp`."
+    ),
+]
+StartSandboxReadOnlyCwd = Annotated[
+    bool,
+    Field(
+        description="Take the launch directory out of the boxed session's write scope, so it is "
+        "read-only to every tool (a `sandbox_writable_dirs` entry inside it stays writable). "
+        "Implies `sandbox`. Default false ⇒ the launch directory is writable."
+    ),
+]
+StartDisableFleetAdmin = Annotated[
+    bool,
+    Field(
+        description="Give up the environment's fleet tools for this session: its `claude` gets "
+        "neither their registration nor their credential. Needs no sandbox profile; on an "
+        "environment without the fleet tools it changes nothing. Default false ⇒ the session "
+        "keeps whatever the environment grants."
+    ),
+]
 StartInitialPrompt = Annotated[
     str | None,
     Field(
@@ -434,6 +470,10 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         model: StartModel = None,
         reasoning_effort: StartReasoningEffort = None,
         env_vars: StartEnvVars = None,
+        sandbox: StartSandbox = False,
+        sandbox_writable_dirs: StartSandboxWritableDirs = None,
+        sandbox_read_only_cwd: StartSandboxReadOnlyCwd = False,
+        disable_fleet_admin: StartDisableFleetAdmin = False,
     ) -> HeadlessStartResult:
         """Launch a **headless** (non-interactive) Claude session, driven programmatically via the
         drive tools. Give `project` OR `cwd` to pick the launch directory, or neither for the env's
@@ -443,13 +483,25 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         but not the transcript. Give `agent`, `model` and `reasoning_effort` to choose what the
         session drives with — an absent one is left to Claude's own configuration in the
         environment — and `env_vars` to hand its `claude` process environment variables, which
-        default to none. Returns `{session_id, agent, model}`: the session handle, and the agent
-        and model it was launched with — null for one you did not pass, meaning
-        Claude's own default in that environment."""
+        default to none. Give `sandbox`, `sandbox_writable_dirs` or `sandbox_read_only_cwd` to
+        confine where the session can write, and `disable_fleet_admin` to start it without the
+        environment's fleet tools; each only narrows what the session can reach. Returns
+        `{session_id, agent, model}`: the session handle, and the agent and model it was launched
+        with — null for one you did not pass, meaning Claude's own default in that environment."""
         resolved = await _resolve_cwd(controller, env, project, cwd)
         snapshot = await call_controller(
             controller.create_headless_session(
-                env, resolved, resume, agent, model, reasoning_effort, _validated_env_vars(env_vars)
+                env,
+                resolved,
+                resume,
+                agent,
+                model,
+                reasoning_effort,
+                _validated_env_vars(env_vars),
+                sandbox,
+                sandbox_writable_dirs or [],
+                sandbox_read_only_cwd,
+                disable_fleet_admin,
             )
         )
         return HeadlessStartResult(

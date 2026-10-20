@@ -451,12 +451,17 @@ class ControllerClient:
         model: str | None,
         reasoning_effort: str | None,
         env_vars: list[str],
+        sandbox: bool,
+        sandbox_writable_dirs: list[str],
+        sandbox_read_only_cwd: bool,
+        disable_fleet_admin: bool,
     ) -> StatusSnapshot:
         """Create a **headless** session (surface ① ``POST .../sessions/headless``). The create
         knobs the fleet surface exposes — ``cwd``, ``resume`` (the prior conversation id the worker
-        hands ``claude`` as ``--resume``), ``agent``, ``model``, ``reasoning_effort`` and the
-        ``NAME=VALUE`` ``env_vars`` pass-through — ride as the camelCase body; a create that asks
-        for none of them carries no body at all. Returns the create :class:`StatusSnapshot`,
+        hands ``claude`` as ``--resume``), ``agent``, ``model``, ``reasoning_effort``, the
+        ``NAME=VALUE`` ``env_vars`` pass-through, the three sandbox knobs and
+        ``disable_fleet_admin`` — ride as the camelCase body; a create that asks for none of them
+        carries no body at all. Returns the create :class:`StatusSnapshot`,
         whose ``agent`` / ``model`` are the values sent, ``None`` for one not sent; the usable
         handle is its ``name``, and its ``session_id`` is the conversation the session is bound to —
         the ``resume`` id when one was given, else empty until the first turn mints one."""
@@ -467,6 +472,10 @@ class ControllerClient:
             model=model,
             reasoning_effort=reasoning_effort,
             env=env_vars,
+            sandbox=sandbox,
+            sandbox_writable_dirs=sandbox_writable_dirs,
+            sandbox_read_only_cwd=sandbox_read_only_cwd,
+            disable_fleet_admin=disable_fleet_admin,
         )
         body = (
             request.model_dump(by_alias=True, exclude_none=True)

@@ -1446,6 +1446,185 @@ def test_headless_response_route_refuses_an_unknown_format_before_the_worker(
     assert requests == []
 
 
+_HEADLESS_ROUTE = "/environments/pvginkel-da-abc/sessions/headless"
+_NO_PROFILE_TITLE = (
+    "sandboxing is not enabled for this environment: its pod was composed without "
+    "controllerConfig.sandboxAppArmorProfile"
+)
+
+
+def _headless_worker_client(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    worker: httpx.Response,
+    requests: list[httpx.Request],
+) -> TestClient:
+    """A running env whose session service talks to a mock worker answering every call with
+    ``worker``, each request it receives recorded in ``requests``."""
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
+    built.context.cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
+    )
+    built.core.secrets[f"{env_id}-control"] = SimpleNamespace(
+        data={"controlToken": base64.b64encode(b"tok").decode()}
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return worker
+
+    built.context.session_service._worker = WorkerClient(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    return TestClient(built.app)
+
+
+def _worker_problem(status: int, type_: str, title: str) -> httpx.Response:
+    # The worker's own problem.Write shape: no detail on any of its create refusals.
+    return httpx.Response(
+        status,
+        headers={"content-type": "application/problem+json"},
+        json={"type": type_, "title": title, "status": status},
+    )
+
+
+def test_headless_create_route_forwards_the_sandbox_knobs(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    requests: list[httpx.Request] = []
+    snapshot = {
+        "name": "claude",
+        "title": "claude",
+        "mode": "headless",
+        "cwd": "/work/DesignAssistant",
+        "lastActivityAt": "2026-10-20T08:00:00Z",
+        "status": "starting",
+    }
+    client = _headless_worker_client(
+        config, settings, metadata_store, httpx.Response(200, json=snapshot), requests
+    )
+    body = {
+        "sandbox": True,
+        "sandboxWritableDirs": ["/work/DesignAssistant/out", "/work/scratch"],
+        "sandboxReadOnlyCwd": True,
+        "disableFleetAdmin": True,
+    }
+
+    resp = client.post(_HEADLESS_ROUTE, headers=AUTH, json=body)
+
+    assert resp.status_code == 200
+    assert resp.json()["name"] == "claude"
+    sent = json.loads(requests[0].content)
+    assert {key: sent[key] for key in body} == body
+
+
+@pytest.mark.parametrize(
+    ("worker", "status", "type_"),
+    [
+        (
+            _worker_problem(409, "capability-unavailable", _NO_PROFILE_TITLE),
+            409,
+            "capability-unavailable",
+        ),
+        (
+            _worker_problem(
+                400,
+                "validation-error",
+                'invalid sandbox scope: sandboxWritableDirs entry "/work/gone" does not exist',
+            ),
+            422,
+            "validation-error",
+        ),
+        (
+            _worker_problem(
+                400,
+                "validation-error",
+                "invalid sandbox scope: the read-only cwd /work/DesignAssistant is also a "
+                "writable root, /work/DesignAssistant",
+            ),
+            422,
+            "validation-error",
+        ),
+        (
+            _worker_problem(
+                400,
+                "validation-error",
+                'invalid env "KUBECODER_X=1": NAME must not begin with KUBECODER_ '
+                "(reserved for the environment's own variables)",
+            ),
+            422,
+            "validation-error",
+        ),
+    ],
+    ids=["no-profile", "writable-dir-missing", "ro-cwd-is-writable-root", "reserved-env-name"],
+)
+def test_headless_create_route_relays_the_workers_refusal(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    worker: httpx.Response,
+    status: int,
+    type_: str,
+) -> None:
+    # The worker's refusal reaches the ① caller with its type and its title — the cause, naming
+    # the path or the missing configuration — where every other worker status is mapped. The
+    # worker's 400 answers as 422: ① has no 400.
+    requests: list[httpx.Request] = []
+    client = _headless_worker_client(config, settings, metadata_store, worker, requests)
+
+    resp = client.post(_HEADLESS_ROUTE, headers=AUTH, json={"sandbox": True})
+
+    assert resp.status_code == status
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    assert resp.json() == {"type": type_, "title": worker.json()["title"], "status": status}
+    assert len(requests) == 1
+
+
+def test_headless_create_route_still_maps_a_worker_500_to_internal(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    requests: list[httpx.Request] = []
+    worker = _worker_problem(500, "internal", "failed to create headless session")
+    client = _headless_worker_client(config, settings, metadata_store, worker, requests)
+
+    resp = client.post(_HEADLESS_ROUTE, headers=AUTH)
+
+    assert resp.status_code == 500
+    assert resp.json()["type"] == "internal"
+    assert resp.json()["title"] == "the session request failed inside the environment"
+
+
+@pytest.mark.parametrize(
+    ("worker", "status", "type_"),
+    [
+        (_worker_problem(400, "validation-error", "bad request"), 500, "internal"),
+        (_worker_problem(409, "session-busy", "busy"), 409, "session-busy"),
+    ],
+    ids=["400", "409"],
+)
+def test_headless_send_route_keeps_its_worker_mapping(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    worker: httpx.Response,
+    status: int,
+    type_: str,
+) -> None:
+    # The relay is the create's alone: the send maps a worker 400 to 500 and a 409 to
+    # session-busy, its titles the controller's own.
+    requests: list[httpx.Request] = []
+    client = _headless_worker_client(config, settings, metadata_store, worker, requests)
+
+    resp = client.post(f"{_HEADLESS_ROUTE}/claude/messages", headers=AUTH, json={"message": "hi"})
+
+    assert resp.status_code == status
+    assert resp.json()["type"] == type_
+    assert resp.json()["title"] != worker.json()["title"]
+
+
 def test_state_stream_pushes_the_snapshot_then_the_next_projection(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
