@@ -20,6 +20,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
 )
@@ -72,7 +73,7 @@ func TestTopLevelCommandSet(t *testing.T) {
 	for _, c := range root.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"session", "env", "project", "catalog", "status", "timer", "cexec", "help"} {
+	for _, want := range []string{"session", "env", "project", "catalog", "status", "sandbox-hook", "timer", "cexec", "help"} {
 		if !got[want] {
 			t.Errorf("top-level command %q missing; have %v", want, names(root.Commands()))
 		}
@@ -82,10 +83,10 @@ func TestTopLevelCommandSet(t *testing.T) {
 			t.Errorf("top-level command %q must NOT exist (serve is retired; the daemon runs under the `worker` name)", gone)
 		}
 	}
-	// our seven commands (session/env/project/catalog/status/timer/cexec) plus cobra's built-in help;
-	// nothing else at the top level (no serve).
-	if len(root.Commands()) != 8 {
-		t.Errorf("top-level command count = %d (%v), want exactly 8 (session/env/project/catalog/status/timer/cexec/help)",
+	// our eight commands (session/env/project/catalog/status/sandbox-hook/timer/cexec) plus cobra's
+	// built-in help; nothing else at the top level (no serve).
+	if len(root.Commands()) != 9 {
+		t.Errorf("top-level command count = %d (%v), want exactly 9 (session/env/project/catalog/status/sandbox-hook/timer/cexec/help)",
 			len(root.Commands()), names(root.Commands()))
 	}
 }
@@ -160,7 +161,7 @@ func TestRootHelpListsAllCommands(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--help exit = %d, want 0", code)
 	}
-	for _, want := range []string{"session", "env", "catalog", "status", "cexec", "help"} {
+	for _, want := range []string{"session", "env", "catalog", "status", "sandbox-hook", "cexec", "help"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("root help missing command %q; got:\n%s", want, stdout)
 		}
@@ -1231,6 +1232,55 @@ func TestCatalogUsageErrors(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Errorf("seam called %d times, want 0 (usage errors reject before the seam)", calls)
+	}
+}
+
+// `kc sandbox-hook` hands the sandboxHookRun seam its stdin, its stderr and the scope variable's value,
+// and exits with the seam's code verbatim — 2 is the hook's denial, so it is the code tested.
+func TestSandboxHookWiring(t *testing.T) {
+	orig, origExit := sandboxHookRun, exit
+	t.Cleanup(func() { sandboxHookRun, exit = orig, origExit })
+	t.Setenv(sandbox.ScopeEnvVar, `{"writable":["/tmp"]}`)
+
+	var gotPayload, gotScope string
+	sandboxHookRun = func(stdin io.Reader, stderr io.Writer, scopeJSON string) int {
+		payload, _ := io.ReadAll(stdin)
+		gotPayload, gotScope = string(payload), scopeJSON
+		_, _ = io.WriteString(stderr, "the reason")
+		return 2
+	}
+	code := -1
+	exit = func(c int) { code = c }
+	var errb bytes.Buffer
+	root := newRootCmd()
+	root.SetIn(strings.NewReader(`{"tool_name":"Write"}`))
+	root.SetErr(&errb)
+	root.SetArgs([]string{"sandbox-hook"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if code != 2 {
+		t.Errorf("exit = %d, want 2 (the seam's code)", code)
+	}
+	if gotPayload != `{"tool_name":"Write"}` || gotScope != `{"writable":["/tmp"]}` {
+		t.Errorf("seam got payload %q and scope %q", gotPayload, gotScope)
+	}
+	if errb.String() != "the reason" {
+		t.Errorf("stderr = %q, want the seam's own words alone", errb.String())
+	}
+}
+
+// `kc sandbox-hook` takes no positional: a stray one is a cobra usage error raised before the seam.
+func TestSandboxHookUsageError(t *testing.T) {
+	orig := sandboxHookRun
+	t.Cleanup(func() { sandboxHookRun = orig })
+	var calls int
+	sandboxHookRun = func(io.Reader, io.Writer, string) int { calls++; return 0 }
+	if code, _, _ := runCLI(t, []string{"sandbox-hook", "stray"}); code != 2 {
+		t.Errorf("exit = %d, want 2 (usage error)", code)
+	}
+	if calls != 0 {
+		t.Errorf("seam called %d times, want 0", calls)
 	}
 }
 

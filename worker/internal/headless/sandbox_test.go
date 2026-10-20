@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -139,6 +140,72 @@ func TestSandboxKnobsBoxEveryTurn(t *testing.T) {
 				assertBoxed(t, call, tc.want, turn)
 				if call.cwd != cwd {
 					t.Errorf("turn %d cwd = %q, want %q", turn, call.cwd, cwd)
+				}
+			}
+		})
+	}
+}
+
+// boxedSettings is what a turn's one --settings value holds, read the way claude reads it.
+type boxedSettings struct {
+	CrossSessionInbound string `json:"crossSessionInbound"`
+	Permissions         struct {
+		Deny []string `json:"deny"`
+	} `json:"permissions"`
+	Hooks map[string][]struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+		} `json:"hooks"`
+	} `json:"hooks"`
+}
+
+// Every turn of a boxed session registers the write-scope hook in its one --settings value: a
+// PreToolUse group on the file tools running `kc sandbox-hook` through the `kc` beside this binary,
+// beside the cross-session refusal unless the session enabled messaging.
+func TestSandboxedTurnsRegisterTheWriteScopeHook(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCommand := filepath.Join(filepath.Dir(exe), "kc") + " " + sandbox.HookCommand
+	for _, messaging := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enableCrossSessionMessaging=%v", messaging), func(t *testing.T) {
+			e, sp := newTestEngineWith(t, sandboxConfig(t))
+			cwd := realDir(t)
+			snap, err := e.Create(contracts.HeadlessCreateRequest{Cwd: &cwd, Sandbox: true, EnableCrossSessionMessaging: messaging})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			for turn := 1; turn <= 2; turn++ {
+				argv := spawnForTurn(t, e, sp, snap.Name).argv
+				i := slices.Index(argv, "--settings")
+				if i < 0 || slices.Contains(argv[i+1:], "--settings") {
+					t.Fatalf("turn %d argv %q, want exactly one --settings", turn, argv)
+				}
+				assertArgv(t, argv, argvWith("--settings", argv[i+1]))
+				var keys map[string]json.RawMessage
+				var got boxedSettings
+				if err := json.Unmarshal([]byte(argv[i+1]), &keys); err != nil {
+					t.Fatalf("turn %d --settings %q: %v", turn, argv[i+1], err)
+				}
+				if err := json.Unmarshal([]byte(argv[i+1]), &got); err != nil {
+					t.Fatal(err)
+				}
+				groups := got.Hooks["PreToolUse"]
+				if len(got.Hooks) != 1 || len(groups) != 1 || groups[0].Matcher != sandbox.HookMatcher ||
+					len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Type != "command" || groups[0].Hooks[0].Command != wantCommand {
+					t.Errorf("turn %d hooks = %+v, want one PreToolUse group on %q running %q", turn, got.Hooks, sandbox.HookMatcher, wantCommand)
+				}
+				if messaging {
+					if len(keys) != 1 {
+						t.Errorf("turn %d --settings %s, want the hook alone", turn, argv[i+1])
+					}
+					continue
+				}
+				if len(keys) != 3 || got.CrossSessionInbound != "refuse" || !slices.Equal(got.Permissions.Deny, []string{"ListAgents"}) {
+					t.Errorf("turn %d --settings %s, want the hook beside the cross-session refusal", turn, argv[i+1])
 				}
 			}
 		})

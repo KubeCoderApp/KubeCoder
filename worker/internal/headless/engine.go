@@ -106,9 +106,10 @@ type sessionState struct {
 
 	// scope is the write scope every turn's `claude` runs boxed in, resolved at create and rebuilt
 	// into a fresh box at every spawn; nil for a session created without the sandbox knobs. scopeEnv
-	// is its sandbox.ScopeEnvVar entry.
+	// is its sandbox.ScopeEnvVar entry, and settings its turns' `--settings` value (boxSettings).
 	scope    *sandbox.Scope
 	scopeEnv string
+	settings string
 
 	// sessionID is the conversation this session is bound to and the id every spawn passes to
 	// `--resume`: the create-supplied resume id, overwritten by the id each turn reports.
@@ -229,9 +230,12 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 	if err != nil {
 		return contracts.StatusSnapshot{}, err
 	}
-	var scopeEnv string
+	var scopeEnv, settings string
 	if scope != nil {
 		if scopeEnv, err = scopeEnvEntry(*scope); err != nil {
+			return contracts.StatusSnapshot{}, err
+		}
+		if settings, err = boxSettings(req.EnableCrossSessionMessaging); err != nil {
 			return contracts.StatusSnapshot{}, err
 		}
 	}
@@ -265,6 +269,7 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 		disableFleetAdmin:           req.DisableFleetAdmin,
 		scope:                       scope,
 		scopeEnv:                    scopeEnv,
+		settings:                    settings,
 		status:                      contracts.HeadlessStatusIdle,
 		lastRequest:                 e.now(),
 		log:                         log,
@@ -319,6 +324,7 @@ func (e *Engine) Send(name, message string) error {
 		disableSlashCommands:        s.disableSlashCommands,
 		strictMCPConfig:             s.strictMCPConfig,
 		enableCrossSessionMessaging: s.enableCrossSessionMessaging,
+		boxSettings:                 s.settings,
 		mcpConfig:                   e.turnMCPConfig(s),
 	})
 	cwd := s.cwd

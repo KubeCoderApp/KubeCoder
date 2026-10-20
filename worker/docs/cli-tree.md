@@ -20,6 +20,14 @@ per-session, so a category would be a misnomer (D185). `kc status` deliberately 
 the per-session `kc session status <name>`: the top-level one takes `NoArgs`, the per-session one
 `ExactArgs(1)`, and they hang off different parents, so cobra resolves each unambiguously.
 
+`sandbox-hook` earns the top level because no operator and no agent runs it: it is the **PreToolUse
+hook** a sandboxed headless session's `claude` runs before each file-tool call (slice 249), deciding
+the payload on its stdin against the write scope its own environment carries. It acts on no env and
+on no named session, so neither category fits, and under `session` it would read as a verb on one.
+Its exit codes are the hook contract's rather than the tree's — 0 lets the call through, 2 denies it,
+1 is a hook error the call runs past — so cobra's exit-2 usage rejection reads as a denial; the
+registration passes no argument.
+
 ## The tree
 
 | Command | What it does |
@@ -44,6 +52,7 @@ the per-session `kc session status <name>`: the top-level one takes `NoArgs`, th
 | `kc timer delete <timer-id>` | delete one of this project's timers |
 | `kc catalog [--output=json]` | the deploy-time catalog names for authoring `config.yaml`; a **token-less** read of the controller's open endpoint |
 | `kc status` | system health: the worker daemon over loopback `/healthz` **and** the controller (reachable *and* authenticated); both always print, exit 0 iff both pass. The report also names the env's `mode:` and, when the channel is non-empty, its `issues:` |
+| `kc sandbox-hook` | the write-scope PreToolUse hook a sandboxed headless turn registers in its `--settings` value: reads the payload on stdin and the scope from `KUBECODER_SANDBOX_SCOPE`, and exits 2 with the reason, naming the scope, when the target lies outside it |
 | `kc cexec <container> [-s \| <cmd>…]` | exec into a sibling container ([cexec.md](cexec.md)) |
 
 `env`, `project` and `timer` are **runnable** category parents: each carries `Args: cobra.NoArgs`

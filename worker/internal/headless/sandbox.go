@@ -119,6 +119,36 @@ func resolveDir(path string) (string, error) {
 	return resolved, nil
 }
 
+// boxSettings is a boxed session's `--settings` value — claude takes the flag once — carrying the
+// write-scope hook on the file tools beside the cross-session refusal, unless the session enabled
+// cross-session messaging. The hook rides this value and never the managed settings, so it exists in
+// boxed turns alone. Its command is the `kc` beside this binary's own executable, which a PATH the
+// create passes through cannot re-point.
+func boxSettings(enableCrossSessionMessaging bool) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locate the sandbox hook: %w", err)
+	}
+	settings := map[string]any{}
+	if !enableCrossSessionMessaging {
+		if err := json.Unmarshal([]byte(crossSessionRefusalSettings), &settings); err != nil {
+			return "", err
+		}
+	}
+	settings["hooks"] = map[string]any{"PreToolUse": []any{map[string]any{
+		"matcher": sandbox.HookMatcher,
+		"hooks": []any{map[string]any{
+			"type":    "command",
+			"command": filepath.Join(filepath.Dir(exe), "kc") + " " + sandbox.HookCommand,
+		}},
+	}}}
+	b, err := json.Marshal(settings)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 // scopeEnvEntry is the NAME=VALUE entry that tells a boxed turn its scope.
 func scopeEnvEntry(scope sandbox.Scope) (string, error) {
 	b, err := json.Marshal(scope)

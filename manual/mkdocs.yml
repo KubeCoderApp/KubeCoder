@@ -109,6 +109,7 @@ nav:
           - kc project list: reference/cli/kc-project-list.md
           - kc project setup: reference/cli/kc-project-setup.md
           - kc project test: reference/cli/kc-project-test.md
+          - kc sandbox-hook: reference/cli/kc-sandbox-hook.md
           - kc session: reference/cli/kc-session.md
           - kc session attach: reference/cli/kc-session-attach.md
           - kc session create-headless: reference/cli/kc-session-create-headless.md

@@ -133,6 +133,17 @@ func TestBuildArgvBooleansMapIndependently(t *testing.T) {
 	assertArgv(t, buildArgv(argvOptions{enableCrossSessionMessaging: true}), argvWith())
 }
 
+// A boxed session's settings value is the turn's one --settings value, in place of the refusal it
+// already carries whether or not cross-session messaging is enabled, and ahead of the --mcp-config
+// pairs.
+func TestBuildArgvBoxSettingsReplaceTheRefusal(t *testing.T) {
+	const box = `{"hooks":{}}`
+	assertArgv(t, buildArgv(argvOptions{boxSettings: box}), argvWith("--settings", box))
+	assertArgv(t, buildArgv(argvOptions{boxSettings: box, enableCrossSessionMessaging: true}), argvWith("--settings", box))
+	assertArgv(t, buildArgv(argvOptions{boxSettings: box, mcpConfig: []string{".mcp.json"}}),
+		argvWith("--settings", box, "--mcp-config", ".mcp.json"))
+}
+
 // TestCrossSessionRefusalPayload reads the payload the way claude does. An invalid
 // crossSessionInbound value is dropped silently rather than rejected, so a typo would leave the
 // spawned session accepting inbound turns with nothing red anywhere: the value has to stay one of

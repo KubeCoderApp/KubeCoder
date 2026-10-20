@@ -10,15 +10,16 @@ Usage:
   kc [command]
 
 Available Commands:
-  catalog     List the deploy-time catalog (services, toolchains, secret names, profiles); --output=json emits JSON
-  cexec       Exec into a sibling tool container in the same env pod
-  completion  Generate the autocompletion script for the specified shell
-  env         Per-env operations (describe / rename / restart / stop)
-  help        Help about any command
-  project     Run a repo's curated build/test/lint/setup automation (reads .kubecoder/project.yaml)
-  session     Connect to Claude sessions (smart default / --new / --ui picker / attach)
-  status      Check system health: the worker daemon and the controller (reachable + authenticated)
-  timer       This project's timers — scheduled prompts (create / list / delete)
+  catalog      List the deploy-time catalog (services, toolchains, secret names, profiles); --output=json emits JSON
+  cexec        Exec into a sibling tool container in the same env pod
+  completion   Generate the autocompletion script for the specified shell
+  env          Per-env operations (describe / rename / restart / stop)
+  help         Help about any command
+  project      Run a repo's curated build/test/lint/setup automation (reads .kubecoder/project.yaml)
+  sandbox-hook Refuse a file write outside this sandboxed session's write scope (the session's PreToolUse hook)
+  session      Connect to Claude sessions (smart default / --new / --ui picker / attach)
+  status       Check system health: the worker daemon and the controller (reachable + authenticated)
+  timer        This project's timers — scheduled prompts (create / list / delete)
 
 Flags:
   -h, --help   help for kc

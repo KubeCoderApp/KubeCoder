@@ -60,6 +60,10 @@ type argvOptions struct {
 	// the zero value, and what an absent create field means — emits crossSessionRefusalSettings.
 	enableCrossSessionMessaging bool
 
+	// boxSettings is a boxed session's `--settings` value (boxSettings), emitted in place of the
+	// refusal it already carries; empty for a session run unboxed.
+	boxSettings string
+
 	// mcpConfig values are each a path or inline JSON, unvalidated above `claude`. Order and
 	// duplicates are preserved.
 	mcpConfig []string
@@ -113,7 +117,10 @@ func buildArgv(opts argvOptions) []string {
 	if opts.strictMCPConfig {
 		argv = append(argv, "--strict-mcp-config")
 	}
-	if !opts.enableCrossSessionMessaging {
+	switch {
+	case opts.boxSettings != "":
+		argv = append(argv, "--settings", opts.boxSettings)
+	case !opts.enableCrossSessionMessaging:
 		argv = append(argv, "--settings", crossSessionRefusalSettings)
 	}
 	for _, cfg := range opts.mcpConfig {

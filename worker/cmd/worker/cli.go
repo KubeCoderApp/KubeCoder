@@ -80,6 +80,9 @@ var (
 	statusRun   = statuscli.Run
 	statusDeps  = statuscli.NewDeps
 
+	// sandboxHookRun is `kc sandbox-hook`'s seam: the write-scope hook a boxed headless turn runs.
+	sandboxHookRun = sandbox.RunHook
+
 	// The `kc timer` verbs (slice 228): this env's project's timers over the env-scoped routes.
 	timerCreate = timercli.Create
 	timerList   = timercli.List
@@ -168,9 +171,9 @@ func isSandboxInitInvocation(argv []string) bool {
 // only via the `worker` invocation name, not this tree). It is a PURE constructor — it wires RunE to
 // the package-level seams and touches no real bind/tmux/k8s, so the registration, resolution, help
 // rendering, and exit-code mapping are all unit-testable. The taxonomy: action verbs that need
-// arguments or compose live under a category (`session`, `env`, `project`); `cexec`, `catalog`, and
-// `status` are the vetted top-level verbs (a whole-system read or transport, neither per-env nor
-// per-session); help is cobra's built-in. The root name is the hardcoded literal `kc`, not derived
+// arguments or compose live under a category (`session`, `env`, `project`); `cexec`, `catalog`,
+// `status` and `sandbox-hook` are the vetted top-level verbs (a whole-system read, a transport, or a
+// hook Claude Code runs — neither per-env nor per-session); help is cobra's built-in. The root name is the hardcoded literal `kc`, not derived
 // from argv[0],
 // so help always reads `kc` regardless of how the CLI was invoked.
 //
@@ -218,6 +221,7 @@ func newRootCmd() *cobra.Command {
 		newProjectCmd(),
 		newCatalogCmd(),
 		newTopStatusCmd(),
+		newSandboxHookCmd(),
 		newTimerCmd(),
 		newCexecCmd(),
 	)
@@ -830,6 +834,32 @@ func newTopStatusCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(statusRun(statusDeps()))
+			return nil
+		},
+	}
+}
+
+// newSandboxHookCmd builds the TOP-LEVEL `kc sandbox-hook`: the PreToolUse hook a boxed headless turn
+// registers on its file tools (internal/headless, boxSettings). It is a VETTED top-level verb
+// (cli-tree.md): Claude Code runs it, and it acts on no env and no named session. Its exit code is
+// the hook contract's — 0 lets the call through, 2 denies it with the reason on stderr, 1 is a hook
+// error the call runs past — so cobra's own usage rejection, also exit 2, reads as a denial; the
+// registration passes no argument.
+func newSandboxHookCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   sandbox.HookCommand,
+		Short: "Refuse a file write outside this sandboxed session's write scope (the session's PreToolUse hook)",
+		Long: "sandbox-hook is the PreToolUse hook a sandboxed headless session's claude runs before every Write, " +
+			"Edit, MultiEdit and NotebookEdit call. It reads the hook payload on stdin and the session's write " +
+			"scope from " + sandbox.ScopeEnvVar + ", and resolves the call's target as the kernel would: " +
+			"against the session's cwd when relative, its symlinks followed. A target outside the scope is " +
+			"refused before the call runs: exit 2, the reason on stderr naming the writable and read-only " +
+			"roots, which claude hands the agent in place of the call's result. A target inside it exits 0 " +
+			"with no output, and without the scope variable the command does nothing. The hook only tells the " +
+			"agent the scope; the session's read-only mounts are what enforce it.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(sandboxHookRun(cmd.InOrStdin(), cmd.ErrOrStderr(), os.Getenv(sandbox.ScopeEnvVar)))
 			return nil
 		},
 	}

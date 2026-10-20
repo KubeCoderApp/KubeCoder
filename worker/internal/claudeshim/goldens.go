@@ -14,7 +14,9 @@ import (
 // binary each golden answers for. The shim emits their bodies rather than authored ones, so the
 // worker's readers see the real binary's shapes. The turn-accounting streams other than
 // headless_task, which the shim scripts as `!task`, are the exception it does not script: they are
-// evidence about where a turn's terminal result falls, read through Golden below.
+// evidence about where a turn's terminal result falls, read through Golden below. The PreToolUse
+// payloads are not emitted either — the shim runs no tool — and are what the write-scope hook's
+// tests decide over (internal/sandbox).
 // capture.sh and provenance.json are the record, not inputs, and are not embedded.
 //
 //go:embed goldens/headless_success.jsonl goldens/headless_error.jsonl goldens/headless_task.jsonl
@@ -27,6 +29,8 @@ import (
 //go:embed goldens/status_interactive.json
 //go:embed goldens/hook_session_start_startup.json goldens/hook_session_start_resume.json
 //go:embed goldens/hook_user_prompt_submit.json goldens/hook_stop.json
+//go:embed goldens/hook_pre_tool_use_write.json goldens/hook_pre_tool_use_edit.json
+//go:embed goldens/hook_pre_tool_use_notebook_edit.json
 var goldenFS embed.FS
 
 // The captures, by file name. They are exported with Golden below because the reader packages'
@@ -51,6 +55,9 @@ const (
 	GoldenHookSessionStartResume   = "hook_session_start_resume.json"
 	GoldenHookUserPromptSubmit     = "hook_user_prompt_submit.json"
 	GoldenHookStop                 = "hook_stop.json"
+	GoldenHookPreToolUseWrite      = "hook_pre_tool_use_write.json"
+	GoldenHookPreToolUseEdit       = "hook_pre_tool_use_edit.json"
+	GoldenHookPreToolUseNotebook   = "hook_pre_tool_use_notebook_edit.json"
 )
 
 // Golden returns one capture's bytes, by file name.

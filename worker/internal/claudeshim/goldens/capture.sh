@@ -54,7 +54,7 @@ die() { printf 'capture.sh: %s\n' "$*" >&2; exit 1; }
 
 # One scenario per run of the binary that yields goldens, save `hooks`, which runs it twice.
 SCENARIOS=(success error task task_midturn subagents task_moved task_absorbed wakeup nudge_taskstop
-  nudge_waiting subagents_resumed hooks interactive)
+  nudge_waiting subagents_resumed hooks pre_tool_use interactive)
 SELECTED=("$@")
 for scenario in "${SELECTED[@]}"; do
   [[ " ${SCENARIOS[*]} " == *" $scenario "* ]] || die "no scenario '$scenario'; one of: ${SCENARIOS[*]}"
@@ -605,7 +605,43 @@ PY
   mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_resume.json"
 fi
 
-# ---------------------------------------------------------------- 13. the interactive session
+# ---------------------------------------------------------------- 13. the PreToolUse hook's stdin JSON
+# The write-scope hook registered as a boxed headless turn carries it (worker/internal/headless/
+# sandbox.go, boxSettings): in the one --settings value, beside the refusal, a PreToolUse group matched
+# on the file tools. Its command here is a capture hook that lets every call through and files each
+# payload under its tool's name. MultiEdit is matched but is no tool of this binary, so it has no
+# capture. NotebookEdit edits an existing notebook, seeded here.
+if wanted pre_tool_use; then
+  cat > "$CAPTURE_ROOT/hooks/capture-pretooluse.py" <<'HOOK'
+import json, os, sys
+body = sys.stdin.read()
+name = "hook_PreToolUse_%s.json" % json.loads(body)["tool_name"]
+open(os.path.join(os.environ["CAPTURE_DIR"], name), "w").write(body)
+HOOK
+  python3 - "$CAPTURE_CWD/notes.ipynb" <<'PY'
+import json, sys
+json.dump({"cells": [{"cell_type": "code", "execution_count": None, "id": "c0", "metadata": {},
+                      "outputs": [], "source": ["print(1)"]}],
+           "metadata": {}, "nbformat": 4, "nbformat_minor": 5}, open(sys.argv[1], "w"), indent=1)
+PY
+  PRE_TOOL_USE_SETTINGS="$(python3 - "$REFUSAL_SETTINGS" "$CAPTURE_ROOT/hooks/capture-pretooluse.py" <<'PY'
+import json, sys
+settings = json.loads(sys.argv[1])
+settings["hooks"] = {"PreToolUse": [{"matcher": "Write|Edit|MultiEdit|NotebookEdit",
+                                     "hooks": [{"type": "command", "command": "python3 " + sys.argv[2]}]}]}
+print(json.dumps(settings, sort_keys=True, separators=(",", ":")))
+PY
+)"
+  envelope "Use the Write tool to create $CAPTURE_CWD/notes.txt with the content: one. Then use the Edit tool to replace one with two in that file. Then read $CAPTURE_CWD/notes.ipynb with the Read tool and use the NotebookEdit tool to replace the source of its cell c0 with: print(2). Then reply with exactly: DONE" \
+    > "$RAW/pre_tool_use.stdin"
+  runClaude pre_tool_use "$RAW/pre_tool_use.stdin" \
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$PRE_TOOL_USE_SETTINGS"
+  for tool in Write Edit NotebookEdit; do
+    [ -f "$RAW/hook_PreToolUse_$tool.json" ] || die "the pre_tool_use turn fired no PreToolUse hook for $tool"
+  done
+fi
+
+# ---------------------------------------------------------------- 14. the interactive session
 # A throwaway session on a private tmux server: the per-process status file exists only while the
 # process is alive (the binary removes it at exit), so it is copied out while the session idles, and
 # the transcript after one turn has landed. KUBECODER_SESSION_NAME is deliberately NOT exported: it
@@ -643,7 +679,7 @@ if wanted interactive; then
   env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
 fi
 
-# ---------------------------------------------------------------- 14. scrub, write, verify
+# ---------------------------------------------------------------- 15. scrub, write, verify
 log "scrubbing into $GOLDENS_DIR"
 python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" "$HOME" "$CAPTURE_HOME" \
   "${SELECTED[*]}" <<'PY'
@@ -675,6 +711,9 @@ GROUPS = [
     ("11", "nudge_taskstop", [("nudge_taskstop.jsonl", "headless_nudge_taskstop.jsonl")]),
     ("12", "nudge_waiting", [("nudge_waiting.jsonl", "headless_nudge_waiting.jsonl")]),
     ("13", "subagents_resumed", [("subagents_resumed.jsonl", "headless_subagents_resumed.jsonl")]),
+    ("14", "pre_tool_use", [("hook_PreToolUse_Write.json", "hook_pre_tool_use_write.json"),
+                            ("hook_PreToolUse_Edit.json", "hook_pre_tool_use_edit.json"),
+                            ("hook_PreToolUse_NotebookEdit.json", "hook_pre_tool_use_notebook_edit.json")]),
 ]
 GROUPS = [(group, files) for group, scenario, files in GROUPS if not selected or scenario in selected]
 
@@ -1014,6 +1053,11 @@ captures = [
     ("hook_stop.json", "hooks", "Stop hook stdin."),
     ("hook_session_start_resume.json", "hooks_resume",
      "SessionStart hook stdin, source=resume — a --resume run whose stdin is closed at once, so no model is called."),
+    ("hook_pre_tool_use_write.json", "pre_tool_use",
+     "PreToolUse hook stdin for a Write call, the hook registered in the --settings shape a boxed headless turn carries."),
+    ("hook_pre_tool_use_edit.json", "pre_tool_use", "PreToolUse hook stdin for an Edit call, from that same turn."),
+    ("hook_pre_tool_use_notebook_edit.json", "pre_tool_use",
+     "PreToolUse hook stdin for a NotebookEdit call, from that same turn: its target is tool_input.notebook_path."),
     ("status_interactive.json", "interactive",
      "The per-process status file ~/.claude/sessions/<pid>.json of an idle interactive session, copied while it was alive."),
     ("transcript_interactive.jsonl", "interactive",

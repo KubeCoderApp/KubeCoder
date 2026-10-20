@@ -30,6 +30,7 @@ candidates of its own.
 | [`kc project list`](kc-project-list.md) | List the repo's components (name, cwd, description) from .kubecoder/project.yaml; --output=json emits a JSON array |
 | [`kc project setup`](kc-project-setup.md) | Run each selected component's setup statements |
 | [`kc project test`](kc-project-test.md) | Run each selected component's test statements |
+| [`kc sandbox-hook`](kc-sandbox-hook.md) | Refuse a file write outside this sandboxed session's write scope (the session's PreToolUse hook) |
 | [`kc session`](kc-session.md) | Connect to Claude sessions (smart default / --new / --ui picker / attach) |
 | [`kc session attach`](kc-session-attach.md) | Non-interactively attach to a named live session (never creates one); requires a terminal |
 | [`kc session create-headless`](kc-session-create-headless.md) | Create a headless (programmatic) Claude session and print its assigned name |
