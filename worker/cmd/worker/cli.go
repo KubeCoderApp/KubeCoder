@@ -18,6 +18,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
+	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
@@ -43,6 +44,8 @@ var (
 	// runBuildDaemon is the `kanikod` arm's seam: the image builder's daemon, binding the socket path
 	// passed as its first argument and taking every remaining one as an executor flag.
 	runBuildDaemon = execsock.RunBuildDaemon
+	// runSandboxInit is the box init's seam: it returns only when the boxed command never ran.
+	runSandboxInit = sandbox.RunInit
 	// kanikoRun / kanikoDeps are the `kaniko` symlink's seams: the image builder's client, taking the
 	// executor arguments verbatim after argv[0].
 	kanikoRun  = kaniko.Run
@@ -149,6 +152,16 @@ func isBuildDaemonInvocation(argv []string) bool {
 		return false
 	}
 	return filepath.Base(argv[0]) == buildDaemonName
+}
+
+// isSandboxInitInvocation reports whether argv selects the write-scope box's init:
+// basename(argv[0]) is EXACTLY sandbox.InitName, the argv[0] sandbox.Start composes. No symlink ships
+// under that name. An empty argv (only reachable from a test) is not the init.
+func isSandboxInitInvocation(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	return filepath.Base(argv[0]) == sandbox.InitName
 }
 
 // newRootCmd builds the `kc` connect/exec command tree (the user-facing CLI; the daemon is reached

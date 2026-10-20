@@ -1675,6 +1675,59 @@ func TestDispatchBuildDaemonName(t *testing.T) {
 	}
 }
 
+// Invoked as `sandboxinit` — the argv[0] sandbox.Start composes — dispatch runs the write-scope
+// box's init with argv[1:] verbatim and its stderr, and exits with the code the init returns, which
+// it returns only when the boxed command never ran. An exact match: it never serves, and never
+// reaches a daemon arm or the cobra tree.
+func TestDispatchSandboxInitName(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+	}{
+		{"bare name", []string{"sandboxinit", "--status-fd=3", "--dir=/work", "--", "/usr/bin/claude", "claude"}},
+		{"full path", []string{"/opt/kubecoder/bin/sandboxinit", "--status-fd=4", "--dir=/w", "--", "/bin/sh", "sh"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origInit, origRun, origExecd, origBuildd := runSandboxInit, runServe, runExecDaemon, runBuildDaemon
+			t.Cleanup(func() {
+				runSandboxInit, runServe, runExecDaemon, runBuildDaemon = origInit, origRun, origExecd, origBuildd
+			})
+			var gotArgs []string
+			ran, ownStderr := 0, false
+			runSandboxInit = func(args []string, stderr io.Writer) int {
+				ran++
+				gotArgs, ownStderr = args, stderr == os.Stderr
+				return 125
+			}
+			other := false
+			runServe = func() error { other = true; return nil }
+			runExecDaemon = func([]string) error { other = true; return nil }
+			runBuildDaemon = func([]string) error { other = true; return nil }
+
+			code, exited, _ := runDispatch(t, c.argv)
+			if !exited {
+				t.Fatalf("dispatch(%v) did not call exit", c.argv)
+			}
+			if ran != 1 {
+				t.Errorf("dispatch(%v) ran the box init %d times, want exactly 1", c.argv, ran)
+			}
+			if other {
+				t.Errorf("dispatch(%v) ran a daemon; `sandboxinit` is its own mode", c.argv)
+			}
+			if !ownStderr {
+				t.Errorf("dispatch(%v) handed the init a writer other than the process stderr", c.argv)
+			}
+			if !equalSlice(gotArgs, c.argv[1:]) {
+				t.Errorf("dispatch(%v) passed the init %#v, want %#v (verbatim argv[1:])", c.argv, gotArgs, c.argv[1:])
+			}
+			if code != 125 {
+				t.Errorf("dispatch(%v) exit = %d, want 125 (the init's code surfaced verbatim)", c.argv, code)
+			}
+		})
+	}
+}
+
 // Invoked as `kaniko`, dispatch runs the image builder's CLIENT with argv[1:] verbatim — the
 // executor's arguments, which carry no command token and would be misresolved by cobra. Like `cexec`
 // it short-circuits ahead of the basename switch, and the match is exact, so the `kanikod` daemon

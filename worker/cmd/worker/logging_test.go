@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"log"
 	"log/slog"
 	"strings"
@@ -16,8 +17,8 @@ import (
 var stdLevels = []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError}
 
 // The F-25 proof (D155): under EVERY non-daemon arm — the `kc` cobra tree, an unknown basename, an
-// empty argv, and the cexec symlink short-circuit — dispatch installs a channel that is not enabled
-// at any standard level. That is exactly the condition under which internal/exec's
+// empty argv, the cexec symlink short-circuit and the box init — dispatch installs a channel that is
+// not enabled at any standard level. That is exactly the condition under which internal/exec's
 // `slog.Info("run", "cmd", …)` (the shared OSRunner logs every command it runs, and `kc project
 // setup` reaches it through projectcli's real runner) can emit nothing, so a successful
 // `kc project <verb>` prints only its status lines.
@@ -35,12 +36,14 @@ func TestDispatchCLIModeEmitsNoSlog(t *testing.T) {
 		{"unknown basename", []string{"someothername"}},
 		{"empty argv", []string{}},
 		{"cexec symlink", []string{"cexec", "toolbox", "echo", "hi"}},
+		{"sandbox init", []string{"sandboxinit", "--status-fd=3", "--dir=/w", "--", "/bin/true", "true"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			origCexec, origRun := cexecRun, runServe
-			t.Cleanup(func() { cexecRun, runServe = origCexec, origRun })
+			origCexec, origRun, origInit := cexecRun, runServe, runSandboxInit
+			t.Cleanup(func() { cexecRun, runServe, runSandboxInit = origCexec, origRun, origInit })
 			cexecRun = func(cexec.Deps, []string) int { return 0 }
+			runSandboxInit = func([]string, io.Writer) int { return 125 }
 			served := false
 			runServe = func() error { served = true; return nil }
 

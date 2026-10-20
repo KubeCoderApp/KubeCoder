@@ -3,8 +3,10 @@
 // tool-sidecar exec daemon, serving the exec socket named by its single argument; invoked as
 // `kanikod` it runs the image builder's daemon, serving that same socket in the mode where every
 // request is a build; invoked as `cexec` it is the cexec short-circuit; invoked as `kaniko` it is the
-// image builder's client, streaming a build context to that daemon; invoked under any other name
-// (canonically `kc`) it is the user-facing connect/exec CLI. dispatch (below) owns that selection.
+// image builder's client, streaming a build context to that daemon; invoked as `sandboxinit` it is
+// the write-scope box's init, which a daemon starts to run a command boxed; invoked under any other
+// name (canonically `kc`) it is the user-facing connect/exec CLI. dispatch (below) owns that
+// selection.
 //
 // As the daemon, the worker loads the per-env input, kicks off setup in the background, serves the
 // control API on the private control port (surface ③) plus the unauthenticated localhost sub-path
@@ -109,6 +111,15 @@ func dispatch(argv []string) {
 	// silent channel — the builder's own logging is the daemon's, in the builder container.
 	if len(argv) > 0 && isKanikoSymlink(argv[0]) {
 		exit(kanikoRun(kanikoDeps(), argv[1:]))
+		return
+	}
+
+	// The write-scope box's init (internal/sandbox): started by a daemon in a fresh user and mount
+	// namespace, it lays the box's mounts and execs the boxed command in its own process, so it
+	// returns only when that command never ran. Not a daemon, so it runs on the silent channel and
+	// reports a failure on the status descriptor its argv names, or on stderr.
+	if isSandboxInitInvocation(argv) {
+		exit(runSandboxInit(argv[1:], os.Stderr))
 		return
 	}
 
