@@ -263,15 +263,16 @@ func RunManifest(d Deps, m *Manifest, verb string, selected []string) int {
 // unless ContinuesAfterFailure(verb), in which case every remaining statement of this and every
 // later component still runs and the accumulated exit code is non-zero. The success path is
 // untouched by that choice: a passing statement prints its marker and the last Deps.Tail lines of
-// its output (all of it under verbose). When the run keeps a log, its footer names the file, on
-// every exit path. When every component skipped, the code is ExitNothingRan where
-// ReportsNothingRan(verb); otherwise it comes from the components that ran. A component whose setup
-// passed is stamped with its dependency manifests, and a test run warns, before a component's
-// statements, when they changed since (setupstamp.go).
+// its output (all of it under verbose). When the run keeps a log, every status line goes into it
+// too, and on every exit path the log ends with the exit status and the footer names the file. When
+// every component skipped, the code is ExitNothingRan where ReportsNothingRan(verb); otherwise it
+// comes from the components that ran. A component whose setup passed is stamped with its dependency
+// manifests, and a test run warns, before a component's statements, when they changed since
+// (setupstamp.go).
 func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 	log := newRunLog(d, verb)
 	code := runStatements(d, verb, comps, verbose, log)
-	log.finish()
+	log.finish(code)
 	return code
 }
 
@@ -293,7 +294,7 @@ func runStatements(d Deps, verb string, comps []Component, verbose bool, log *ru
 		for _, stmt := range stmts {
 			out, err := log.run(c.Name+": "+stmt, wexec.Spec{Args: []string{stmt}, Cwd: cwd, Env: d.Env, Shell: true})
 			if err != nil {
-				writeStatus(d, c.Name, stmt, statusFailed)
+				writeStatus(d, log, c.Name, stmt, statusFailed)
 				out.dump(d.Out)
 				if !ContinuesAfterFailure(verb) {
 					return exitError
@@ -301,7 +302,7 @@ func runStatements(d Deps, verb string, comps []Component, verbose bool, log *ru
 				code = exitError
 				continue
 			}
-			writeStatus(d, c.Name, stmt, statusOK)
+			writeStatus(d, log, c.Name, stmt, statusOK)
 			if verbose {
 				out.dump(d.Out)
 			} else {
@@ -384,9 +385,11 @@ func ResolveCwd(repoRoot string, c Component) string {
 }
 
 // writeStatus prints one terse init.d status line (WK-04) to d.Out, at the caller's terminal width
-// and colour capability (Deps.Width, Deps.Color) — see statusLine for the two layouts.
-func writeStatus(d Deps, name, stmt string, tag statusTag) {
+// and colour capability (Deps.Width, Deps.Color) — see statusLine for the two layouts — and writes
+// it into the run log in the fixed-gap layout, uncoloured.
+func writeStatus(d Deps, log *runLog, name, stmt string, tag statusTag) {
 	io.WriteString(d.Out, statusLine(d.Width, d.Color, name, stmt, tag)+"\n")
+	log.status(statusLine(0, false, name, stmt, tag))
 }
 
 // statusLine renders one status line `<component>: <statement>` + gap + tag, init.d-style. With a

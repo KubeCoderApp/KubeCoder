@@ -163,8 +163,9 @@ The output is deliberately terse — one status line per statement, `[  OK  ]` o
 passing one the last five lines of its output, indented (`--tail N` changes the count, `--tail 0`
 prints none); and on failure that command's whole output — so a `test` or `lint` run that carries on
 past a failure prints each failing command's output in turn. Every run also writes **all** of its
-output to a log file under `/tmp/kc/project/`, and its last line names it — `full output: <path>` —
-so you can read what a passing command printed without running it again. The directory keeps the
+output to a log file under `/tmp/kc/project/`, each command's status line under its output and the
+run's exit status at the end, and its last line names it — `full output: <path>` — so you can read
+what a command printed, and how the run ended, without running it again. The directory keeps the
 newest 20 runs, of every verb and every session in the environment, and removes older ones. On a colour-capable terminal the two markers are **coloured**,
 green and red. Nothing else moves with the colour: the marker sits in the same column either way,
 and without it the line is exactly the text it always was. KubeCoder makes no colour decision of

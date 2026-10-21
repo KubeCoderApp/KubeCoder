@@ -83,8 +83,8 @@ func TestRunVerbVerboseSkipsTheTail(t *testing.T) {
 }
 
 // With a LogDir every statement's output streams into one `<verb>-<UTC ts>-<pid>.log`, each behind a
-// header naming it; the tail and the failure dump are read back from the file, and the run's last
-// line names it.
+// header naming it and followed by its status line, the exit status last; the tail and the failure
+// dump are read back from the file, and the run's last line names it.
 func TestRunVerbStreamsIntoTheRunLog(t *testing.T) {
 	r := &fakeRunner{
 		fail: map[string]bool{"a2": true},
@@ -105,9 +105,10 @@ func TestRunVerbStreamsIntoTheRunLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("log file: %v", err)
 	}
-	wantLog := "==> alpha: a1 <==\n" + lines(7, "a1") + "\n" +
-		"==> alpha: a2 <==\nboom-1\nboom-2\n\n" +
-		"==> beta: b1 <==\nb1-out\n\n"
+	wantLog := "==> alpha: a1 <==\n" + lines(7, "a1") + "alpha: a1    [  OK  ]\n\n" +
+		"==> alpha: a2 <==\nboom-1\nboom-2\nalpha: a2    [FAILED]\n\n" +
+		"==> beta: b1 <==\nb1-out\nbeta: b1    [  OK  ]\n\n" +
+		"exit status: 1\n"
 	if string(data) != wantLog {
 		t.Errorf("log file:\n%s\nwant:\n%s", data, wantLog)
 	}
@@ -126,7 +127,8 @@ func TestRunVerbStreamsIntoTheRunLog(t *testing.T) {
 	}
 }
 
-// A run that stops at its first failure still names its log.
+// A run that stops at its first failure still names its log, and the log still ends with the exit
+// status.
 func TestRunVerbFailFastStillNamesTheLog(t *testing.T) {
 	r := &fakeRunner{fail: map[string]bool{"a1": true}, out: map[string]string{"a1": "trace\n"}}
 	d, out, _, dir := logDepsFor(t, twoCompFor(VerbBuild), r)
@@ -134,9 +136,40 @@ func TestRunVerbFailFastStillNamesTheLog(t *testing.T) {
 	if code := RunVerb(d, VerbBuild, nil, false); code != exitError {
 		t.Fatalf("exit = %d, want %d", code, exitError)
 	}
-	want := "alpha: a1    [FAILED]\ntrace\nfull output: " + filepath.Join(dir, "build-20261011T020506Z-4242.log") + "\n"
+	path := filepath.Join(dir, "build-20261011T020506Z-4242.log")
+	want := "alpha: a1    [FAILED]\ntrace\nfull output: " + path + "\n"
 	if out.String() != want {
 		t.Errorf("transcript %q, want %q", out.String(), want)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("log file: %v", err)
+	}
+	if want := "==> alpha: a1 <==\ntrace\nalpha: a1    [FAILED]\n\nexit status: 1\n"; string(data) != want {
+		t.Errorf("log file %q, want %q", data, want)
+	}
+}
+
+// The log takes each status line in the fixed-gap layout and uncoloured, whatever width and colour the
+// console renders it at; a passing run ends with exit status 0, and a statement whose output lacks a
+// trailing newline still puts its status line on a line of its own.
+func TestRunLogStatusLinesArePlain(t *testing.T) {
+	r := &fakeRunner{out: map[string]string{"a1": "no-newline"}}
+	d, out, _, dir := logDepsFor(t, "projects:\n  alpha:\n    build: a1\n", r)
+	d.Width, d.Color = 40, true
+
+	if code := RunVerb(d, VerbBuild, nil, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), sgrGreen) {
+		t.Fatalf("the console was not coloured:\n%q", out.String())
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "build-20261011T020506Z-4242.log"))
+	if err != nil {
+		t.Fatalf("log file: %v", err)
+	}
+	if want := "==> alpha: a1 <==\nno-newline\nalpha: a1    [  OK  ]\n\nexit status: 0\n"; string(data) != want {
+		t.Errorf("log file %q, want %q", data, want)
 	}
 }
 

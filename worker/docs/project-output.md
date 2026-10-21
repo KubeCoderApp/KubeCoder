@@ -83,11 +83,14 @@ full output: /tmp/kc/project/test-20261011T020506Z-4242.log
 
 Each run streams every statement's combined output into **one file**,
 `/tmp/kc/project/<verb>-<UTC timestamp>-<pid>.log` (`Deps.LogDir`), each statement behind a
-`==> <component>: <statement> <==` header, and **the tail and the failure dump are read back from that
-file** — the output is never held in memory, however much a suite prints. The file is opened at the
-run's first statement, so a run that runs nothing leaves none, and the run's last line,
-`full output: <path>`, names it on every exit path, a fail-fast stop included. An agent reads the whole
-output there instead of re-running the suite.
+`==> <component>: <statement> <==` header and followed by its status line, and **the tail and the
+failure dump are read back from that file** — the output is never held in memory, however much a suite
+prints. The status lines are the console's in the fixed-gap layout and uncoloured, whatever the
+terminal; the console's skip notes and stale-setup warnings stay out. The file is opened at the run's
+first statement, so a run that runs nothing leaves none. On every exit path, a fail-fast stop included,
+the log's last line is `exit status: <code>` and the run's last line, `full output: <path>`, names it.
+An agent reads the whole output and the verdict there instead of re-running the suite, even when the
+console was cut short.
 
 The timestamp and pid keep **parallel sessions** in one env from clobbering each other's file. After
 the run the directory is **pruned to the newest 20 logs** by modification time, across every verb,

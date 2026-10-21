@@ -95,10 +95,11 @@ func writeTail(w io.Writer, lines []string) {
 }
 
 // runLog is one run's full output on disk: `<verb>-<UTC timestamp>-<pid>.log` in Deps.LogDir, every
-// statement's combined output streamed into it in turn behind a header naming the statement. The
-// file is opened at the run's first statement, so a run that runs nothing leaves none. With LogDir
-// unset — the remote fan-out and the pod-start setup walk — or when the file cannot be opened, each
-// statement's output is buffered instead, exactly as before the log existed.
+// statement's combined output streamed into it in turn behind a header naming the statement and
+// followed by its status line, and the run's exit status last. The file is opened at the run's first
+// statement, so a run that runs nothing leaves none. With LogDir unset — the remote fan-out and the
+// pod-start setup walk — or when the file cannot be opened, each statement's output is buffered
+// instead, exactly as before the log existed.
 type runLog struct {
 	d    Deps
 	verb string
@@ -132,8 +133,16 @@ func (l *runLog) run(prefix string, spec wexec.Spec) (region, error) {
 			io.WriteString(l.f, "\n")
 		}
 	}
-	io.WriteString(l.f, "\n")
 	return region{r: l.f, start: start, end: end}, err
+}
+
+// status writes a statement's status line under its output, and the blank line that sets it off from
+// the next statement's header. A run without a log writes nothing.
+func (l *runLog) status(line string) {
+	if l.f == nil {
+		return
+	}
+	io.WriteString(l.f, line+"\n\n")
 }
 
 // open creates the run's log file. A failure is one warning on Err, and the run carries on
@@ -153,12 +162,13 @@ func (l *runLog) open() {
 	l.path = path
 }
 
-// finish closes the log, prunes LogDir to the newest logKeep files, and names the file in the run's
-// footer. A run without a log prints no footer.
-func (l *runLog) finish() {
+// finish writes the run's exit status as the log's last line, closes the log, prunes LogDir to the
+// newest logKeep files, and names the file in the run's footer. A run without a log prints no footer.
+func (l *runLog) finish(code int) {
 	if l.f == nil {
 		return
 	}
+	fmt.Fprintf(l.f, "exit status: %d\n", code)
 	l.f.Close()
 	pruneLogs(l.d.LogDir, l.path)
 	fmt.Fprintf(l.d.Out, "full output: %s\n", l.path)
