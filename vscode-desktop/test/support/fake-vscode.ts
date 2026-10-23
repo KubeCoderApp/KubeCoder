@@ -136,9 +136,11 @@ export interface FakeHost {
   statusBarItems: RecordedStatusBarItem[];
   quickPicks: RecordedQuickPick[];
   // Every `showQuickPick` call, and the scripted answers to them — one per call, by INDEX into the
-  // list it was asked over. An unscripted call answers undefined, which is a dismissed picker.
+  // list it was asked over. An unscripted call answers undefined, which is a dismissed picker. An
+  // answer scripted as a promise holds its picker open until it settles, which is how a test lands
+  // a change while a step is showing.
   quickPickPrompts: RecordedQuickPickPrompt[];
-  quickPickAnswers: Array<number | undefined>;
+  quickPickAnswers: Array<number | undefined | Promise<number | undefined>>;
   inputBoxes: vscode.InputBoxOptions[];
   // Scripted answers to `showInputBox`, one per call in order. A call past the end answers
   // undefined — which is what a dismissed box does, so an unscripted test is a dismissed one.
@@ -614,8 +616,9 @@ export function createFakeVscode(host: FakeHost): unknown {
         options?: { title?: string; placeHolder?: string }
       ): Promise<T | undefined> {
         host.quickPickPrompts.push({ items, options });
-        const at = host.quickPickAnswers.shift();
-        return Promise.resolve(at === undefined ? undefined : items[at]);
+        return Promise.resolve(host.quickPickAnswers.shift()).then((at) =>
+          at === undefined ? undefined : items[at]
+        );
       },
       showInformationMessage(
         message: string,

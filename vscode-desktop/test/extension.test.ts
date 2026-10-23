@@ -1707,6 +1707,55 @@ test('a destructive verb picked confirms as the row does', async () => {
   }
 });
 
+// Scripts the next pick step to stay open until the function returned answers it, by INDEX as
+// `quickPickAnswers` does: what lands on the stream meanwhile is what the extension reads after.
+function heldPick(harness: Harness): (at: number | undefined) => void {
+  let answer: (at: number | undefined) => void = () => undefined;
+  harness.host.quickPickAnswers.push(
+    new Promise<number | undefined>((resolve) => {
+      answer = resolve;
+    })
+  );
+  return answer;
+}
+
+// The second step is read off the fleet once an environment is picked, not off the first step's
+// list: one that started while the first step was showing offers a running row's verbs, and one
+// that went is reported gone and offers nothing.
+test('the second step follows the fleet as it stands once one is picked', async () => {
+  const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })]);
+  try {
+    const pickStarted = heldPick(harness);
+    const started = harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    await waitFor(() => harness.host.quickPickPrompts.length === 1, 'the first step to show');
+    assert.deepStrictEqual(promptShown(harness, 0), ['-- stopped', 'alpha (stopped)']);
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'running' }));
+    await labelsSettle(harness, ['alpha']);
+    pickStarted(1);
+    await started;
+    assert.deepStrictEqual(promptShown(harness, 1), [
+      'Stop Environment',
+      'Create Session',
+      'Restart',
+      'Delete',
+      'Rename',
+    ]);
+
+    const pickGone = heldPick(harness);
+    const gone = harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    await waitFor(() => harness.host.quickPickPrompts.length === 3, 'the first step to show');
+    harness.controller.stream.push('gone', { envId: 'env-a' });
+    await labelsSettle(harness, []);
+    pickGone(1);
+    await gone;
+    assert.strictEqual(harness.host.quickPickPrompts.length, 3);
+    assert.deepStrictEqual(harness.host.errors, ['KubeCoder: alpha is no longer in the fleet.']);
+    assert.deepStrictEqual(verbCalls(harness), []);
+  } finally {
+    await harness.close();
+  }
+});
+
 // Dismissing either step runs nothing.
 test('a dismissed pick runs nothing', async () => {
   const harness = await fleetHarness([shareable()], { quickPickAnswers: [undefined, 1] });
