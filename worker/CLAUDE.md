@@ -37,6 +37,10 @@ write-scope box's **init** (`sandboxinit`) a sandboxed session's commands start 
   unauthenticated until you wrap it.
 - Two generated artifacts must be regenerated and committed with the change that moves them: the Go
   contracts projection and the `kc` CLI reference under `manual/docs/reference/cli/`.
+- **Fail-safe over CLI internals.** A fix around Claude Code's CLI or stream-json behaviour takes the
+  blunt robust option — over-wait, never drop data — over one keyed on an undocumented flag, a field
+  read out of the bundle, or a status text whose meaning varies by code path; a small delay is an
+  accepted cost. Present the precise option as the alternative, not the default.
 
 ## Specs + docs
 

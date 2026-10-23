@@ -20,10 +20,7 @@ The MVP is done; the repo runs in maintenance mode.
 all live in `plugins/dev/` there — start at its `docs/run-loop.md`, which the installed plugin
 carries under `~/.claude/plugins/cache/aiworkflow/dev/<version>/`. Do not edit application code ad
 hoc unless the operator explicitly tells you to — the one standing instruction of that kind is the
-nightly **card pass**, which resolves low-to-medium-risk tracker tasks fleet-wide through worker
-sessions and closes them under `AI Resolved`. It lives in `pvginkel/Automation`, the home of the
-fleet-wide automation, and runs from that project's environment. **A finding
-against the workflow itself** — its
+nightly **card pass** (`pvginkel/Automation`). **A finding against the workflow itself** — its
 driver scripts, skills or docs — is never a KubeCoder slice: it is filed as an **operator action**
 and is worked from the orchestrator session, because a run-slice session editing the driver would
 be editing the process executing it.
@@ -40,11 +37,8 @@ contract edit lands on the same phase branch as the code it binds.
 
 **Commit straight to `main`, as you go — don't ask.** One-person homelab shop: no PRs, no "shall
 I commit?" checkpoints. Commit each coherent piece yourself, small and often, in whichever repo it
-lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sessions** — never
-`git add -A` there; stage files by name and check the `add`'s exit code (one stale pathspec aborts
-the whole add, and the commit that follows is empty), and re-read `decisions.md` right before
-appending. A parallel session's commit that sweeps up your specs files is an accident of the shared
-tree, not another agent working your change.
+lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sessions** — commit
+there by path (`git commit -- <paths>`), and re-read `decisions.md` right before appending.
 
 **Pushing `main` rolls `kubecoder@dev`, and the run loop arranges that itself** — `run_loop.py`
 takes the spec repo's devlock across its test and doc phases and pushes under that hold. **Never
@@ -86,19 +80,13 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
   is a long-dormant env failing to cold-start after a rollout — not a manual edit-then-restart.
   Recomposition has a dozen triggers (fresh start, create, OS/package updates, OOM, a prd rollout),
   so lifecycle and error handling weight cold start and rolls as the common case.
-- **Document the mechanism, not the toolchains.** Every image an environment runs — its toolchains
-  and the dev image alike — is user configuration KubeCoder does not own: it states requirements,
-  never contents (D217). No doc here asserts what one contains or which caches it declares, and
-  nothing KubeCoder ships into an environment whose configuration it cannot know — the per-env
-  preamble, `kc`'s own help, the manual — asserts it or names a toolchain in a command example.
-  Prose whose subject is *this* repo's own environment is where the rule stops, and
-  [`docs/conventions/toolchain-scope.md`](docs/conventions/toolchain-scope.md) draws that line —
-  read it before deciding a sentence is exempt.
+- **Document the mechanism, not the toolchains** (D217). Every image an environment runs is user
+  configuration KubeCoder does not own: no doc asserts what one contains, and nothing KubeCoder
+  ships into an environment — the per-env preamble, `kc`'s help, the manual — names a toolchain,
+  even in a command example. Read
+  [`docs/conventions/toolchain-scope.md`](docs/conventions/toolchain-scope.md) before deciding a
+  sentence is exempt.
 - **Testability is critical.** A feature without a test is incomplete.
-- **Fail-safe over CLI internals.** A fix around Claude Code's CLI or stream-json behaviour takes the
-  blunt robust option — over-wait, never drop data — over one keyed on an undocumented flag, a field
-  read out of the bundle, or a status text whose meaning varies by code path; a small delay is an
-  accepted cost. Present the precise option as the alternative, not the default.
 
 ## Conventions
 
@@ -117,25 +105,18 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
   `app.kubernetes.io/managed-by=kubecoder`); the controller reconciles from the cluster, the bot
   and the MCP adapter from the controller.
 - **Secrets are ESO-backed** (External Secrets Operator → OpenBao). Never hand-roll Secrets.
-- **The controller REST API is the boundary** (D043). The **worker daemon** serves a per-env-token
-  REST surface and originates nothing — it never dials the controller; the controller pulls. What
-  the rule allows northward is a **principal**, not a binary: an in-pod client calling surface ①
-  scoped to its own env (D101) — the `kc` CLI (`env restart`, `env stop`, `env rename`,
-  `env describe`, `catalog`, `status`, `timer`) and the VS Code extension — bearing the per-env
-  self-action token, `kc catalog` alone bearing none (D182). A pod granted the **`fleetAdmin`** capability
-  holds a *second* northward credential beside that one — the MCP adapter's shared static bearer,
-  fleet-wide and not surface ① at all (D258,
-  [`docs/platform/fleet-admin.md`](docs/platform/fleet-admin.md)); the self-action token and its
-  whitelist are untouched by it.
+- **The controller REST API is the boundary** (D043). The **worker daemon** originates nothing —
+  it never dials the controller; the controller pulls. What calls northward is a **principal**, not
+  a binary: in-pod clients scoped to their own env (`kc`, the VS Code extension; D101) and, in a
+  `fleetAdmin` pod, the MCP adapter's fleet-wide bearer (D258). Who holds which credential:
+  [`docs/architecture/wire-surfaces.md`](docs/architecture/wire-surfaces.md).
 
 ## srvk8s4 is taint-dedicated — pods must opt in
 
-The node KubeCoder runs on carries a `NoSchedule` taint (`homelab.local/performance=high`; D044).
-Env pods carry the exact-match toleration from `placement.tolerations`; the controller Deployment
-carries that same one taint and no other, so a cordon holds it back too (D050). Placement comes from
-the ZFS PV storage anchor, not a hand-written `nodeSelector`; the bot and the MCP adapter
-are unpinned. Detail:
-[`docs/platform/node-placement.md`](docs/platform/node-placement.md).
+The node carries a `NoSchedule` taint (`homelab.local/performance=high`; D044): env pods and the
+controller tolerate exactly that taint, placement comes from the ZFS PV storage anchor rather than a
+`nodeSelector`, and the bot and the MCP adapter are unpinned
+([`docs/platform/node-placement.md`](docs/platform/node-placement.md)).
 
 ## Dogfooding: the dev environment + test repo
 
@@ -145,7 +126,7 @@ are unpinned. Detail:
 - **Shut an environment down when you're done with it — do not delete it.** Stopping frees the
   resources and leaves the env restartable; deletion throws the setup away for no gain.
 
-## Issue tracking + notifications
+## Issue tracking
 
 Work is tracked in the operator's YouTrack, as the `kubecoder:youtrack-usage` skill describes;
 KubeCoder's issues are the ones in the **KubeCoder** project — act only on those. **Issue writes
@@ -155,10 +136,6 @@ needs their word. Keep descriptions within the word limits set in the skill; whe
 more, park the detail in an issue-linked handover doc — format in
 [`docs/conventions/card-overflow-docs.md`](docs/conventions/card-overflow-docs.md) — and leave a
 one-line pointer in the issue.
-Push notifications reach the operator through the environment's `notification` MCP tool
-(`mcp__kubecoder-worker__notification`) — ask for one in plain words; there is no in-repo
-notification script. The separately registered `telegram` MCP server is an unrelated intercom that
-broadcasts to every chat it knows; it is never the operator path.
 
 ## When in doubt
 
