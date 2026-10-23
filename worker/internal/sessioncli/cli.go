@@ -319,11 +319,12 @@ func runPicker(d Deps, tab tabKind, resp contracts.SessionListResponse, attached
 	}
 
 	warning := ""
-	cands, err := d.Client.Cwds()
+	cwds, err := d.Client.Cwds()
 	if err != nil {
 		warning = fmt.Sprintf("warning: could not fetch launch-folder candidates: %v", err)
-		cands = nil
+		cwds = contracts.SessionCwdsResponse{}
 	}
+	cands := withConfiguredCwd(cwds.Cwds, cwds.ConfiguredCwd)
 	folders, folderCursor := buildFolderEntries(cands, d.folderTarget(), d.Pwd, d.OmitCurrentFolder)
 
 	final, runErr := d.RunPicker(newTabApp(tabAppInput{

@@ -38,24 +38,28 @@ func TestClientList(t *testing.T) {
 	}
 }
 
-// TS-01-01: client.Cwds GETs /local/sessions/cwds and decodes the ordered candidate list.
+// TS-01-01: client.Cwds GETs /local/sessions/cwds and decodes the ordered candidate list together
+// with the configured launch folder — the picker needs both.
 func TestClientCwds(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/local/sessions/cwds" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"cwds":["KubeCoder/worker","KubeCoder"]}`))
+		_, _ = w.Write([]byte(`{"cwds":["KubeCoder/worker","KubeCoder"],"configuredCwd":"KubeCoder"}`))
 	}))
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	cwds, err := c.Cwds()
+	resp, err := c.Cwds()
 	if err != nil {
 		t.Fatalf("Cwds: %v", err)
 	}
-	if len(cwds) != 2 || cwds[0] != "KubeCoder/worker" || cwds[1] != "KubeCoder" {
-		t.Fatalf("cwds = %v, want [KubeCoder/worker KubeCoder] in order", cwds)
+	if len(resp.Cwds) != 2 || resp.Cwds[0] != "KubeCoder/worker" || resp.Cwds[1] != "KubeCoder" {
+		t.Fatalf("cwds = %v, want [KubeCoder/worker KubeCoder] in order", resp.Cwds)
+	}
+	if resp.ConfiguredCwd != "KubeCoder" {
+		t.Fatalf("configuredCwd = %q, want KubeCoder", resp.ConfiguredCwd)
 	}
 }
 
@@ -69,12 +73,12 @@ func TestClientCwdsError(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	cwds, err := c.Cwds()
+	resp, err := c.Cwds()
 	if !errors.Is(err, localclient.ErrRequestFailed) {
 		t.Errorf("err = %v, want ErrRequestFailed", err)
 	}
-	if cwds != nil {
-		t.Errorf("cwds = %v, want nil on error", cwds)
+	if resp.Cwds != nil || resp.ConfiguredCwd != "" {
+		t.Errorf("resp = %+v, want the zero response on error", resp)
 	}
 }
 
@@ -132,12 +136,12 @@ func TestClientCwdsEmpty(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	cwds, err := c.Cwds()
+	resp, err := c.Cwds()
 	if err != nil {
 		t.Fatalf("Cwds: %v", err)
 	}
-	if len(cwds) != 0 {
-		t.Errorf("cwds = %v, want empty/nil (the omitted-key case)", cwds)
+	if len(resp.Cwds) != 0 {
+		t.Errorf("cwds = %v, want empty/nil (the omitted-key case)", resp.Cwds)
 	}
 }
 

@@ -82,9 +82,10 @@ type Client interface {
 	List() (contracts.SessionListResponse, error)
 	// Cwds returns the launch-cwd candidate list — the /work-relative folders carrying a tracked
 	// CLAUDE.md across the configured repos and the other git repos one level under the work root, in
-	// discovery order (GET /local/sessions/cwds). The in-pod folder picker offers these as launch
-	// directories (D104, slice 050).
-	Cwds() ([]string, error)
+	// discovery order — beside the env's configured launch folder in that same display form
+	// (GET /local/sessions/cwds). The in-pod folder picker offers these as launch directories (D104,
+	// slice 050).
+	Cwds() (contracts.SessionCwdsResponse, error)
 	// Start starts a fresh session in cwd (an empty cwd defaults to env.cwd), carrying windowId — the
 	// VS Code window this invocation ran in, empty when there is none — and launchId, the
 	// extension-launched panel it runs in, empty when there is none. suppressEmit=true creates
@@ -164,23 +165,24 @@ func (c *HTTPClient) List() (contracts.SessionListResponse, error) {
 	return out, nil
 }
 
-// Cwds GETs /local/sessions/cwds and returns the candidate launch directories (the discoverer's
-// /work-relative ordered list). It mirrors List(): GET, status check, decode the contract, return
-// the field. An empty/absent cwds key decodes to a nil slice (the funnel's empty-candidate case).
-func (c *HTTPClient) Cwds() ([]string, error) {
+// Cwds GETs /local/sessions/cwds and returns the decoded response: the candidate launch directories
+// (the discoverer's /work-relative ordered list) and the configured launch folder. It mirrors List():
+// GET, status check, decode the contract. An empty/absent cwds key decodes to a nil slice (the
+// funnel's empty-candidate case); any failure returns the zero response.
+func (c *HTTPClient) Cwds() (contracts.SessionCwdsResponse, error) {
 	var out contracts.SessionCwdsResponse
 	resp, err := c.http.Get(c.baseURL + "/local/sessions/cwds")
 	if err != nil {
-		return nil, err
+		return contracts.SessionCwdsResponse{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, ErrRequestFailed
+		return contracts.SessionCwdsResponse{}, ErrRequestFailed
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
+		return contracts.SessionCwdsResponse{}, err
 	}
-	return out.Cwds, nil
+	return out, nil
 }
 
 func (c *HTTPClient) Start(cwd, windowId, launchId string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {

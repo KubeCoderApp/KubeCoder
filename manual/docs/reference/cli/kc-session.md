@@ -25,7 +25,7 @@ Flags:
   -h, --help                  help for session
       --new                   always create a fresh session; never reuse a live one, never show the picker
       --no-attach             signal the extension but never fall back to an in-place attach
-      --omit-current-folder   leave the current-folder row off the picker's New tab, offering only the discovered launch folders (an empty tab when there are none)
+      --omit-current-folder   leave the current-folder row off the picker's New tab, offering only the configured and discovered launch folders
       --ui                    always show the two-tab picker (New | Reconnect); requires a terminal
 
 Use "kc session [command] --help" for more information about a command.

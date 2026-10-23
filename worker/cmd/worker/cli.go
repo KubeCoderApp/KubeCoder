@@ -296,7 +296,7 @@ func addLaunchCwdFlag(cmd *cobra.Command) {
 // Its help text is rendered verbatim into the generated CLI reference, so it names the row it drops
 // rather than the tab it appears on.
 func addOmitCurrentFolderFlag(cmd *cobra.Command) {
-	cmd.Flags().Bool("omit-current-folder", false, "leave the current-folder row off the picker's New tab, offering only the discovered launch folders (an empty tab when there are none)")
+	cmd.Flags().Bool("omit-current-folder", false, "leave the current-folder row off the picker's New tab, offering only the configured and discovered launch folders")
 }
 
 // sessionDeps builds the production Deps for the `session` command, threading the two flags the

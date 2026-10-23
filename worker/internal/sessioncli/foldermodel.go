@@ -2,6 +2,7 @@ package sessioncli
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/workpath"
 )
@@ -32,8 +33,22 @@ const (
 	requestedFolderLabel = "Requested folder (%s)"
 )
 
-// buildFolderEntries turns the discovered candidates (in discovery order, primary repo first) into
-// the New tab's rows and returns the initial cursor.
+// withConfiguredCwd is the New tab's folder list: the discovered candidates in discovery order,
+// preceded by the env's configured launch folder when discovery did not already list it. Discovery
+// offers only folders carrying a tracked CLAUDE.md, so the folder a cwd-less start launches in — the
+// primary repo — can be missing from it; it is always offered all the same, as an ordinary row
+// (vscode-desktop's launchFolderPicks applies the same rule). Both strings come from one response in
+// one /work-relative display form (D087), so membership is a plain string match. An empty configured
+// folder — a failed fetch — adds nothing.
+func withConfiguredCwd(cands []string, configured string) []string {
+	if configured == "" || slices.Contains(cands, configured) {
+		return cands
+	}
+	return append([]string{configured}, cands...)
+}
+
+// buildFolderEntries turns the offered folders (withConfiguredCwd's list, primary repo first) into the
+// New tab's rows and returns the initial cursor.
 //
 // `target` is the folder this invocation is aimed at — the resolved `--cwd` when the flag named one,
 // else the caller's pwd — and `pwd` is the folder the operator is actually standing in. The target's
@@ -67,7 +82,8 @@ const (
 // appended row in its `Current folder (…)` form. A target that matched a candidate has no appended row
 // to drop, and a `Requested folder (…)` row — a folder the operator is NOT standing in — is a
 // different row and survives. It is honoured unconditionally, so it is also the one input that can
-// leave the tab with no rows at all (a candidate-less env), which the tab renders as an empty state.
+// leave the tab with no rows at all (a failed candidate fetch, which loses the configured launch folder
+// too), which the tab renders as an empty state.
 func buildFolderEntries(cands []string, target, pwd string, omitCurrent bool) ([]folderEntry, int) {
 	displayTarget := workpath.Display(target)
 

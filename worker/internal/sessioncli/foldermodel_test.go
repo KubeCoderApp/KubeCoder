@@ -1,8 +1,48 @@
 package sessioncli
 
 import (
+	"slices"
 	"testing"
 )
+
+// --- withConfiguredCwd: the configured launch folder joins the candidates exactly once ---
+
+// Discovery missed the configured folder (it carries no tracked CLAUDE.md): it is prepended, the
+// candidates keep their order behind it, and the caller's slice is left as it was.
+func TestWithConfiguredCwdPrependsAMissingFolder(t *testing.T) {
+	cands := []string{"KubeCoder/worker", "Other"}
+	got := withConfiguredCwd(cands, "KubeCoder")
+	if want := []string{"KubeCoder", "KubeCoder/worker", "Other"}; !slices.Equal(got, want) {
+		t.Errorf("folders = %v, want %v", got, want)
+	}
+	if want := []string{"KubeCoder/worker", "Other"}; !slices.Equal(cands, want) {
+		t.Errorf("candidates = %v after the call, want them untouched", cands)
+	}
+}
+
+// A configured folder discovery already lists stays where discovery put it and is not added again;
+// an empty one (a failed fetch) adds nothing.
+func TestWithConfiguredCwdNeverDuplicates(t *testing.T) {
+	cands := []string{"Other", "KubeCoder"}
+	if got := withConfiguredCwd(cands, "KubeCoder"); !slices.Equal(got, cands) {
+		t.Errorf("folders = %v, want the candidates unchanged %v", got, cands)
+	}
+	if got := withConfiguredCwd(nil, ""); len(got) != 0 {
+		t.Errorf("folders = %v, want none for an empty configured folder", got)
+	}
+}
+
+// The configured folder that is ALSO the folder the operator stands in is one row: it is
+// pre-highlighted as a matched candidate, so no `Current folder (…)` row repeats it — with or without
+// --omit-current-folder.
+func TestWithConfiguredCwdAsTheCurrentFolderIsOneRow(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		entries, cursor := buildFolderEntries(withConfiguredCwd([]string{"Other"}, "KubeCoder"), "/work/KubeCoder", "/work/KubeCoder", omit)
+		if got := len(entries); got != 2 || cursor != 0 || entries[0].display != "KubeCoder" || entries[0].isTarget {
+			t.Errorf("omit=%v: entries = %+v at cursor %d, want KubeCoder pre-highlighted then Other, no target row", omit, entries, cursor)
+		}
+	}
+}
 
 // --- buildFolderEntries: the New tab's rows and its pre-selection rule (CT-09) ---
 //

@@ -3,6 +3,7 @@ package sessioncli
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,11 +40,14 @@ type fakeClient struct {
 	openWindowIds   []string
 	openLaunchIds   []string
 
-	// cwds/cwdsErr script the launch-folder candidate fetch (mirroring listResp/listErr); cwdsCalls
-	// counts the calls so a test can assert Cwds was NOT consulted on a path that builds no New tab.
-	cwds      []string
-	cwdsErr   error
-	cwdsCalls int
+	// cwds/configuredCwd/cwdsErr script the launch-folder candidate fetch (mirroring
+	// listResp/listErr); an empty configuredCwd adds no row, so a test that does not set it sees the
+	// candidates alone. cwdsCalls counts the calls so a test can assert Cwds was NOT consulted on a
+	// path that builds no New tab.
+	cwds          []string
+	configuredCwd string
+	cwdsErr       error
+	cwdsCalls     int
 }
 
 func (f *fakeClient) List() (contracts.SessionListResponse, error) {
@@ -51,9 +55,12 @@ func (f *fakeClient) List() (contracts.SessionListResponse, error) {
 	return f.listResp, f.listErr
 }
 
-func (f *fakeClient) Cwds() ([]string, error) {
+func (f *fakeClient) Cwds() (contracts.SessionCwdsResponse, error) {
 	f.cwdsCalls++
-	return f.cwds, f.cwdsErr
+	if f.cwdsErr != nil {
+		return contracts.SessionCwdsResponse{}, f.cwdsErr
+	}
+	return contracts.SessionCwdsResponse{Cwds: f.cwds, ConfiguredCwd: f.configuredCwd}, nil
 }
 
 func (f *fakeClient) Start(cwd, windowId, launchId string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {
@@ -1089,6 +1096,57 @@ func TestOmitCurrentFolderWithNoCandidatesLeavesAnEmptyTab(t *testing.T) {
 	}
 	if client.startCalls != 0 {
 		t.Errorf("Start called %d times, want 0 (Enter on an empty tab decides nothing)", client.startCalls)
+	}
+}
+
+// --- the configured launch folder is always on the New tab ---
+
+// The folder a cwd-less start launches in is offered whatever discovery found: it heads the list when
+// discovery missed it (no tracked CLAUDE.md), it is never listed twice — not when discovery already
+// has it, and not when it is also the folder the operator is standing in — and
+// `--omit-current-folder`, the VS Code extension's form, keeps it. Enter launches its own
+// /work-relative string, like any candidate.
+func TestConfiguredLaunchFolderIsAlwaysOffered(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		cwds        []string
+		configured  string
+		omit        bool
+		wantRows    []string
+		wantCursor  int
+		wantStarted string
+	}{
+		{"missing from discovery, it heads the list", []string{"Other"}, "KubeCoder", false,
+			[]string{"KubeCoder", "Other", "Current folder (proj)"}, 0, "KubeCoder"},
+		{"already a candidate, it is listed once where discovery put it", []string{"Other", "KubeCoder"}, "KubeCoder", false,
+			[]string{"Other", "KubeCoder", "Current folder (proj)"}, 0, "Other"},
+		{"also the current folder, it is listed once and pre-highlighted", []string{"Other"}, "proj", false,
+			[]string{"proj", "Other"}, 0, "proj"},
+		{"under --omit-current-folder, it stays", nil, "KubeCoder", true,
+			[]string{"KubeCoder"}, 0, "KubeCoder"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{cwds: tc.cwds, configuredCwd: tc.configured, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+			var attached []string
+			var runs pickerRun
+			d, _, _ := baseDeps(client, &attached, true)
+			d.RunPicker = runs.runner("enter")
+			d.OmitCurrentFolder = tc.omit
+
+			if code := Connect(d, ConnectUI); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			m := runs.only(t)
+			if got := folderDisplays(m.folders); !slices.Equal(got, tc.wantRows) {
+				t.Errorf("New rows = %v, want %v", got, tc.wantRows)
+			}
+			if m.folderCursor != tc.wantCursor {
+				t.Errorf("New cursor = %d, want %d", m.folderCursor, tc.wantCursor)
+			}
+			if len(client.startCwds) != 1 || client.startCwds[0] != tc.wantStarted {
+				t.Errorf("start cwds = %v, want [%s]", client.startCwds, tc.wantStarted)
+			}
+		})
 	}
 }
 

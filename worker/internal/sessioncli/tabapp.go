@@ -532,7 +532,7 @@ func tabWindow(n, cursor, height, rowsPer, gap int) (int, int) {
 const tabFooter = "Esc to cancel"
 
 // folderEmptyMessage is the New tab's empty state, reached only when `--omit-current-folder` drops the
-// row a candidate-less env's tab would otherwise have held. It REPLACES the row block rather than
+// row a failed candidate fetch's tab would otherwise have held. It REPLACES the row block rather than
 // adding to it, so an empty tab keeps the frame's shape (and its footer) instead of reading as broken.
 // The Reconnect tab has no such line: its count in the tab bar already says it is empty.
 const folderEmptyMessage = "no repositories found"
