@@ -175,6 +175,13 @@ class EnvMetadata(BaseModel):
     # cleared via ``set_name``. An old ``metadata.json`` without the field loads cleanly
     # (``extra="ignore"``).
     name: str | None = None
+    # THE MANAGING CLIENT (slice 250): the name of the client whose create call asked to manage this
+    # env, in the controller's one spelling of a client name (``auth.normalize_client_name``); None
+    # when no client manages it. Set by ``new_metadata`` and by nothing else, so every mutator's
+    # read → copy → write keeps it, and the poison-record repair salvages it (``_salvage``). Not
+    # checked against the client registry: a revoked client's name stays on what it managed. An old
+    # ``metadata.json`` without the field loads as unmanaged.
+    managed_by: str | None = None
     # THE POD-ALIVE MARKER (slice 082): *under the current ``op``, the controller has observed this
     # env's pod ALIVE* — present, not terminating, not failed (``live.pod_liveness``). It is
     # evidence of OBSERVATION, not of creation: it is stamped from a live-cache observation on the
@@ -873,9 +880,13 @@ class MetadataStore:
             _atomic_write(path, json.dumps({"repos": current[:RECENTS_LIMIT]}, indent=2) + "\n")
 
 
-def new_metadata(env_id: str, repo: str, op: EnvOp = EnvOp.create) -> EnvMetadata:
+def new_metadata(
+    env_id: str, repo: str, op: EnvOp = EnvOp.create, *, managed_by: str | None = None
+) -> EnvMetadata:
     now = datetime.now(UTC)
-    return EnvMetadata(env_id=env_id, repo=repo, op=op, created_at=now, op_set_at=now)
+    return EnvMetadata(
+        env_id=env_id, repo=repo, op=op, created_at=now, op_set_at=now, managed_by=managed_by
+    )
 
 
 def _ignore_quarantine(_env_id: str) -> None:
@@ -905,6 +916,7 @@ def _reseed(env_id: str, corrupt: bytes) -> EnvMetadata:
         created_at=salvaged.get("created_at") or UNKNOWN_CREATED_AT,
         op_set_at=now,
         name=salvaged.get("name"),
+        managed_by=salvaged.get("managed_by"),
         quarantined_at=now,
         issues=[
             EnvIssue(
@@ -918,8 +930,8 @@ def _reseed(env_id: str, corrupt: bytes) -> EnvMetadata:
 
 
 def _salvage(corrupt: bytes) -> dict[str, Any]:
-    """What a corrupt record still says about its own identity: ``repo``, ``created_at`` and the
-    operator's display ``name``.
+    """What a corrupt record still says about its own identity: ``repo``, ``created_at``, the
+    operator's display ``name`` and the managing client.
 
     A record that fails validation often still parses as JSON — one hand-edited field, one bad
     enum, a truncated tail — and where it does, what it says beats what the repair would invent.
@@ -941,6 +953,10 @@ def _salvage(corrupt: bytes) -> dict[str, Any]:
     name = data.get("name")
     if isinstance(name, str) and name:
         salvaged["name"] = name
+    # So is the managing client: dropping it would put a client's env back in the operator's list.
+    managed_by = data.get("managedBy")
+    if isinstance(managed_by, str) and managed_by:
+        salvaged["managed_by"] = managed_by
     created_at = data.get("createdAt")
     if isinstance(created_at, str):
         try:

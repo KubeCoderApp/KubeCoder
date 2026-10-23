@@ -131,6 +131,40 @@ def test_a_run_that_reaches_no_session_reads_nothing(
     assert reached == []
 
 
+@pytest.mark.parametrize("running", [True, False], ids=["running", "stopped"])
+def test_a_project_whose_only_environments_are_managed_has_no_environment(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, running: bool
+) -> None:
+    # Slice 250 (D2): a managed environment is not a candidate at all — not picked, not started,
+    # not judged — so the project reads as one with none.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(ALPHA, managed_by="pilot", running=running)
+
+    end, reached = asyncio.run(_run(h.new_runner()))
+
+    assert end == RunFailure(ended_at=NOW, reason=TimerFailureReason.no_environment)
+    assert reached == []
+    assert h.started == []
+    assert h.worker.ops(ALPHA) == []
+
+
+def test_a_managed_environment_first_in_order_is_passed_over_for_an_unmanaged_one(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The managed env sorts first and is available; the run takes the unmanaged one after it and
+    # names no managed env among the environments it judged.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(ALPHA, name="a", managed_by="pilot")
+    h.add_env(BETA, name="b", running=False)
+
+    end, _reached = asyncio.run(_run(h.new_runner()))
+
+    assert isinstance(end, RunSuccess)
+    assert end.env_id == BETA
+    assert h.started == [BETA]
+    assert h.worker.ops(ALPHA) == []
+
+
 def test_two_runs_never_share_an_environment_and_the_skip_names_the_holder(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

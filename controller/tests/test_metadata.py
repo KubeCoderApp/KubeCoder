@@ -1063,6 +1063,7 @@ _SALVAGEABLE = json.dumps(
         "op": "stop",  # salvaged? never — see the reseed test below
         "createdAt": "2026-07-01T10:00:00Z",
         "name": "design work",
+        "managedBy": "pilot",
         "opSetAt": "not a timestamp",  # THE fault: parses as JSON, fails validation
     }
 )
@@ -1121,7 +1122,8 @@ def test_the_reseed_salvages_the_identity_the_corrupt_bytes_still_carry(tmp_path
     # A record that parses as JSON but fails validation — the hand-edited or partially written case
     # — usually still carries its identity. Keeping what it says beats inventing a replacement, and
     # the display name rides with the rest: dropping it would revert a renamed env's card to its
-    # env-id label on top of the corruption it is already reporting.
+    # env-id label on top of the corruption it is already reporting. So does the managing client
+    # (slice 250): dropping it would put a client's env back in the operator's list.
     store = MetadataStore(tmp_path)
     write_corrupt_env(store, "e-bad", _SALVAGEABLE)
 
@@ -1131,6 +1133,7 @@ def test_the_reseed_salvages_the_identity_the_corrupt_bytes_still_carry(tmp_path
     assert meta.repo == "pvginkel/DesignAssistant"
     assert meta.created_at == datetime(2026, 7, 1, 10, 0, tzinfo=UTC)
     assert meta.name == "design work"
+    assert meta.managed_by == "pilot"
 
 
 def test_the_reseed_admits_an_unknown_identity_rather_than_inventing_one(tmp_path: Path) -> None:
@@ -1147,6 +1150,7 @@ def test_the_reseed_admits_an_unknown_identity_rather_than_inventing_one(tmp_pat
     assert meta.repo == UNKNOWN_REPO
     assert meta.created_at == UNKNOWN_CREATED_AT
     assert meta.name is None
+    assert meta.managed_by is None
 
 
 def test_the_reseed_marks_the_record_as_the_repairs_stand_in(tmp_path: Path) -> None:
@@ -1441,3 +1445,75 @@ def test_no_op_moves_or_clears_the_last_activity(tmp_path: Path, op: EnvOp) -> N
 
     assert store.set_op("e-1", op).last_env_activity == NOW
     assert store.read("e-1").last_env_activity == NOW
+
+
+# --- the managing client (slice 250) -------------------------------------------------------
+
+
+def test_new_metadata_records_the_manager_it_is_handed_and_none_by_default(tmp_path: Path) -> None:
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo", managed_by="pilot"))
+    store.write(new_metadata("e-2", "ns/Repo"))
+
+    assert '"managedBy": "pilot"' in store.metadata_path("e-1").read_text(encoding="utf-8")
+    assert store.read("e-1").managed_by == "pilot"
+    assert store.read("e-2").managed_by is None
+
+
+def test_a_record_written_before_the_manager_existed_reads_as_unmanaged(tmp_path: Path) -> None:
+    # The storage-layout half of change-discipline: a live metadata.json predating the field loads
+    # as managed by no client, with no migration.
+    store = MetadataStore(tmp_path)
+    path = store.metadata_path("e-old")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": "e-old",
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": "2026-07-01T12:00:00Z",
+                "opSetAt": "2026-07-01T12:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert store.read("e-old").managed_by is None
+
+
+def test_every_mutator_keeps_the_manager(tmp_path: Path) -> None:
+    # Set once at create and changed by nothing after it: each mutator rewrites the whole record,
+    # read → copy → write, so a lifecycle op, an issue, a mode, an activity fold or a rename leaves
+    # the manager where create put it.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo", managed_by="pilot"))
+
+    store.set_op("e-1", EnvOp.start)
+    store.append_issue("e-1", BRINGUP_ERROR)
+    store.clear_issues("e-1")
+    store.set_mode("e-1", EnvMode.recovery, "the manifest does not parse")
+    store.set_mode("e-1", EnvMode.normal, None)
+    store.record_activity("e-1", NOW)
+    store.set_name("e-1", "Pilot · Spike")
+    store.set_name("e-1", None)
+    store.set_op("e-1", EnvOp.stop)
+
+    assert store.read("e-1").managed_by == "pilot"
+
+
+@pytest.mark.parametrize("stored", ["", 7, None, ["pilot"]], ids=["empty", "int", "null", "list"])
+def test_the_reseed_salvages_no_manager_from_a_value_of_the_wrong_shape(
+    tmp_path: Path, stored: object
+) -> None:
+    # Under the same condition as the name: a value that is not a non-empty string salvages
+    # nothing, so the repair never invents a manager.
+    store = MetadataStore(tmp_path)
+    corrupt = json.loads(_SALVAGEABLE) | {"managedBy": stored}
+    write_corrupt_env(store, "e-bad", json.dumps(corrupt))
+
+    meta = store.read("e-bad")
+
+    assert meta is not None and meta.quarantined_at is not None
+    assert meta.name == "design work"
+    assert meta.managed_by is None

@@ -93,6 +93,7 @@ from .auth import (
     ClientPrincipal,
     current_principal,
     make_self_action_guard,
+    normalize_client_name,
 )
 from .client_credentials import (
     ClientCredentialStoreUnreadable,
@@ -304,12 +305,17 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     @app.get("/environments", response_model=EnvironmentListResponse, dependencies=operator_only)
     async def list_environments(
-        status: EnvStatus | None = None, repo: str | None = None
+        status: EnvStatus | None = None,
+        repo: str | None = None,
+        managed_by: str | None = Query(None, alias="managedBy"),
     ) -> EnvironmentListResponse:
         # Not the shared `ListResponse` envelope: this route also names the envs it could not
         # project, so a client diffing what it holds against `items` does not read a read fault as
         # a departure. The other four list routes carry no such class.
-        listing = await anyio.to_thread.run_sync(lambda: context.store.list(status, repo))
+        manager = None if managed_by is None else normalize_client_name(managed_by)
+        listing = await anyio.to_thread.run_sync(
+            lambda: context.store.list(status, repo, managed_by=manager)
+        )
         return EnvironmentListResponse(items=listing.items, unprojectable=listing.unprojectable)
 
     @app.get("/environments/{env_id}", response_model=Environment, dependencies=read_auth)
@@ -397,11 +403,17 @@ def create_app(context: ControllerContext) -> FastAPI:
     )
     async def create_environment(
         body: CreateEnvironmentRequest,
+        principal: Annotated[ClientPrincipal, Depends(current_principal)],
         response: Response,
         wait: EnvWait = EnvWait.none,
         wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
     ) -> Environment:
-        env = await anyio.to_thread.run_sync(context.env_service.create, body.repo)
+        # The manager is the client this call authenticated as, never a body field (slice 250): the
+        # operator-only guard refused every env principal before this ran.
+        managed_by = principal.name if body.managed else None
+        env = await anyio.to_thread.run_sync(
+            lambda: context.env_service.create(body.repo, managed_by=managed_by)
+        )
         response.headers["Location"] = f"/environments/{env.env_id}"
         return await hold_op(response, env.env_id, env, wait, wait_ms)
 

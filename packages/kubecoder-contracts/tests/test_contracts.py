@@ -26,6 +26,7 @@ from kubecoder_contracts import (
     CatalogToolchainView,
     CatalogView,
     CodeTunnelCapability,
+    CreateEnvironmentRequest,
     CreateEnvironmentTimerRequest,
     CreatePromptRunRequest,
     CreateTimerRequest,
@@ -132,6 +133,7 @@ from kubecoder_contracts import (
 def _sample_environment() -> Environment:
     return Environment(
         env_id="pvginkel-designassistant-a3efb1",
+        managed_by="pilot",
         repo="pvginkel/DesignAssistant",
         ref="develop",
         repos=[
@@ -197,6 +199,36 @@ def test_environment_last_env_activity_is_required_and_may_be_null() -> None:
     del wire["lastEnvActivity"]
     with pytest.raises(ValidationError):
         Environment.model_validate(wire)
+
+
+def test_environment_managed_by_is_required_and_may_be_null() -> None:
+    # Slice 250: always present, null when no client manages the env. Required rather than
+    # optional-with-default (D170), so a construction that forgot it fails instead of reading as
+    # unmanaged.
+    env = _sample_environment()
+    wire = env.model_dump(by_alias=True, mode="json")
+    assert wire["managedBy"] == "pilot"
+    assert Environment.model_validate(wire) == env
+
+    unmanaged = env.model_copy(update={"managed_by": None})
+    assert unmanaged.model_dump(by_alias=True)["managedBy"] is None
+    assert Environment.model_validate(unmanaged.model_dump(by_alias=True)) == unmanaged
+
+    del wire["managedBy"]
+    with pytest.raises(ValidationError):
+        Environment.model_validate(wire)
+
+
+def test_create_environment_request_managed_is_an_optional_boolean_naming_no_client() -> None:
+    # Slice 250 (R2): the body asks to be managed and names nobody — the manager is the caller's
+    # principal. An omitted `managed` is `false`, and the dump every client sends carries it.
+    bare = CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA"})
+    assert bare.managed is False
+    assert bare.model_dump(by_alias=True) == {"repo": "pvginkel/DA", "managed": False}
+    assert CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA", "managed": True}).managed
+    for smuggled in ({"managedBy": "pilot"}, {"client": "pilot"}):
+        with pytest.raises(ValidationError):
+            CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA", **smuggled})
 
 
 def test_environment_mode_is_required_and_closed() -> None:

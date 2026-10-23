@@ -213,7 +213,7 @@ def test_create_environment_sends_repo() -> None:
     assert result.isError is False
     assert seen["method"] == "POST"
     assert seen["path"] == "/environments"
-    assert json.loads(seen["body"]) == {"repo": "pvginkel/DesignAssistant"}
+    assert json.loads(seen["body"]) == {"repo": "pvginkel/DesignAssistant", "managed": False}
     # The operation's own result and nothing else — never the environment record (D265).
     assert result.structuredContent == {
         "env_id": "e-1",

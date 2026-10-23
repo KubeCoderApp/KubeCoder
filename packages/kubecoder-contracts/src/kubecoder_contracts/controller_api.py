@@ -38,7 +38,13 @@ class EnvironmentListResponse(CamelModel):
 
 
 class CreateEnvironmentRequest(CamelModel):
-    repo: str  # "owner/Name" — the ONLY field (D027)
+    """The create body: a GitHub reference, never the env's configuration (D027) — that comes from
+    the repo's own manifest."""
+
+    repo: str  # "owner/Name"
+    # Record the calling client as the env's manager (slice 250). The manager is the principal the
+    # call authenticated as: nothing in the body can name a client.
+    managed: bool = False
 
 
 class EnvironmentGone(CamelModel):

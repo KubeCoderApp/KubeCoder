@@ -4,11 +4,11 @@ project. Timers run through it (``timer_scheduler.py``); it holds no timer state
 :meth:`PromptRunner.run` takes a :class:`RunRequest` — a repo, a prompt, a model and a reasoning
 effort — and a label naming the run in log lines and in another run's judged detail. A run then:
 
-1. **picks** an environment. Candidates are the project's environments, matched by slug, in the
-   shared visible-name order; the pick is the first one available. An environment is available
-   when it is ``running`` in normal mode, has no lifecycle job in flight and no setup running, is
-   claimed by no other run, and a live read of its worker's sessions finds none working. A project
-   with no environment gives ``skipped / no-environment``.
+1. **picks** an environment. Candidates are the project's environments no client manages, matched
+   by slug, in the shared visible-name order; the pick is the first one available. An environment
+   is available when it is ``running`` in normal mode, has no lifecycle job in flight and no setup
+   running, is claimed by no other run, and a live read of its worker's sessions finds none
+   working. A project with no candidate gives ``skipped / no-environment``.
 2. **starts** one when none is available: the first ``stopped`` candidate, in the same order, in
    normal mode with no recorded error and claimed by no other run. The run holds for it to settle,
    then reads it live again. With no such candidate the run is ``skipped / in-use``, naming every
@@ -496,9 +496,14 @@ class PromptRunner:
         return end
 
     def _candidates(self, repo: str) -> list[Environment]:
-        """The project's environments in visible-name order: the display name, else the env id."""
+        """The project's environments no client manages (slice 250), in visible-name order: the
+        display name, else the env id."""
         slug = project_slug(repo)
-        envs = [env for env in self._envs.list().items if project_slug(env.repo) == slug]
+        envs = [
+            env
+            for env in self._envs.list().items
+            if project_slug(env.repo) == slug and env.managed_by is None
+        ]
         return sorted(envs, key=lambda env: visible_name_key(env.name or env.env_id))
 
     async def _pick(

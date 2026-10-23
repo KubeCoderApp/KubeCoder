@@ -88,6 +88,7 @@ def _env(
         created_at=datetime(2026, 9, 8, 12, 0, tzinfo=UTC),
         updated_at=datetime(2026, 9, 8, 12, 0, tzinfo=UTC),
         last_env_activity=None,
+        managed_by=None,
     )
 
 

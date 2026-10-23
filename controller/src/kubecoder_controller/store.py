@@ -979,6 +979,7 @@ class EnvironmentBuilder:
         return Environment(
             env_id=meta.env_id,
             name=meta.name,
+            managed_by=meta.managed_by,
             repo=meta.repo,
             ref=manifest.ref if manifest else None,
             repos=_declared_repos(meta.repo, manifest, self._config.github.clone_host),
@@ -1281,7 +1282,13 @@ class EnvironmentStore:
             pass  # unstattable, not absent
         return True
 
-    def list(self, status: EnvStatus | None = None, repo: str | None = None) -> EnvironmentListing:
+    def list(
+        self,
+        status: EnvStatus | None = None,
+        repo: str | None = None,
+        *,
+        managed_by: str | None = None,
+    ) -> EnvironmentListing:
         """Every env this store can project, and — separately — every env it could not.
 
         A ``get`` that answers ``None`` is two different facts: the record is gone, or the record is
@@ -1290,14 +1297,15 @@ class EnvironmentStore:
         caller deriving departures from ``items`` needs, since a read fault must not read as one.
         :meth:`has_record` is the discriminator, and it is only consulted on the ``None`` path.
 
-        ``unprojectable`` ignores ``status`` and ``repo``: an env that did not project carries no
-        field either filter could read."""
+        ``unprojectable`` ignores every filter: an env that did not project carries no field one
+        could read."""
         projections, unprojectable = self._project_all()
         envs = [
             p.environment
             for p in projections
             if (status is None or p.environment.status == status)
             and (repo is None or p.environment.repo == repo)
+            and (managed_by is None or p.environment.managed_by == managed_by)
         ]
         envs.sort(key=lambda e: e.created_at)
         return EnvironmentListing(items=envs, unprojectable=unprojectable)

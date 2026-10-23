@@ -91,8 +91,13 @@ export interface CodeTunnelCapability {
   url?: string | null;
 }
 
+/**
+ * The create body: a GitHub reference, never the env's configuration (D027) — that comes from
+ * the repo's own manifest.
+ */
 export interface CreateEnvironmentRequest {
   repo: string;
+  managed?: boolean;
 }
 
 /**
@@ -182,6 +187,7 @@ export type EnvStatus = "provisioning" | "running" | "stopping" | "stopped" | "s
 export interface Environment {
   envId: string;
   name?: string | null;
+  managedBy: string | null;
   repo: string;
   ref?: string | null;
   repos: DeclaredRepo[];

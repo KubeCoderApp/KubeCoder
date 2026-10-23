@@ -418,8 +418,8 @@ export function searchRepos(
   );
 }
 
-// Create an environment. The GitHub reference is the ONLY input (D027, D038): the profile, the
-// branch, the services, the ports and the memory all come from the repo's own manifest, read
+// Create an environment. The desktop sends the GitHub reference alone (D027, D038): the profile,
+// the branch, the services, the ports and the memory all come from the repo's own manifest, read
 // during bring-up and never sent over this surface. Validated synchronously and executed
 // asynchronously, so the `202` carries a `provisioning` env and the pod does not exist yet — the
 // environment reaches the panel on the stream, like every other move (R6).

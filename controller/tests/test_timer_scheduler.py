@@ -423,10 +423,18 @@ class Harness:
         sessions: Sequence[SessionView] = (),
         lease: str | None = None,
         exempt: bool = False,
+        managed_by: str | None = None,
     ) -> None:
         meta = self.context.metadata_store
         manifest = {"capabilities": {"capacityExempt": True}} if exempt else None
-        write_env(meta, env_id, repo, op=EnvOp.start if running else EnvOp.stop, manifest=manifest)
+        write_env(
+            meta,
+            env_id,
+            repo,
+            op=EnvOp.start if running else EnvOp.stop,
+            manifest=manifest,
+            managed_by=managed_by,
+        )
         refusal = "the manifest does not parse" if mode is EnvMode.recovery else None
         meta.write(
             meta.read(env_id).model_copy(

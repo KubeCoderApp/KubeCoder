@@ -673,6 +673,84 @@ def test_create_malformed_repo_422(client: TestClient) -> None:
     assert resp.json()["type"] == "validation-error"
 
 
+# --- the managing client (slice 250) -----------------------------------------------------
+
+MCP_AUTH = {"Authorization": "Bearer mcp-test-token"}  # SAMPLE_CLIENT_TOKENS' `mcp` client
+
+
+@pytest.mark.parametrize(("headers", "manager"), [(AUTH, "bot"), (MCP_AUTH, "mcp")])
+def test_a_managed_create_records_the_client_the_bearer_names(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    headers: dict[str, str],
+    manager: str,
+) -> None:
+    # V01 / V02: the same body from two clients records two managers — the bearer's, not the body's.
+    client, context = _client_ctx(config, settings, metadata_store)
+    resp = client.post(
+        "/environments", headers=headers, json={"repo": "pvginkel/NewThing", "managed": True}
+    )
+    assert resp.status_code == 202
+    env_id = resp.json()["envId"]
+    assert resp.json()["managedBy"] == manager
+    assert context.metadata_store.read(env_id).managed_by == manager
+    assert client.get(f"/environments/{env_id}", headers=AUTH).json()["managedBy"] == manager
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"repo": "pvginkel/NewThing"}, {"repo": "pvginkel/NewThing", "managed": False}],
+    ids=["omitted", "false"],
+)
+def test_an_unmanaged_create_records_no_manager(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, body: dict
+) -> None:
+    client, context = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments", headers=AUTH, json=body)
+    assert resp.status_code == 202
+    assert resp.json()["managedBy"] is None
+    assert context.metadata_store.read(resp.json()["envId"]).managed_by is None
+
+
+@pytest.mark.parametrize("field", ["managedBy", "client"])
+def test_no_body_field_can_name_the_manager(client: TestClient, field: str) -> None:
+    # V02: the body has nothing that names a client, and a field that tries is refused before
+    # anything is created.
+    before = client.get("/environments", headers=AUTH).json()["items"]
+    resp = client.post(
+        "/environments",
+        headers=AUTH,
+        json={"repo": "pvginkel/NewThing", "managed": True, field: "pilot"},
+    )
+    _assert_validation_problem(resp)
+    assert client.get("/environments", headers=AUTH).json()["items"] == before
+
+
+def test_the_fleet_list_filters_on_the_manager_after_normalising_the_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01 / V08: `managedBy` matches the client name exactly after the controller's normalisation
+    # (strip + lower), combines with `status` and `repo`, and the unfiltered list keeps everything.
+    write_env(metadata_store, "pvginkel-a-000001", "pvginkel/A", op=EnvOp.stop, managed_by="pilot")
+    write_env(metadata_store, "pvginkel-b-000002", "pvginkel/B", managed_by="pilot")
+    write_env(metadata_store, "pvginkel-a-000003", "pvginkel/A", op=EnvOp.stop)
+    client, _context = _client_ctx(config, settings, metadata_store)
+
+    def ids(query: str) -> set[str]:
+        resp = client.get(f"/environments{query}", headers=AUTH)
+        assert resp.status_code == 200
+        return {env["envId"] for env in resp.json()["items"]}
+
+    pilot = {"pvginkel-a-000001", "pvginkel-b-000002"}
+    assert ids("") == pilot | {"pvginkel-a-000003"}
+    assert ids("?managedBy=pilot") == pilot
+    assert ids("?managedBy=%20Pilot%20") == pilot
+    assert ids("?managedBy=pilot&status=stopped") == {"pvginkel-a-000001"}
+    assert ids("?managedBy=pilot&repo=pvginkel/B") == {"pvginkel-b-000002"}
+    assert ids("?managedBy=pilo") == set()
+
+
 # --- CT-02: pydantic RequestValidationError → problem+json (TS-CT-02) -------------------
 
 

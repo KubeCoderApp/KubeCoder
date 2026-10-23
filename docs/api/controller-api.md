@@ -70,6 +70,7 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
 {
   "envId": "pvginkel-designassistant-a3efb1",  // <slug>-<6 hex>; slug = lower(namespace-project) (D027)
   "name": null,                                // optional display name (D112); null when unset → callers fall back to envId. Set/cleared via POST .../rename
+  "managedBy": "pilot",                        // the client that manages the env, set once at create; ALWAYS PRESENT, null when no client does. See below
   "repo": "pvginkel/DesignAssistant",          // the repo the manifest came from (the create reference)
   "ref": "develop",                            // branch from the manifest (D027) — NOT a create input
   "repos": [                                   // every repo the env declares, the primary FIRST — see "Declared repos" below. ALWAYS PRESENT, in every status
@@ -298,6 +299,21 @@ every pod start.
   fills in from the env's existing transcripts at its next `/status` pull; window and SSH use from
   before the rollout was never recorded and does not exist.
 
+**Managing client (`managedBy`):** the name of the client that manages the environment, `null`
+when none does. It is written at create, when the create asked for it (`managed: true`,
+[`POST /environments`](#post-environments--create-an-environment)), and it is the client that call
+authenticated as — never a value from the body. Nothing changes or clears it afterwards: a start,
+stop, restart, rename or reset keeps it, and so does the repair of a corrupt record. It is the
+client's name in the controller's one spelling of a client name (lowercase), with no check against
+the [client registry](#clients--the-named-client-credential-lifecycle): revoking a client leaves
+its name on the environments it managed, and a client later minted under the same name manages
+them. Every caller behind the fleet MCP adapter is the one client `mcp`. The field grants nothing
+and refuses nothing — any operator client may stop, reset or delete a managed environment. What
+reads it: the [list filter](#get-environments--list), and the pick of a timer's or a prompt run's
+environment, which never takes a managed one ([How a timer runs](#how-a-timer-runs)).
+- *Live migration:* none is performed and none is owed. A `metadata.json` that predates the field
+  reads `null`.
+
 ### `status` state machine ([D012](../../../KubeCoderSpecs/decisions.md#d012))
 
 ```
@@ -416,15 +432,24 @@ a client and the controller must outlast it; the deployment's own ladder is
 [controller-ingress.md](../platform/controller-ingress.md).
 
 ### `POST /environments` — create an environment
-The **only input is a GitHub reference**; everything else (profile, branch, services, ports,
-secrets, memory) comes from the repo's `.kubecoder/config.yaml` manifest, which the controller reads
-from the on-disk checkout and which is never sent over this surface ([D027](../../../KubeCoderSpecs/decisions.md#d027),
+An environment is created **from a GitHub reference**; its configuration (profile, branch,
+services, ports, secrets, memory) comes from the repo's `.kubecoder/config.yaml` manifest, which the
+controller reads from the on-disk checkout and which is never sent over this surface ([D027](../../../KubeCoderSpecs/decisions.md#d027),
 [D038](../../../KubeCoderSpecs/decisions.md#d038)). Validated synchronously, executed asynchronously.
 
 Request:
 ```jsonc
-{ "repo": "pvginkel/DesignAssistant" }   // "owner/Name" — the ONLY field
+{
+  "repo": "pvginkel/DesignAssistant",   // "owner/Name" — required
+  "managed": false                      // optional, default false — true records the calling client as the env's manager
+}
 ```
+
+- **`managed: true`** records, as the environment's
+  [`managedBy`](#resource-environment), the named client this call authenticated as. The body
+  names no client and has no field that could: an unknown field is refused `422 validation-error`,
+  with no env created. `false` or omitted records none. The route is operator-only, so the caller
+  is always a named client.
 
 Query (optional): `wait`, `waitMs` — [the wait](#the-wait-query--holding-a-call-until-the-environment-is-there); the `Location`
 header is written before it, so a client that gives up on the call still holds the env-id.
@@ -516,7 +541,8 @@ On success: **`202 Accepted`**, body = `Environment` (`status: "provisioning"`),
 distinguishes them).
 
 ### `GET /environments` — list
-Query (optional): `status=<EnvStatus>`, `repo=<owner/name>`. `200` → `EnvironmentListResponse` —
+Query (optional): `status=<EnvStatus>`, `repo=<owner/name>`, `managedBy=<client>`. The filters
+combine. `200` → `EnvironmentListResponse` —
 `{ "items": [ Environment, … ], "unprojectable": [ "<envId>", … ] }`. The one list route that does
 **not** answer the shared `ListResponse[T]` envelope: the fleet is the one list that must also
 name what it could not project. Also how the bot reconciles after downtime
@@ -530,9 +556,11 @@ name what it could not project. Also how the bot reconciles after downtime
   seed and the desktop panel's — **subtracts this set**. `gone` frames never replay, so a departure taken from a one-shot
   read fault is a deletion nothing afterwards corrects. An `unprojectable` env the client does not
   already hold is skipped rather than adopted: there is no projection to adopt.
-- Neither `status` nor `repo` narrows the set — an env that did not project carries no field either
-  filter could read — so a filtered list can name an env that filter would have excluded had it
-  projected.
+- `managedBy` keeps the environments that client manages, matched exactly after the controller's
+  spelling of a client name (surrounding whitespace stripped, lowercased). There is no filter for
+  unmanaged environments, and an unfiltered list carries managed ones like any other.
+- No filter narrows the set — an env that did not project carries no field a filter could
+  read — so a filtered list can name an env that filter would have excluded had it projected.
 
 ### `GET /environments/{envId}` — get one
 `200` → `Environment`. Query (optional): `wait`, `waitMs` — [the wait](#the-wait-query--holding-a-call-until-the-environment-is-there), read
@@ -1553,8 +1581,9 @@ how late it started. A one-off's occurrence is its `at`.
 - **An occurrence due while `running` is set is not scheduled.** It is consumed — `lastScheduledFor`
   moves and the timer's frame is pushed, so `nextRunAt` stays right — and nothing is written to
   `lastSuccess` or `lastFailure`.
-- **The environment.** Candidates are the project's environments, matched by slug, in natural,
-  case-insensitive order of their visible name (the display name, else the env id). The run takes
+- **The environment.** Candidates are the project's environments that no client manages
+  ([`managedBy`](#resource-environment) `null`), matched by slug, in natural, case-insensitive order
+  of their visible name (the display name, else the env id). The run takes
   the first **available** one: `running`, in `normal` mode, with no lifecycle job in flight, its
   setup finished, taken by no other run, and with no session `working` on a live read of its
   worker's session list, made when the run picks. Two runs never share an environment: a run holds
@@ -1616,7 +1645,7 @@ how late it started. A one-off's occurrence is its `at`.
 
   | `outcome` / `reason` | When | `envId` / `sessionName` / `judged` / `conversationId` |
   | --- | --- | --- |
-  | `skipped` / `no-environment` | the project has no environment | null / null / `[]` / null |
+  | `skipped` / `no-environment` | the project has no candidate: no environment, or only managed ones | null / null / `[]` / null |
   | `skipped` / `in-use` | none of its environments is available and none can be started, or the environment it started was taken meanwhile | null, or the started environment / null / each environment and why / null |
   | `skipped` / `no-capacity` | none of its environments is available, and admission refused starting a stopped one — for a run that waits, through its whole wait | null / null / each environment and why / null |
   | `failed` / `start` | the start was refused otherwise, or the started environment did not settle: it came up `error` or `stopped`, or was not settled within 15 minutes | the environment / null / that environment and why / null |
@@ -1769,8 +1798,8 @@ and the controller logs it. A run asked for without `webhookUrl` delivers nothin
   forced stop of one whose pod carries an overflow lease, recorded on the lease's timer; and the
   outcomes of the reason table. The one step a timer's run has and a prompt run lacks is the write
   of the timer's record.
-- **A project with no environment** is accepted. Its run is skipped `no-environment` at once and is
-  never held until an environment exists.
+- **A project with no environment**, or only managed ones, is accepted. Its run is skipped
+  `no-environment` at once and is never held until an environment exists.
 - **A controller restart loses a run in flight**, as it loses a timer's. How far the run got — the
   environment it picked or started, and its session — is kept on the share, one file per run in
   `system/prompt-runs/`, until the run has ended. The restart's pass over lost runs

@@ -702,6 +702,31 @@ def test_list_filters_and_sorts(
     assert [e.env_id for e in by_repo.items] == ["e-old"]
 
 
+def test_the_projection_carries_the_manager_and_the_list_filters_on_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 250: `managedBy` is the record's manager verbatim, null when none; the filter matches
+    # it exactly and combines with `status` and `repo`; the unfiltered list keeps every env.
+    write_env(metadata_store, "e-p1", "pvginkel/A", op=EnvOp.stop, managed_by="pilot")
+    write_env(metadata_store, "e-p2", "pvginkel/B", managed_by="pilot")
+    write_env(metadata_store, "e-m1", "pvginkel/A", op=EnvOp.stop, managed_by="mcp")
+    write_env(metadata_store, "e-o1", "pvginkel/A", op=EnvOp.stop)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    def ids(**filters: object) -> set[str]:
+        return {e.env_id for e in store.list(**filters).items}  # type: ignore[arg-type]
+
+    assert store.get("e-p1").managed_by == "pilot"
+    assert store.get("e-o1").managed_by is None
+    assert ids() == {"e-p1", "e-p2", "e-m1", "e-o1"}
+    assert ids(managed_by="pilot") == {"e-p1", "e-p2"}
+    assert ids(managed_by="mcp") == {"e-m1"}
+    assert ids(managed_by="pilot", status=EnvStatus.stopped) == {"e-p1"}
+    assert ids(managed_by="pilot", repo="pvginkel/B") == {"e-p2"}
+    assert ids(managed_by="Pilot") == set()  # exact: the route, not the store, normalises
+    assert ids(managed_by="nobody") == set()
+
+
 def test_list_names_an_unreadable_record_rather_than_dropping_it(
     config: ControllerConfig,
     settings: Settings,
@@ -774,9 +799,9 @@ def test_list_calls_absent_only_what_it_confirmed_gone(
 def test_list_leaves_the_unprojectable_class_out_of_the_filters(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # `status` and `repo` narrow `items` only: an env that did not project carries no field either
-    # filter could read, so withholding it from the class would turn a filtered fetch into a
-    # departure the unfiltered one does not report.
+    # The filters narrow `items` only: an env that did not project carries no field one could
+    # read, so withholding it from the class would turn a filtered fetch into a departure the
+    # unfiltered one does not report.
     write_env(metadata_store, "eio-1", "pvginkel/A", manifest=SAMPLE_MANIFEST)
     store, _cache, _wsc = _store(config, settings, metadata_store)
 
@@ -785,6 +810,7 @@ def test_list_leaves_the_unprojectable_class_out_of_the_filters(
     try:
         assert store.list(status=EnvStatus.running).unprojectable == ["eio-1"]
         assert store.list(repo="pvginkel/Z").unprojectable == ["eio-1"]
+        assert store.list(managed_by="pilot").unprojectable == ["eio-1"]
     finally:
         path.chmod(0o600)
 

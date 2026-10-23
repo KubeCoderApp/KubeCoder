@@ -3908,3 +3908,40 @@ def test_with_no_registry_configured_a_bring_up_composes_as_written(tmp_path: Pa
     assert _pod_containers(h, env_id)["dev"]["image"] == _DEV_IMAGE
     assert registry.requests == []
     assert CACHE_CONFIG_MAP not in h.core.config_maps
+
+
+# --- the managing client (slice 250) -------------------------------------------------------
+
+
+def test_create_records_the_manager_it_is_handed_and_none_by_default(tmp_path: Path) -> None:
+    h = _harness(tmp_path)
+
+    managed = h.service.create(REPO, managed_by="pilot")
+    unmanaged = h.service.create(REPO)
+
+    assert managed.managed_by == "pilot"
+    assert h.meta.read(managed.env_id).managed_by == "pilot"
+    assert unmanaged.managed_by is None
+    assert h.meta.read(unmanaged.env_id).managed_by is None
+
+
+def test_the_manager_survives_restart_stop_start_rename_and_reset(tmp_path: Path) -> None:
+    # V01: set once at create and kept by every write after it — each op below rewrites the record,
+    # and the reset wipes the env's tree beside the metadata.json it keeps.
+    h = _harness(tmp_path, git=WritingGit({"cwd": "DesignAssistant"}))
+    env_id = h.service.create(REPO, managed_by="pilot").env_id
+    _running(h, env_id)
+
+    h.service.restart(env_id)
+    h.service.stop(env_id)
+    h.cache.set_pod(env_id, None)  # the watch saw the pod go: stopped
+    h.service.start(env_id)
+    _running(h, env_id)
+    h.service.stop(env_id)
+    h.cache.set_pod(env_id, None)
+    h.meta.set_name(env_id, "Pilot · Spike")  # the rename's write (rename_service.py)
+    assert h.store.get(env_id).status == EnvStatus.stopped
+    h.service.reset(env_id)
+
+    assert h.meta.read(env_id).managed_by == "pilot"
+    assert h.store.get(env_id).managed_by == "pilot"

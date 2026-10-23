@@ -338,6 +338,10 @@ class Environment(CamelModel):
 
     env_id: str  # <slug>-<6 hex>; slug = lower(namespace-project) (D027)
     name: str | None = None  # optional display name; null when unset (falls back to env_id)
+    # The name of the client that manages this env (slice 250): the principal of the create call
+    # that asked for it, set then and never changed; null when no client does. Required, no default
+    # (D170): a defaulted null reads as "unmanaged" from a construction that forgot to fill it.
+    managed_by: str | None
     repo: str  # owner/Name — the create reference
     ref: str | None = None  # branch from the manifest (D027), not a create input
     # Every repo the environment declares, the primary first — present in every status.

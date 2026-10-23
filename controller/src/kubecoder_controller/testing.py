@@ -240,13 +240,14 @@ def write_env(
     manifest: dict[str, Any] | None = None,
     created_at: datetime | None = None,
     op_set_at: datetime | None = None,
+    managed_by: str | None = None,
 ) -> None:
     """Materialise a full env folder on the share: metadata.json + the on-disk manifest in
     the primary repo checkout.
 
     Worker-derived detail (session/tunnel/setup) is no longer read off disk (slice 044) — a
     test that needs it seeds the in-memory cache directly via :func:`seed_worker_status`."""
-    meta = new_metadata(env_id, repo, op)
+    meta = new_metadata(env_id, repo, op, managed_by=managed_by)
     updates: dict[str, Any] = {}
     if created_at is not None:
         updates["created_at"] = created_at

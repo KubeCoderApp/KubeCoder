@@ -132,6 +132,7 @@ def env_json(
         "createdAt": "2026-06-16T18:24:55Z",
         "updatedAt": "2026-06-16T18:25:40Z",
         "lastEnvActivity": None,
+        "managedBy": None,
         **extra,
     }
 

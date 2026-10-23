@@ -214,15 +214,16 @@ class EnvironmentService:
 
     # --- create ------------------------------------------------------------------------
 
-    def create(self, repo: str) -> Environment:
+    def create(self, repo: str, *, managed_by: str | None = None) -> Environment:
         """Validate synchronously, then schedule async bring-up. Returns the provisioning
-        ``Environment`` (the route answers ``202`` + ``Location``)."""
+        ``Environment`` (the route answers ``202`` + ``Location``). ``managed_by`` is the client
+        recorded as the env's manager, for good; None records none."""
         require_repo_format(repo)
         self._require_whitelisted(repo)
         self._capacity.check_admission()
 
         env_id = naming.new_env_id(repo)
-        self._meta.write(new_metadata(env_id, repo, EnvOp.create))
+        self._meta.write(new_metadata(env_id, repo, EnvOp.create, managed_by=managed_by))
         self._meta.record_recent(repo)
         self._reconciler.reconcile(env_id)  # best-effort: publish the env's new state
         env = self._require_env(env_id)  # snapshot before the async bring-up mutates state
