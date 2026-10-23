@@ -22,6 +22,7 @@ import {
   HIDDEN_LIST_CONTEXT_KEY,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
+  OPEN_ENVIRONMENT_COMMAND_ID,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
@@ -59,6 +60,7 @@ import {
   environmentContextValue,
 } from '../lib/env-actions';
 import type { OpenActions } from '../lib/env-actions';
+import { rowVerbs } from '../lib/env-pick';
 import type { SessionRow } from '../lib/sessions';
 import {
   SESSION_ATTACH_TOKEN,
@@ -267,6 +269,7 @@ test('contributes the title verbs, the credential commands and the row verbs', (
       OPEN_HELP_COMMAND_ID,
       SHOW_HIDDEN_LIST_COMMAND_ID,
       SHOW_DEFAULT_LIST_COMMAND_ID,
+      OPEN_ENVIRONMENT_COMMAND_ID,
       ENROLL_MACHINE_COMMAND_ID,
       ENTER_CREDENTIAL_COMMAND_ID,
       CLEAR_CREDENTIAL_COMMAND_ID,
@@ -498,6 +501,12 @@ test('the palette offers each verb only where it can work', () => {
   assert.deepStrictEqual(manifest.contributes.menus.commandPalette, [
     {
       command: CREATE_ENVIRONMENT_COMMAND_ID,
+      when: CREDENTIAL_STATE_CONTEXT_KEY + ' == ready',
+    },
+    // The pick lists the fleet the window holds, which a window with no working credential holds
+    // none of.
+    {
+      command: OPEN_ENVIRONMENT_COMMAND_ID,
       when: CREDENTIAL_STATE_CONTEXT_KEY + ' == ready',
     },
     { command: CLEAR_CREDENTIAL_COMMAND_ID, when: CREDENTIAL_STATE_CONTEXT_KEY + ' != none' },
@@ -1046,6 +1055,72 @@ test('no clause matches a token inside a longer word', () => {
     buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' ' + TUNNEL_OPEN_NEW_TOKEN),
     [OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID]
   );
+});
+
+// R6: the pick is a palette command, named as the requirement names it, and the view's title
+// carries no button for it.
+test('Open Environment is a palette command and no title action', () => {
+  const contributed = (manifest.contributes.commands || []).find(
+    (entry) => entry.command === OPEN_ENVIRONMENT_COMMAND_ID
+  );
+  assert.strictEqual(contributed && contributed.title, 'KubeCoder: Open Environment…');
+  assert.ok(
+    !manifest.contributes.menus['view/title'].some(
+      (entry) => entry.command === OPEN_ENVIRONMENT_COMMAND_ID
+    ),
+    'the pick is a title action'
+  );
+});
+
+// D232 for the pick's second step, matched by the host: the verbs it offers on an environment are
+// exactly the buttons and menu entries the manifest's raw clauses draw on that environment's row,
+// in the row's order, each labelled with the title the row's tooltip or menu entry reads.
+test('the pick offers the verbs the host draws on the row, under their titles', () => {
+  const titles = new Map(
+    (manifest.contributes.commands || []).map((entry) => [entry.command, entry.title])
+  );
+  const statuses: EnvStatus[] = [
+    'provisioning',
+    'running',
+    'stopping',
+    'stopped',
+    'starting',
+    'deleting',
+    'error',
+  ];
+  const opens: OpenActions[] = [
+    OPEN_ON,
+    { ssh: false, tunnel: true },
+    { ssh: true, tunnel: false },
+    { ...OPEN_ON, attachedOver: 'ssh' },
+    { ...OPEN_ON, attachedOver: 'tunnel' },
+  ];
+  for (const status of statuses) {
+    for (const samba of [true, false]) {
+      for (const open of opens) {
+        const base = environment({ status });
+        const env: Environment = {
+          ...base,
+          capabilities: {
+            ...base.capabilities,
+            sshd: { enabled: true },
+            codeTunnel: { enabled: true },
+            samba: { enabled: samba },
+          },
+        };
+        const verbs = rowVerbs(env, open);
+        const name = status + (samba ? '' : ', no share') + ', ' + JSON.stringify(open);
+        assert.deepStrictEqual(
+          verbs.map((verb) => verb.command),
+          buttonsOn(ENVIRONMENTS_VIEW_ID, environmentContextValue(env, open)),
+          name
+        );
+        for (const verb of verbs) {
+          assert.strictEqual(verb.label, titles.get(verb.command), name + ': ' + verb.command);
+        }
+      }
+    }
+  }
 });
 
 // A session as the controller's unified list carries one. `mode` and `state` are what the attach

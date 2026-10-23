@@ -51,6 +51,20 @@ export const SSH_OPEN_NEW_TOKEN = 'sshNew';
 export const TUNNEL_OPEN_TOKEN = 'tunnelHere';
 export const TUNNEL_OPEN_NEW_TOKEN = 'tunnelNew';
 
+export type OpenToken =
+  | typeof SSH_OPEN_TOKEN
+  | typeof SSH_OPEN_NEW_TOKEN
+  | typeof TUNNEL_OPEN_TOKEN
+  | typeof TUNNEL_OPEN_NEW_TOKEN;
+
+// Every token an environment row's `contextValue` can carry after its kind marker: one per verb.
+export type RowToken =
+  | OpenToken
+  | LifecycleVerb
+  | typeof CREATE_SESSION_TOKEN
+  | typeof SAMBA_TOKEN
+  | ContextMenuVerb;
+
 // What a row may offer beyond its status: R19's two visibility settings as they stand, and the
 // transport this window is attached to THIS environment over (R22), where it is attached to it at
 // all.
@@ -80,11 +94,11 @@ export interface OpenActions {
 // act on — a down sshd gives a press that says so, a tunnel that is not `active` gives a press
 // that starts one — because hiding a button on a transport that is merely down would make the row
 // flicker as environments come and go.
-export function openTokens(env: Environment, open: OpenActions): string[] {
+export function openTokens(env: Environment, open: OpenActions): OpenToken[] {
   if (env.status !== 'running') {
     return [];
   }
-  const tokens: string[] = [];
+  const tokens: OpenToken[] = [];
   if (open.ssh && env.capabilities.sshd.enabled && open.attachedOver !== 'ssh') {
     tokens.push(SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN);
   }
@@ -217,15 +231,11 @@ function instruct(what: string): ShareAccess {
   };
 }
 
-// The row's `contextValue`: the kind marker every environment row carries, then one token per
-// verb the row offers. The host matches it against the `when` clauses views.ts builds, so a token
-// that is absent takes its button off the row — silently, with no disabled ghost button.
-export function environmentContextValue(env: Environment, open: OpenActions): string {
-  const tokens: string[] = [
-    ENVIRONMENT_ROW_CONTEXT,
-    ...openTokens(env, open),
-    ...lifecycleSlot(env.status),
-  ];
+// One token per verb the row offers, in the order the row carries them: the inline slots left to
+// right, then the context menu (vscode-desktop/docs/row-actions.md). The row's `contextValue` is
+// built from these, and so is the "Open environment…" pick's second step (lib/env-pick.ts).
+export function environmentRowTokens(env: Environment, open: OpenActions): RowToken[] {
+  const tokens: RowToken[] = [...openTokens(env, open), ...lifecycleSlot(env.status)];
   if (env.status === 'running') {
     tokens.push(CREATE_SESSION_TOKEN);
   }
@@ -233,7 +243,14 @@ export function environmentContextValue(env: Environment, open: OpenActions): st
     tokens.push(SAMBA_TOKEN);
   }
   tokens.push(...contextMenuVerbs(env.status));
-  return tokens.join(' ');
+  return tokens;
+}
+
+// The row's `contextValue`: the kind marker every environment row carries, then its tokens. The
+// host matches it against the `when` clauses views.ts builds, so a token that is absent takes its
+// button off the row — silently, with no disabled ghost button.
+export function environmentContextValue(env: Environment, open: OpenActions): string {
+  return [ENVIRONMENT_ROW_CONTEXT, ...environmentRowTokens(env, open)].join(' ');
 }
 
 // A modal confirmation, as the host takes one: the headline, the body under it and the one label

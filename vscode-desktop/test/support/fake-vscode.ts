@@ -84,11 +84,12 @@ export interface RecordedQuickPick {
   accept(item?: unknown): void;
 }
 
-// One `showQuickPick` call — the launch-folder picker. Unlike the streaming `createQuickPick`
-// above this one is a single question over a settled list, so what is recorded is the list it was
-// asked over and the options it was framed with.
+// One `showQuickPick` call — the launch-folder picker, and both steps of the environment pick.
+// Unlike the streaming `createQuickPick` above this one is a single question over a settled list,
+// so what is recorded is the list it was asked over and the options it was framed with. `kind` is
+// the host's QuickPickItemKind: a separator is -1.
 export interface RecordedQuickPickPrompt {
-  items: readonly { label: string }[];
+  items: readonly { label: string; kind?: number; description?: string }[];
   options?: { title?: string; placeHolder?: string };
 }
 
@@ -606,8 +607,8 @@ export function createFakeVscode(host: FakeHost): unknown {
         host.quickPicks.push(picker);
         return picker;
       },
-      // The launch-folder picker's one question. The answer is scripted by INDEX into the list the
-      // extension composed, so a test names the row the operator tapped rather than restating it.
+      // One settled question. The answer is scripted by INDEX into the list the extension
+      // composed, so a test names the row the operator tapped rather than restating it.
       showQuickPick<T extends { label: string }>(
         items: readonly T[],
         options?: { title?: string; placeHolder?: string }
@@ -742,6 +743,7 @@ export function createFakeVscode(host: FakeHost): unknown {
     // as a notification rather than in the window's title bar.
     ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    QuickPickItemKind: { Separator: -1, Default: 0 },
     env: {
       clipboard: {
         writeText(text: string): Promise<void> {
@@ -774,8 +776,9 @@ export function createFakeVscode(host: FakeHost): unknown {
       // Every command this extension executes is recorded in order, and two of them on channels of
       // their own besides: `setContext` publishes the key the manifest's `when` clauses read, and
       // `vscode.openFolder` is the open verbs' whole mechanism. The cross-extension attach (R27)
-      // is neither — it is read off the ordered recording.
-      executeCommand(command: string, ...args: unknown[]): Promise<undefined> {
+      // is neither — it is read off the ordered recording. A command this extension registered
+      // runs its own callback, as the host's one registry runs it, and the call settles with it.
+      executeCommand(command: string, ...args: unknown[]): Promise<unknown> {
         host.executions.push({ command, args });
         if (command === 'setContext') {
           host.contexts.push({ key: args[0] as string, value: args[1] });
@@ -791,6 +794,12 @@ export function createFakeVscode(host: FakeHost): unknown {
         // the cross-extension attach can meet on the way out (R27).
         if (host.executionErrors.has(command)) {
           return Promise.reject(host.executionErrors.get(command));
+        }
+        const registered = host.commands.find(
+          (entry) => entry.id === command && entry.disposals === 0
+        );
+        if (registered !== undefined) {
+          return Promise.resolve(registered.callback(...args));
         }
         return Promise.resolve(undefined);
       },

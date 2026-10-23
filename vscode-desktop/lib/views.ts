@@ -47,6 +47,10 @@ export const OPEN_HELP_COMMAND_ID = COMMAND_PREFIX + 'openHelp';
 export const SHOW_HIDDEN_LIST_COMMAND_ID = COMMAND_PREFIX + 'showHiddenEnvironments';
 export const SHOW_DEFAULT_LIST_COMMAND_ID = COMMAND_PREFIX + 'showDefaultEnvironments';
 
+// "Open environment…" (lib/env-pick.ts): a palette command, gated on a ready credential as create
+// is, that reaches every environment the window holds — the ones the default list hides included.
+export const OPEN_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'openEnvironment';
+
 // The settings section and the keys in it. The controller this window talks to: one controller,
 // one fleet (R4) — no per-window override, which is what the manifest's `application` scope on the
 // key states.

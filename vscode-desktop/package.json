@@ -105,6 +105,10 @@
         "icon": "$(arrow-left)"
       },
       {
+        "command": "kubecoderDesktop.openEnvironment",
+        "title": "KubeCoder: Open Environment…"
+      },
+      {
         "command": "kubecoderDesktop.enrollMachine",
         "title": "KubeCoder: Enroll This Machine"
       },
@@ -246,6 +250,10 @@
       "commandPalette": [
         {
           "command": "kubecoderDesktop.createEnvironment",
+          "when": "kubecoderDesktop.credentialState == ready"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironment",
           "when": "kubecoderDesktop.credentialState == ready"
         },
         {

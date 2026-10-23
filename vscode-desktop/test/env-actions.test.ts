@@ -9,6 +9,7 @@ import {
   confirmation,
   contextMenuVerbs,
   environmentContextValue,
+  environmentRowTokens,
   lifecycleSlot,
   openTokens,
   sambaHost,
@@ -140,6 +141,38 @@ test('the context value leads with the row kind and carries the slot', () => {
     environmentContextValue(environment({ status: 'deleting' }), OPEN_ON),
     ENVIRONMENT_ROW_CONTEXT + ' delete'
   );
+});
+
+// The tokens the "Open environment…" pick reads a row's verbs off are the context value's own,
+// after its kind marker.
+test('the row tokens are the context value after its kind marker', () => {
+  const statuses: EnvStatus[] = [
+    'provisioning',
+    'running',
+    'stopping',
+    'stopped',
+    'starting',
+    'deleting',
+    'error',
+  ];
+  for (const status of statuses) {
+    const env = composing({ sshd: true, codeTunnel: true }, environment({ status }));
+    assert.strictEqual(
+      environmentContextValue(env, OPEN_ON),
+      [ENVIRONMENT_ROW_CONTEXT, ...environmentRowTokens(env, OPEN_ON)].join(' '),
+      status
+    );
+  }
+  assert.deepStrictEqual(environmentRowTokens(composing({ sshd: true }), OPEN_ON), [
+    SSH_OPEN_TOKEN,
+    SSH_OPEN_NEW_TOKEN,
+    'stop',
+    CREATE_SESSION_TOKEN,
+    'samba',
+    'restart',
+    'delete',
+    'rename',
+  ]);
 });
 
 // The Samba token rides the same three gates the hover's SMB line runs, so the button and the line

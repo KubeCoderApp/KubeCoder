@@ -19,6 +19,7 @@ import {
   HIDDEN_LIST_CONTEXT_KEY,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
+  OPEN_ENVIRONMENT_COMMAND_ID,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
@@ -90,6 +91,7 @@ import { FleetStore, applyFrame, displayName } from './lib/fleet';
 import type { FleetChange } from './lib/fleet';
 import { environmentList, managingClient } from './lib/env-list';
 import type { EnvironmentList } from './lib/env-list';
+import { environmentPicks, rowVerbs } from './lib/env-pick';
 import {
   ENV_ROW_SCHEME,
   environmentResourceUri,
@@ -1232,6 +1234,48 @@ async function runCreateEnvironment(access: ControllerAccess): Promise<void> {
   }
 }
 
+// The "Open environment…" pick's two steps, as the host takes them (lib/env-pick.ts). A separator
+// carries no environment and the host never answers with one.
+type EnvironmentPickItem = vscode.QuickPickItem & { environment?: Environment };
+type RowVerbItem = vscode.QuickPickItem & { command: string };
+
+// "Open environment…" (R6): pick any environment the window holds, then one of the verbs its row
+// offers. The first step lists the fleet as it stood when the pick opened; the second is read off
+// the environment as the fleet holds it once one is picked. The chosen verb runs the very command
+// the row's button runs, handed the environment as a press hands it the row, so it re-reads it,
+// re-checks its slot and confirms exactly as the button does.
+async function runOpenEnvironment(
+  fleet: FleetStore,
+  openActions: (env: Environment) => OpenActions
+): Promise<void> {
+  const picked = await vscode.window.showQuickPick<EnvironmentPickItem>(
+    environmentPicks(fleet.list()).map((pick) =>
+      pick.kind === 'separator'
+        ? { label: pick.label, kind: vscode.QuickPickItemKind.Separator }
+        : { label: pick.label, description: pick.description, environment: pick.environment }
+    ),
+    { title: 'Open an environment', placeHolder: 'Pick an environment, or type to filter' }
+  );
+  if (picked === undefined || picked.environment === undefined) {
+    return;
+  }
+  const env = resolveEnvironment(fleet, picked.environment);
+  if (env === undefined) {
+    return;
+  }
+  const verb = await vscode.window.showQuickPick<RowVerbItem>(
+    rowVerbs(env, openActions(env)).map((entry) => ({
+      label: entry.label,
+      command: entry.command,
+    })),
+    { title: displayName(env), placeHolder: 'Pick what to do with ' + displayName(env) }
+  );
+  if (verb === undefined) {
+    return;
+  }
+  await vscode.commands.executeCommand(verb.command, env);
+}
+
 // The button label each lifecycle verb wears, which is what a press that arrived too late names
 // back to the operator.
 const LIFECYCLE_LABELS: Record<LifecycleVerb, string> = {
@@ -1970,6 +2014,14 @@ export function activate(context: vscode.ExtensionContext): void {
     systemClock
   );
 
+  // Which open buttons a row may carry, as the settings and this window's attachment stand at the
+  // moment it is read (R17-R19, R22): what the tree renders a row with, and what the "Open
+  // environment…" pick reads the picked environment's verbs off.
+  const openActions = (environment: Environment): OpenActions => ({
+    ...openSettings(),
+    attachedOver: attached.transportFor(environment.envId),
+  });
+
   const tree = new FleetTree(
     // `timers` is initialized further down and this closure only ever runs from a fleet change,
     // which cannot precede it.
@@ -1992,10 +2044,7 @@ export function activate(context: vscode.ExtensionContext): void {
       capacity.refresh();
       attached.refresh(tree.fleet.list());
     },
-    (environment) => ({
-      ...openSettings(),
-      attachedOver: attached.transportFor(environment.envId),
-    }),
+    openActions,
     (envId) => attached.transportFor(envId) !== undefined,
     // `environments` is created further down, and this closure only ever runs from a fleet change
     // or a press, neither of which can precede it.
@@ -2092,6 +2141,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(OPEN_HELP_COMMAND_ID, () => runOpenHelp()),
     vscode.commands.registerCommand(SHOW_HIDDEN_LIST_COMMAND_ID, () => tree.showHidden(true)),
     vscode.commands.registerCommand(SHOW_DEFAULT_LIST_COMMAND_ID, () => tree.showHidden(false)),
+    vscode.commands.registerCommand(OPEN_ENVIRONMENT_COMMAND_ID, () =>
+      runOpenEnvironment(tree.fleet, openActions)
+    ),
     vscode.commands.registerCommand(ENROLL_MACHINE_COMMAND_ID, () => access.enrollMachine()),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),

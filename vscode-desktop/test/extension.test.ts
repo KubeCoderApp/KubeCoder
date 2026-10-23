@@ -31,6 +31,7 @@ import {
   HIDDEN_LIST_CONTEXT_KEY,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
+  OPEN_ENVIRONMENT_COMMAND_ID,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
@@ -110,6 +111,7 @@ test('activation registers every contributed command', async () => {
         OPEN_HELP_COMMAND_ID,
         SHOW_HIDDEN_LIST_COMMAND_ID,
         SHOW_DEFAULT_LIST_COMMAND_ID,
+        OPEN_ENVIRONMENT_COMMAND_ID,
         ENROLL_MACHINE_COMMAND_ID,
         ENTER_CREDENTIAL_COMMAND_ID,
         CLEAR_CREDENTIAL_COMMAND_ID,
@@ -154,7 +156,7 @@ test('every registration is disposed with the extension context', async () => {
       harness.host.commands.map((entry) => entry.disposals),
       harness.host.commands.map(() => 1)
     );
-    assert.strictEqual(harness.host.commands.length, 25);
+    assert.strictEqual(harness.host.commands.length, 26);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -1591,6 +1593,195 @@ test('a managed row carries the M badge and names its client, beside the attache
   }
 });
 
+// --- "Open environment…" (R6) --------------------------------------------------------------
+
+// What one step of the pick showed: a separator as `-- <label>`, an item as `<label>` and, where
+// it carries one, ` (<description>)`.
+function promptShown(harness: Harness, index: number): string[] {
+  const prompt = harness.host.quickPickPrompts[index];
+  assert.ok(prompt !== undefined, 'step ' + (index + 1) + ' was not shown');
+  return prompt.items.map((item) =>
+    item.kind === -1
+      ? '-- ' + item.label
+      : item.label + (item.description === undefined ? '' : ' (' + item.description + ')')
+  );
+}
+
+// V06: every environment the window holds — the ones the default list hides included — under the
+// three separators, natural order within each, each item showing its status. Dismissing it does
+// nothing further.
+test('Open Environment lists the whole fleet under running, stopped and managed', async () => {
+  const harness = await splitHarness();
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+
+    assert.strictEqual(harness.host.quickPickPrompts.length, 1);
+    assert.deepStrictEqual(promptShown(harness, 0), [
+      '-- running',
+      'KubeCoder-2 (running)',
+      'KubeCoder-10 (running)',
+      '-- stopped',
+      'KubeCoder-3 (stopped)',
+      '-- managed',
+      'KubeCoder-1 (running)',
+      'KubeCoder-20 (stopped)',
+      'pilot-1 (error)',
+    ]);
+    assert.deepStrictEqual(harness.host.quickPickPrompts[0].options, {
+      title: 'Open an environment',
+      placeHolder: 'Pick an environment, or type to filter',
+    });
+    // The pick leaves the view on the list it was showing.
+    assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
+    assert.deepStrictEqual(verbCalls(harness), []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The second step is the picked environment's row verbs, and the one chosen runs the command the
+// row's button runs: a cleanly stopped environment — hidden from the default list — started from
+// the pick posts the same `start` its row's button does.
+test('a picked environment offers its row verbs, and the verb runs the row command', async () => {
+  const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })], {
+    quickPickAnswers: [1, 0],
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+
+    assert.deepStrictEqual(promptShown(harness, 0), ['-- stopped', 'alpha (stopped)']);
+    assert.deepStrictEqual(promptShown(harness, 1), [
+      'Start Environment',
+      'Reset',
+      'Delete',
+      'Rename',
+    ]);
+    assert.deepStrictEqual(harness.host.quickPickPrompts[1].options, {
+      title: 'alpha',
+      placeHolder: 'Pick what to do with alpha',
+    });
+    const ran = harness.host.executions.filter(
+      (execution) => execution.command === START_ENVIRONMENT_COMMAND_ID
+    );
+    assert.strictEqual(ran.length, 1);
+    assert.strictEqual((ran[0].args[0] as Environment).envId, 'env-a');
+    assert.deepStrictEqual(verbCalls(harness), [
+      { method: 'POST', url: '/environments/env-a/start', body: undefined },
+    ]);
+    assert.deepStrictEqual(harness.host.warnings, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A destructive verb confirms from the pick exactly as from the row's menu: a dismissed modal
+// deletes nothing, an answered one deletes.
+test('a destructive verb picked confirms as the row does', async () => {
+  const harness = await fleetHarness([shareable()], {
+    quickPickAnswers: [1, 4, 1, 4],
+    warningAnswers: [undefined, 'Delete'],
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    assert.deepStrictEqual(promptShown(harness, 1), [
+      'Stop Environment',
+      'Create Session',
+      'Open Files over SMB',
+      'Restart',
+      'Delete',
+      'Rename',
+    ]);
+    assert.strictEqual(harness.host.warnings.length, 1);
+    assert.deepStrictEqual(verbCalls(harness), []);
+
+    await harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    assert.strictEqual(harness.host.warnings.length, 2);
+    const raised = harness.host.warnings[1];
+    assert.strictEqual(raised.message, 'Delete alpha?');
+    assert.strictEqual(raised.modal, true);
+    assert.deepStrictEqual(verbCalls(harness), [
+      { method: 'DELETE', url: '/environments/env-a', body: undefined },
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Dismissing either step runs nothing.
+test('a dismissed pick runs nothing', async () => {
+  const harness = await fleetHarness([shareable()], { quickPickAnswers: [undefined, 1] });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    assert.strictEqual(harness.host.quickPickPrompts.length, 1);
+
+    await harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    assert.strictEqual(harness.host.quickPickPrompts.length, 3);
+
+    assert.deepStrictEqual(
+      harness.host.executions.filter((execution) => execution.command !== 'setContext'),
+      []
+    );
+    assert.deepStrictEqual(verbCalls(harness), []);
+    assert.deepStrictEqual(harness.host.warnings, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The open pairs follow the settings and this window's attachment as the row's do: the pair the
+// window is attached over comes off, the other stays and opens the folder its redirect names.
+test('the pick offers the open pairs the row carries, and opens over them', async () => {
+  const harness = await openHarness([connectable()], { quickPickAnswers: [1, 0] });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    assert.deepStrictEqual(promptShown(harness, 1).slice(0, 5), [
+      'Open over SSH',
+      'Open over SSH in a New Window',
+      'Open over the Tunnel',
+      'Open over the Tunnel in a New Window',
+      'Stop Environment',
+    ]);
+    assert.strictEqual(harness.host.openedFolders.length, 1);
+    assert.strictEqual(harness.host.openedFolders[0].forceNewWindow, false);
+  } finally {
+    await harness.close();
+  }
+
+  const attached = await openHarness([connectable()], {
+    workspaceAuthority: 'ssh-remote+ubuntu@env-a.home',
+    quickPickAnswers: [1, undefined],
+  });
+  try {
+    await waitFor(
+      () => decorationFor(attached.host, ENV_ROW_SCHEME + ':/env-a') !== undefined,
+      'the attachment to resolve'
+    );
+    await attached.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    assert.deepStrictEqual(promptShown(attached, 1).slice(0, 3), [
+      'Open over the Tunnel',
+      'Open over the Tunnel in a New Window',
+      'Stop Environment',
+    ]);
+  } finally {
+    await attached.close();
+  }
+
+  const settingOff = await openHarness([connectable()], {
+    settings: { 'kubecoderDesktop.showTunnelActions': false },
+    quickPickAnswers: [1, undefined],
+  });
+  try {
+    await settingOff.invoke(OPEN_ENVIRONMENT_COMMAND_ID);
+    assert.deepStrictEqual(promptShown(settingOff, 1).slice(0, 3), [
+      'Open over SSH',
+      'Open over SSH in a New Window',
+      'Stop Environment',
+    ]);
+  } finally {
+    await settingOff.close();
+  }
+});
+
 // R24: an environment opens on its sessions. The row is the session's title, the folder rides it
 // in the TUI's display form (D087), and the icon is the sparkle the in-pod extension gives the
 // same session's terminal panel.
@@ -2612,6 +2803,7 @@ async function fleetHarness(
     shareCheckExit?: number;
     shareCheckStartError?: string;
     holdShareCheck?: boolean;
+    quickPickAnswers?: Array<number | undefined>;
   }
 ): Promise<Harness> {
   const harness = await startHarness({
@@ -2620,6 +2812,7 @@ async function fleetHarness(
     controller: (options && options.controller) || { status: 202, body: fleet[0] },
     warningAnswers: options && options.warningAnswers,
     inputBoxAnswers: options && options.inputBoxAnswers,
+    quickPickAnswers: options && options.quickPickAnswers,
     openExternalAnswers: options && options.openExternalAnswers,
     platform: options && options.platform,
     settings: options && options.settings,
@@ -3353,12 +3546,14 @@ async function openHarness(
     workspaceAuthority?: string;
     settings?: Record<string, unknown>;
     routes?: Record<string, FakeRoute>;
+    quickPickAnswers?: Array<number | undefined>;
   }
 ): Promise<Harness> {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
     workspaceAuthority: options && options.workspaceAuthority,
     settings: options && options.settings,
+    quickPickAnswers: options && options.quickPickAnswers,
     routes: {
       '/environments': { status: 200, body: { items: fleet } },
       [SSH_OPEN_PATH]: { status: 307, body: '', headers: { location: SSH_DEEP_LINK } },
