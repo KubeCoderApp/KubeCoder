@@ -95,6 +95,10 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
   [`docs/conventions/toolchain-scope.md`](docs/conventions/toolchain-scope.md) draws that line —
   read it before deciding a sentence is exempt.
 - **Testability is critical.** A feature without a test is incomplete.
+- **Fail-safe over CLI internals.** A fix around Claude Code's CLI or stream-json behaviour takes the
+  blunt robust option — over-wait, never drop data — over one keyed on an undocumented flag, a field
+  read out of the bundle, or a status text whose meaning varies by code path; a small delay is an
+  accepted cost. Present the precise option as the alternative, not the default.
 
 ## Conventions
 
