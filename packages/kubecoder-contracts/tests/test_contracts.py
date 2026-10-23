@@ -224,11 +224,25 @@ def test_create_environment_request_managed_is_an_optional_boolean_naming_no_cli
     # principal. An omitted `managed` is `false`, and the dump every client sends carries it.
     bare = CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA"})
     assert bare.managed is False
-    assert bare.model_dump(by_alias=True) == {"repo": "pvginkel/DA", "managed": False}
+    assert bare.model_dump(by_alias=True) == {"repo": "pvginkel/DA", "managed": False, "name": None}
     assert CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA", "managed": True}).managed
     for smuggled in ({"managedBy": "pilot"}, {"client": "pilot"}):
         with pytest.raises(ValidationError):
             CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA", **smuggled})
+
+
+def test_create_environment_request_name_is_an_optional_string() -> None:
+    # Slice 250 (R12): absent or null is no name, and the dump every client sends carries the key.
+    # The controller applies the rename's rules — the model trims and refuses nothing.
+    assert CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA"}).name is None
+    assert (
+        CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA", "name": None}).name is None
+    )
+    named = CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA", "name": " Spike "})
+    assert named.name == " Spike "
+    assert named.model_dump(by_alias=True)["name"] == " Spike "
+    with pytest.raises(ValidationError):
+        CreateEnvironmentRequest.model_validate({"repo": "pvginkel/DA", "name": 7})
 
 
 def test_environment_mode_is_required_and_closed() -> None:

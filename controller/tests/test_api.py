@@ -751,6 +751,65 @@ def test_the_fleet_list_filters_on_the_manager_after_normalising_the_name(
     assert ids("?managedBy=pilo") == set()
 
 
+# --- a display name at create (slice 250) -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sent", "stored"),
+    [(" Pilot · Spike ", "Pilot · Spike"), (None, None), ("   ", None)],
+    ids=["named", "null", "blank"],
+)
+def test_a_create_names_the_env_from_its_first_response(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    sent: str | None,
+    stored: str | None,
+) -> None:
+    client, context = _client_ctx(config, settings, metadata_store)
+    resp = client.post(
+        "/environments", headers=AUTH, json={"repo": "pvginkel/NewThing", "name": sent}
+    )
+    assert resp.status_code == 202
+    assert resp.json()["name"] == stored
+    assert context.metadata_store.read(resp.json()["envId"]).name == stored
+
+
+@pytest.mark.parametrize(
+    ("name", "status", "problem"),
+    [
+        ("x" * 65, 422, "validation-error"),
+        ("tab\there", 422, "validation-error"),
+        (" TAKEN ", 409, "name-conflict"),
+        ("PVGINKEL-A-000002", 409, "name-conflict"),
+    ],
+)
+def test_a_create_refused_on_its_name_creates_nothing(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    name: str,
+    status: int,
+    problem: str,
+) -> None:
+    write_env(metadata_store, "pvginkel-a-000001", "pvginkel/A", op=EnvOp.stop)
+    metadata_store.set_name("pvginkel-a-000001", "taken")
+    write_env(metadata_store, "pvginkel-a-000002", "pvginkel/A", op=EnvOp.stop)
+    client, context = _client_ctx(config, settings, metadata_store)
+
+    resp = client.post(
+        "/environments", headers=AUTH, json={"repo": "pvginkel/NewThing", "name": name}
+    )
+
+    assert resp.status_code == status
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    assert resp.json()["type"] == problem
+    assert sorted(context.metadata_store.list_env_ids()) == [
+        "pvginkel-a-000001",
+        "pvginkel-a-000002",
+    ]
+
+
 # --- CT-02: pydantic RequestValidationError → problem+json (TS-CT-02) -------------------
 
 

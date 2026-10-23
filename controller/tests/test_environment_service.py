@@ -3945,3 +3945,99 @@ def test_the_manager_survives_restart_stop_start_rename_and_reset(tmp_path: Path
 
     assert h.meta.read(env_id).managed_by == "pilot"
     assert h.store.get(env_id).managed_by == "pilot"
+
+
+# --- a display name at create (slice 250) --------------------------------------------------
+
+
+def _dev_env_vars(h: Harness, env_id: str) -> dict[str, dict]:
+    return {var["name"]: var for var in _pod_containers(h, env_id)["dev"]["env"]}
+
+
+def test_create_records_the_trimmed_name_from_the_first_write_and_the_pod_gets_it(
+    tmp_path: Path,
+) -> None:
+    # V12: the name is on the record and the provisioning snapshot the route answers with, and the
+    # first bring-up hands it to the pod as a rename's name would be.
+    h = _harness(tmp_path)
+
+    env = h.service.create(REPO, name="  Pilot · Spike  ")
+
+    assert env.name == "Pilot · Spike"
+    assert h.meta.read(env.env_id).name == "Pilot · Spike"
+    assert _dev_env_vars(h, env.env_id)["KUBECODER_ENVIRONMENT_NAME"]["value"] == "Pilot · Spike"
+    assert h.service.create(REPO, name="y" * 64).name == "y" * 64  # the rename's boundary
+
+
+@pytest.mark.parametrize("name", [None, "", "   "], ids=["none", "empty", "blank"])
+def test_create_with_no_name_or_a_blank_one_records_none(tmp_path: Path, name: str | None) -> None:
+    h = _harness(tmp_path)
+
+    env = h.service.create(REPO, name=name)
+
+    assert env.name is None
+    assert h.meta.read(env.env_id).name is None
+    assert "KUBECODER_ENVIRONMENT_NAME" not in _dev_env_vars(h, env.env_id)
+
+
+@pytest.mark.parametrize("name", ["x" * 65, "line\nbreak", "tab\there"])
+def test_create_refuses_a_name_the_rename_refuses_and_creates_nothing(
+    tmp_path: Path, name: str
+) -> None:
+    h = _harness(tmp_path)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.create(REPO, name=name)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == "validation-error"
+    assert h.meta.list_env_ids() == []
+    assert h.core.pods_named == {}
+
+
+@pytest.mark.parametrize("name", ["SHARED", " shared ", "PVGINKEL-UNNAMED-ABCDEF"])
+def test_create_refuses_a_name_another_env_displays_and_creates_nothing(
+    tmp_path: Path, name: str
+) -> None:
+    # V12: the label is the other env's name, given at create here, or its env-id when it has none;
+    # the match is case-insensitive.
+    h = _harness(tmp_path)
+    named = h.service.create(REPO, name="Shared").env_id
+    h.meta.write(new_metadata("pvginkel-unnamed-abcdef", REPO, EnvOp.stop))
+    before = set(h.meta.list_env_ids())
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.create(REPO, name=name)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "name-conflict"
+    assert set(h.meta.list_env_ids()) == before
+    assert set(h.core.pods_named) == {named}
+
+
+def test_create_checks_the_name_after_the_repo_and_before_the_whitelist_and_admission(
+    tmp_path: Path,
+) -> None:
+    # The validation order controller-api.md states: repo format, name format, whitelist, name
+    # uniqueness, admission.
+    h = _harness(tmp_path)
+
+    def refusal(repo: str, name: str) -> tuple[str, str]:
+        with pytest.raises(ProblemException) as exc:
+            h.service.create(repo, name=name)
+        return exc.value.problem.type, exc.value.problem.title
+
+    assert refusal("not-a-repo", "x" * 65) == (
+        "validation-error",
+        "repo must be in 'owner/Name' form",
+    )
+    assert refusal("stranger/Repo", "x" * 65) == (
+        "validation-error",
+        "display name must be at most 64 characters",
+    )
+    # SAMPLE_CONFIG caps srvk8s4 at 2 envs; two provisioning envs fill it, one displaying "Taken".
+    h.meta.write(new_metadata("pvginkel-x0-aaaaaa", REPO, EnvOp.create, name="Taken"))
+    h.meta.write(new_metadata("pvginkel-x1-aaaaaa", REPO, EnvOp.create))
+    assert refusal("stranger/Repo", "taken")[0] == "namespace-not-whitelisted"
+    assert refusal(REPO, "taken")[0] == "name-conflict"
+    assert refusal(REPO, "free")[0] == "admission-blocked"

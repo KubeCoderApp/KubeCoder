@@ -98,6 +98,7 @@ export interface CodeTunnelCapability {
 export interface CreateEnvironmentRequest {
   repo: string;
   managed?: boolean;
+  name?: string | null;
 }
 
 /**

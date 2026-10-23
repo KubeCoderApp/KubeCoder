@@ -69,7 +69,7 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
 ```jsonc
 {
   "envId": "pvginkel-designassistant-a3efb1",  // <slug>-<6 hex>; slug = lower(namespace-project) (D027)
-  "name": null,                                // optional display name (D112); null when unset → callers fall back to envId. Set/cleared via POST .../rename
+  "name": null,                                // optional display name (D112); null when unset → callers fall back to envId. Given at create, set/cleared via POST .../rename
   "managedBy": "pilot",                        // the client that manages the env, set once at create; ALWAYS PRESENT, null when no client does. See below
   "repo": "pvginkel/DesignAssistant",          // the repo the manifest came from (the create reference)
   "ref": "develop",                            // branch from the manifest (D027) — NOT a create input
@@ -441,7 +441,8 @@ Request:
 ```jsonc
 {
   "repo": "pvginkel/DesignAssistant",   // "owner/Name" — required
-  "managed": false                      // optional, default false — true records the calling client as the env's manager
+  "managed": false,                     // optional, default false — true records the calling client as the env's manager
+  "name": null                          // optional — the env's display name; absent, null or blank: none
 }
 ```
 
@@ -450,6 +451,10 @@ Request:
   names no client and has no field that could: an unknown field is refused `422 validation-error`,
   with no env created. `false` or omitted records none. The route is operator-only, so the caller
   is always a named client.
+- **`name`** is the environment's display name from its first write, held to the
+  [rename](#post-environmentsenvidrename--set-or-clear-the-display-name-d112)'s rules: stored
+  **trimmed**, a blank one is no name, and the refusals are the rename's (validation steps 2 and 4
+  below). The `202` already carries it, and the pod receives it at the first bring-up.
 
 Query (optional): `wait`, `waitMs` — [the wait](#the-wait-query--holding-a-call-until-the-environment-is-there); the `Location`
 header is written before it, so a client that gives up on the call still holds the env-id.
@@ -457,8 +462,12 @@ header is written before it, so a client that gives up on the call still holds t
 Synchronous validation, in order; each refuses with **no env created**:
 1. **`422 validation-error`** iff `repo` is not `owner/Name` — empty owner, empty name, or a second
    `/`. This is the *request* check, not a manifest check.
-2. **`403 namespace-not-whitelisted`** iff the repo's owner is not a whitelisted namespace.
-3. **`409 admission-blocked`** ([D023](../../../KubeCoderSpecs/decisions.md#d023)), on either of two triggers. The target
+2. **`422 validation-error`** iff the trimmed `name` is longer than **64 characters** or is not
+   `str.isprintable()` (a newline, tab or other control character).
+3. **`403 namespace-not-whitelisted`** iff the repo's owner is not a whitelisted namespace.
+4. **`409 name-conflict`** iff the trimmed `name` casefold-matches another env's display label (its
+   `name` if set, else its `envId`).
+5. **`409 admission-blocked`** ([D023](../../../KubeCoderSpecs/decisions.md#d023)), on either of two triggers. The target
    node's counted environments have reached its configured `maxEnvironments` — a per-node **count**
    cap, not a memory sum (env pods are composed with a 0 memory request, so the count is the only
    capacity governor — [D124](../../../KubeCoderSpecs/decisions.md#d124)); extensions `node`, `runningEnvironments`,

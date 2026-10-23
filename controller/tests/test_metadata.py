@@ -147,10 +147,12 @@ def test_op_set_at_does_not_leak_onto_the_wire_environment() -> None:
 # --- display name (slice 052, CT-01) ---------------------------------------------------
 
 
-def test_new_metadata_leaves_name_unset(tmp_path: Path) -> None:
-    # TS-01-04: name is always unset at create (new_metadata never sets it).
-    meta = new_metadata("e-1", "ns/Repo")
-    assert meta.name is None
+def test_new_metadata_records_the_name_it_is_handed_and_none_by_default(tmp_path: Path) -> None:
+    # TS-01-04, and slice 250's name at create: the record carries it from its first write.
+    assert new_metadata("e-1", "ns/Repo").name is None
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo", name="Spike"))
+    assert store.read("e-1").name == "Spike"
 
 
 def test_set_name_sets_trimmed_value(tmp_path: Path) -> None:

@@ -412,7 +412,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         # operator-only guard refused every env principal before this ran.
         managed_by = principal.name if body.managed else None
         env = await anyio.to_thread.run_sync(
-            lambda: context.env_service.create(body.repo, managed_by=managed_by)
+            lambda: context.env_service.create(body.repo, managed_by=managed_by, name=body.name)
         )
         response.headers["Location"] = f"/environments/{env.env_id}"
         return await hold_op(response, env.env_id, env, wait, wait_ms)

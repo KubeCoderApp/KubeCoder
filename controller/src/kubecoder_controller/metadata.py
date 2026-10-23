@@ -170,10 +170,10 @@ class EnvMetadata(BaseModel):
     # An old record's ``lastError`` object migrates into a one-element `error` list on read
     # (:meth:`_migrate_last_error`).
     issues: list[EnvIssue] = []
-    # The optional operator-set display name (slice 052). None when unset — the env falls back to
-    # its ``env_id`` everywhere. Always unset at create (``new_metadata`` never sets it); set or
-    # cleared via ``set_name``. An old ``metadata.json`` without the field loads cleanly
-    # (``extra="ignore"``).
+    # The optional display name (slice 052). None when unset — the env falls back to its ``env_id``
+    # everywhere. Given at create (``new_metadata``) or set and cleared via ``set_name``, trimmed
+    # and validated by ``rename_service`` either way. An old ``metadata.json`` without the field
+    # loads cleanly (``extra="ignore"``).
     name: str | None = None
     # THE MANAGING CLIENT (slice 250): the name of the client whose create call asked to manage this
     # env, in the controller's one spelling of a client name (``auth.normalize_client_name``); None
@@ -881,11 +881,22 @@ class MetadataStore:
 
 
 def new_metadata(
-    env_id: str, repo: str, op: EnvOp = EnvOp.create, *, managed_by: str | None = None
+    env_id: str,
+    repo: str,
+    op: EnvOp = EnvOp.create,
+    *,
+    managed_by: str | None = None,
+    name: str | None = None,
 ) -> EnvMetadata:
     now = datetime.now(UTC)
     return EnvMetadata(
-        env_id=env_id, repo=repo, op=op, created_at=now, op_set_at=now, managed_by=managed_by
+        env_id=env_id,
+        repo=repo,
+        op=op,
+        created_at=now,
+        op_set_at=now,
+        managed_by=managed_by,
+        name=name,
     )
 
 

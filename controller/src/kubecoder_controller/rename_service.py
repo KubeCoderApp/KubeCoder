@@ -56,6 +56,36 @@ def require_display_name(trimmed: str, what: str) -> None:
         )
 
 
+def normalize_display_name(raw: str) -> str | None:
+    """An env's display name as stored, from what a caller sent: trimmed, and ``None`` when that
+    leaves nothing — a blank name is no name. A non-blank one is held to
+    :func:`require_display_name`."""
+    trimmed = raw.strip()
+    if not trimmed:
+        return None
+    require_display_name(trimmed, "display name")
+    return trimmed
+
+
+def require_unique_label(meta: MetadataStore, env_id: str, name: str) -> None:
+    """Refuse ``409 name-conflict`` when ``name`` casefold-matches the display label (its name if
+    set, else its env_id) of any env but ``env_id``, the one being named: no two envs render the
+    same label."""
+    target = name.casefold()
+    for other_id in meta.list_env_ids():
+        if other_id == env_id:
+            continue
+        other = meta.read(other_id)
+        if other is None:
+            continue
+        if target == (other.name or other_id).casefold():
+            raise ProblemException(
+                409,
+                ProblemType.name_conflict,
+                "display name is already in use by another environment",
+            )
+
+
 class RenameService:
     def __init__(
         self,
@@ -80,11 +110,7 @@ class RenameService:
 
         Returns the post-persist ``Environment`` snapshot. The best-effort live push is a separate
         async step (:meth:`push`), driven by the route after this off-thread phase completes."""
-        trimmed = raw_name.strip()
-        clear = trimmed == ""
-
-        if not clear:
-            require_display_name(trimmed, "display name")
+        name = normalize_display_name(raw_name)
 
         meta = self._meta.read(env_id)
         if meta is None:
@@ -94,21 +120,21 @@ class RenameService:
         if env is not None and env.status == EnvStatus.deleting:
             raise ProblemException(409, ProblemType.conflict, "environment is deleting")
 
-        if not clear:
-            self._reject_collision(env_id, trimmed)
+        if name is not None:
+            require_unique_label(self._meta, env_id, name)
 
         # Persist (set or clear). A persist to the env's own current value is harmless — a
         # self-rename to the same name (or a clear when already unset) is a no-op but still
         # persist-idempotent, with no distinct status (A3). ``set_name`` raises ``KeyError`` if the
         # record vanished mid-rename (teardown race) → 404, since the env is gone.
         try:
-            self._meta.set_name(env_id, None if clear else trimmed)
+            self._meta.set_name(env_id, name)
         except KeyError as exc:
             raise ProblemException(
                 404, ProblemType.not_found, f"environment {env_id!r} not found"
             ) from exc
 
-        logger.info("env %s renamed to %r", env_id, None if clear else trimmed)
+        logger.info("env %s renamed to %r", env_id, name)
 
         renamed = self._store.get(env_id)
         if renamed is None:  # vanished after the persist — treat as gone
@@ -138,26 +164,6 @@ class RenameService:
             logger.warning("env %s live name push failed: %s", env_id, exc)
 
     # --- helpers -----------------------------------------------------------------------
-
-    def _reject_collision(self, env_id: str, trimmed: str) -> None:
-        """Refuse 409 ``ProblemType.name_conflict`` when ``trimmed`` casefold-matches another env's
-        display label (its name if set, else its env_id). Excludes the env being renamed so a
-        self-rename to the own current name never self-conflicts; a clear never reaches here (always
-        allowed)."""
-        target = trimmed.casefold()
-        for other_id in self._meta.list_env_ids():
-            if other_id == env_id:
-                continue
-            other = self._meta.read(other_id)
-            if other is None:
-                continue
-            label = other.name or other_id
-            if target == label.casefold():
-                raise ProblemException(
-                    409,
-                    ProblemType.name_conflict,
-                    "display name is already in use by another environment",
-                )
 
     def _resolve_running(self, env_id: str) -> tuple[str, str] | None:
         """(pod IP, control token) for a RUNNING env, or ``None`` when the push must be skipped.

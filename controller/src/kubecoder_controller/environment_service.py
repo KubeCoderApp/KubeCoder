@@ -91,6 +91,7 @@ from .podcomposer import (
     validate_primary_repo_path,
     validate_shared_repos,
 )
+from .rename_service import normalize_display_name, require_unique_label
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .tunnel_reservations import TunnelReservationService
@@ -214,16 +215,24 @@ class EnvironmentService:
 
     # --- create ------------------------------------------------------------------------
 
-    def create(self, repo: str, *, managed_by: str | None = None) -> Environment:
+    def create(
+        self, repo: str, *, managed_by: str | None = None, name: str | None = None
+    ) -> Environment:
         """Validate synchronously, then schedule async bring-up. Returns the provisioning
         ``Environment`` (the route answers ``202`` + ``Location``). ``managed_by`` is the client
-        recorded as the env's manager, for good; None records none."""
+        recorded as the env's manager, for good; None records none. ``name`` is the display name as
+        the caller sent it, held to the rename's rules; None or blank records none."""
         require_repo_format(repo)
+        display_name = None if name is None else normalize_display_name(name)
         self._require_whitelisted(repo)
+        env_id = naming.new_env_id(repo)
+        if display_name is not None:
+            require_unique_label(self._meta, env_id, display_name)
         self._capacity.check_admission()
 
-        env_id = naming.new_env_id(repo)
-        self._meta.write(new_metadata(env_id, repo, EnvOp.create, managed_by=managed_by))
+        self._meta.write(
+            new_metadata(env_id, repo, EnvOp.create, managed_by=managed_by, name=display_name)
+        )
         self._meta.record_recent(repo)
         self._reconciler.reconcile(env_id)  # best-effort: publish the env's new state
         env = self._require_env(env_id)  # snapshot before the async bring-up mutates state
@@ -726,10 +735,10 @@ class EnvironmentService:
                     return
 
                 control_token, self_action_token = self._resolve_tokens(env_id)
-                # The durable display name (slice 052): always unset at create, but a persisted
-                # name is delivered on every start/reset (create/start/reset share _bring_up), so
-                # read it fresh here. The record exists by bring-up time (written before any
-                # bring-up).
+                # The durable display name (slice 052), read fresh on every bring-up
+                # (create/start/reset share _bring_up): a name given at create or set by a rename
+                # since reaches the pod here. The record exists by bring-up time (written before
+                # any bring-up).
                 meta = self._meta.read(env_id)
                 name = meta.name if meta else None
                 # The facility images this pod runs, each asked of its registry once (D274): the

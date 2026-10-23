@@ -45,6 +45,9 @@ class CreateEnvironmentRequest(CamelModel):
     # Record the calling client as the env's manager (slice 250). The manager is the principal the
     # call authenticated as: nothing in the body can name a client.
     managed: bool = False
+    # The env's display name from its first write (slice 250), held to the rename's rules; absent,
+    # null or blank: none.
+    name: str | None = None
 
 
 class EnvironmentGone(CamelModel):
