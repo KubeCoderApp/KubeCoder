@@ -67,9 +67,11 @@ export interface EnvironmentList {
 // list, whatever its state, and so never in the hidden one.
 //
 // The default list's message line counts what it hides by kind — "4 stopped · 3 managed hidden" —
-// and is absent when it hides nothing. A managed environment counts as managed whatever its status,
-// so a stopped managed one is counted once, under managed. `TreeView.message` is plain text at the
-// extension's `engines` floor, so the line is a statement and links nowhere.
+// and is absent when it hides nothing or shows no row. VS Code draws a view's welcome contents only
+// under an empty message line, and the empty default list's welcome is its way into the hidden
+// list. A managed environment counts as managed whatever its status, so a stopped managed one is
+// counted once, under managed. `TreeView.message` is plain text at the extension's `engines` floor,
+// so the line is a statement and links nowhere.
 export function environmentList(input: EnvironmentListInput): EnvironmentList {
   const shown: Environment[] = [];
   const hidden: Environment[] = [];
@@ -109,7 +111,7 @@ export function environmentList(input: EnvironmentListInput): EnvironmentList {
   }
   return {
     rows: shown,
-    message: counts.length > 0 ? counts.join(' · ') + ' hidden' : undefined,
+    message: counts.length > 0 && shown.length > 0 ? counts.join(' · ') + ' hidden' : undefined,
     hiddenEnvironments,
   };
 }

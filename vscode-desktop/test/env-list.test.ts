@@ -133,13 +133,25 @@ test('the message line counts what the default list hides, by kind', () => {
     environment('f'),
   ];
   assert.strictEqual(list(fleet).message, '2 stopped · 3 managed hidden');
-  assert.strictEqual(list(fleet.slice(0, 2)).message, '2 stopped hidden');
-  assert.strictEqual(list(fleet.slice(2, 3)).message, '1 managed hidden');
+  assert.strictEqual(list([...fleet.slice(0, 2), fleet[5]]).message, '2 stopped hidden');
+  assert.strictEqual(list(fleet.slice(2, 3).concat(fleet[5])).message, '1 managed hidden');
 });
 
 test('a default list that hides nothing carries no message line', () => {
   assert.strictEqual(list([environment('a')]).message, undefined);
   assert.strictEqual(list([]).message, undefined);
+});
+
+// VS Code draws a view's welcome contents only under an empty message line, and the empty default
+// list's welcome is what offers the way into the hidden list.
+test('an empty default list carries no message line, whatever it hides', () => {
+  const emptied = list([
+    environment('a', { status: 'stopped' }),
+    environment('b', { managedBy: 'pilot' }),
+  ]);
+  assert.deepStrictEqual(emptied.rows, []);
+  assert.strictEqual(emptied.hiddenEnvironments, 'some');
+  assert.strictEqual(emptied.message, undefined);
 });
 
 // The attached environment is in the default list whatever its state, so it is neither in the

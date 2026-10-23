@@ -1362,6 +1362,15 @@ function environmentsView(harness: Harness): RecordedTreeView {
   return viewOf(harness, ENVIRONMENTS_VIEW_ID);
 }
 
+// Whether the host would draw the environment view's welcome contents: VS Code does only while the
+// view has no rows and its message line is empty (`shouldShowWelcome`,
+// src/vs/workbench/browser/parts/views/treeView.ts at the `engines` floor). Which entry it draws is
+// the manifest's `when` clauses over the published keys.
+function welcomeDrawable(harness: Harness): boolean {
+  const message = environmentsView(harness).message;
+  return rows(harness).length === 0 && (message === undefined || message === '');
+}
+
 // A row's hover, one entry per rendered line.
 function hoverLines(item: FakeTreeItem): string[] {
   return (markdownTooltip(item)?.value ?? '').split('  \n');
@@ -1444,6 +1453,7 @@ test('the lists and the message line follow the fleet', async () => {
     harness.controller.stream.push('gone', { envId: 'env-b' });
     await labelsSettle(harness, []);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'some');
+    assert.ok(welcomeDrawable(harness));
 
     for (const envId of ['env-a', 'env-c', 'env-d', 'env-e', 'env-f']) {
       harness.controller.stream.push('gone', { envId });
@@ -1479,16 +1489,14 @@ test('the welcome state waits for the fleet read and goes with the credential', 
     harness.controller.release();
     await seeded(harness);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'none');
-    assert.deepStrictEqual(rows(harness), []);
-    assert.strictEqual(environmentsView(harness).message, undefined);
+    assert.ok(welcomeDrawable(harness));
 
     harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'stopped' }));
     await waitFor(
       () => publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY) === 'some',
       'the stopped environment to be hidden'
     );
-    assert.deepStrictEqual(rows(harness), []);
-    assert.strictEqual(environmentsView(harness).message, '1 stopped hidden');
+    assert.ok(welcomeDrawable(harness));
 
     await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'unloaded');
@@ -1507,6 +1515,7 @@ test('an empty hidden list says which list it is', async () => {
     assert.deepStrictEqual(rows(harness), []);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
     assert.strictEqual(environmentsView(harness).message, 'Stopped and managed environments');
+    assert.ok(!welcomeDrawable(harness));
   } finally {
     await harness.close();
   }

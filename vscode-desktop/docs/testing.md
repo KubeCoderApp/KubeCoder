@@ -114,9 +114,8 @@ and capacity and the four row icons ([timers-view.md](timers-view.md)); that the
 environment view's title, which is the host's reading of the `navigation@` ordinals ([row-actions.md](row-actions.md)),
 and that `openExternal` reaches the operator's own browser on the manual's URL; the environment
 view's two lists as the host draws them — the eye and the Back arrow taking each other's place in
-its title, the message line, the empty default list's welcome contents, and whether the message
-line renders above them — and the managed badge `M`, alone and beside the attached marker `●` on
-an attached managed row; the attach pressed
+its title, the message line, the empty default list's welcome contents — and the managed badge
+`M`, alone and beside the attached marker `●` on an attached managed row; the attach pressed
 on a session whose panel is hidden, which the in-pod extension's own
 [live check](../../vscode-extension/docs/live-verification.md) covers from the other side; the
 twistie drawn on content alone and the muted session rows — the headless block and a stopped
