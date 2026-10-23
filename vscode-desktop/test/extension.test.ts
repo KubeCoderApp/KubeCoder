@@ -27,6 +27,8 @@ import {
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
   ENVIRONMENT_ROW_CONTEXT,
+  HIDDEN_ENVIRONMENTS_CONTEXT_KEY,
+  HIDDEN_LIST_CONTEXT_KEY,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
@@ -42,6 +44,8 @@ import {
   RETRY_ENVIRONMENT_COMMAND_ID,
   RUN_TIMER_COMMAND_ID,
   SESSION_ROW_CONTEXT,
+  SHOW_DEFAULT_LIST_COMMAND_ID,
+  SHOW_HIDDEN_LIST_COMMAND_ID,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
@@ -104,6 +108,8 @@ test('activation registers every contributed command', async () => {
       [
         CREATE_ENVIRONMENT_COMMAND_ID,
         OPEN_HELP_COMMAND_ID,
+        SHOW_HIDDEN_LIST_COMMAND_ID,
+        SHOW_DEFAULT_LIST_COMMAND_ID,
         ENROLL_MACHINE_COMMAND_ID,
         ENTER_CREDENTIAL_COMMAND_ID,
         CLEAR_CREDENTIAL_COMMAND_ID,
@@ -148,7 +154,7 @@ test('every registration is disposed with the extension context', async () => {
       harness.host.commands.map((entry) => entry.disposals),
       harness.host.commands.map(() => 1)
     );
-    assert.strictEqual(harness.host.commands.length, 23);
+    assert.strictEqual(harness.host.commands.length, 25);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -761,7 +767,9 @@ test('enrolling a machine whose credential was refused brings the panel back liv
 
 // An environment as the controller surfaces one. These tests are about the wiring, but every row
 // they read goes through `getTreeItem`, which renders the whole card off the snapshot — so the
-// fixture states every required field and each test overrides only what it is about.
+// fixture states every required field and each test overrides only what it is about. It is
+// running and the operator's own, so it is a row of the default list the view opens on; a test
+// whose subject is a cleanly stopped environment reaches its row through the hidden list.
 function snapshot(envId: string, overrides: Partial<Environment> = {}): Environment {
   return {
     envId,
@@ -770,7 +778,7 @@ function snapshot(envId: string, overrides: Partial<Environment> = {}): Environm
       { url: 'https://github.com/pvginkel/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
     ],
     profile: 'default',
-    status: 'stopped',
+    status: 'running',
     mode: 'normal',
     setupRunning: false,
     capabilities: {
@@ -831,6 +839,22 @@ async function labels(harness: Harness): Promise<unknown[]> {
 
 function rowsSettle(harness: Harness, count: number): Promise<void> {
   return waitFor(() => rows(harness).length === count, count + ' rows');
+}
+
+// Waits for the window's fleet read to land: the render it causes publishes what the default list
+// hides, which no render before the seed does. The rows it settles on are the shown list's, which
+// need not be every environment the fleet holds.
+function seeded(harness: Harness): Promise<void> {
+  return waitFor(() => {
+    const hidden = publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY);
+    return hidden === 'none' || hidden === 'some';
+  }, 'the fleet read to land');
+}
+
+// The eye in the view's title, pressed: the view swaps to its hidden list (ruling D1). A test whose
+// subject is a cleanly stopped environment reaches its row there, as the operator does.
+async function showHidden(harness: Harness): Promise<void> {
+  await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
 }
 
 // The row the view is holding for one environment. Every fold rebuilds the tree from the store,
@@ -1242,10 +1266,10 @@ test('a row carries its icon, its hover and its resource identity', async () => 
     assert.strictEqual(row.id, 'env-a');
     // R13: the icon and the hover carry the state, and the row says nothing else.
     assert.strictEqual(row.description, undefined);
-    assert.strictEqual(row.iconPath?.id, 'vm-outline');
-    assert.strictEqual(row.iconPath?.color?.id, 'disabledForeground');
+    assert.strictEqual(row.iconPath?.id, 'vm-running');
+    assert.strictEqual(row.iconPath?.color?.id, 'charts.green');
     assert.strictEqual(row.resourceUri?.toString(), 'kubecoder-env:/env-a');
-    assert.match(markdownTooltip(row)?.value ?? '', /^\*\*Stopped\*\*/);
+    assert.match(markdownTooltip(row)?.value ?? '', /^\*\*Running\*\*/);
   } finally {
     await harness.close();
   }
@@ -1298,6 +1322,261 @@ test('the hover is not icon-bearing, so a command off the wire stays text', asyn
     const tooltip = markdownTooltip(row);
     assert.strictEqual(tooltip?.supportThemeIcons, undefined);
     assert.ok(tooltip?.value.includes('Setup running: `echo $(date)`'), tooltip?.value);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The default and hidden lists, the message line and the managed mark (ruling D1)
+// ---------------------------------------------------------------------------------------------
+
+// Two environments the default list shows by their own state, one cleanly stopped, two cleanly
+// managed — one of them stopped, which counts once, as managed — and one managed but in error,
+// which is the operator's problem and shown. The labels carry numbers that sort differently as
+// plain text, and the hidden list's natural order interleaves its stopped and managed rows.
+const SPLIT_FLEET = {
+  items: [
+    snapshot('env-a', { name: 'KubeCoder-10' }),
+    snapshot('env-b', { name: 'KubeCoder-2' }),
+    snapshot('env-c', { name: 'KubeCoder-3', status: 'stopped' }),
+    snapshot('env-d', { name: 'KubeCoder-1', managedBy: 'pilot' }),
+    snapshot('env-e', { name: 'KubeCoder-20', status: 'stopped', managedBy: 'pilot' }),
+    snapshot('env-f', { name: 'pilot-1', status: 'error', managedBy: 'pilot' }),
+  ],
+};
+
+const DEFAULT_LABELS = ['KubeCoder-2', 'KubeCoder-10', 'pilot-1'];
+const HIDDEN_LABELS = ['KubeCoder-1', 'KubeCoder-3', 'KubeCoder-20'];
+
+async function splitHarness(): Promise<Harness> {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    routes: { '/environments': { status: 200, body: SPLIT_FLEET } },
+  });
+  await seeded(harness);
+  return harness;
+}
+
+function environmentsView(harness: Harness): RecordedTreeView {
+  return viewOf(harness, ENVIRONMENTS_VIEW_ID);
+}
+
+// A row's hover, one entry per rendered line.
+function hoverLines(item: FakeTreeItem): string[] {
+  return (markdownTooltip(item)?.value ?? '').split('  \n');
+}
+
+// V04/V05/V19: the view opens on the default list — what the operator tends — in natural order,
+// and its message line counts what it leaves out, by kind.
+test('the view opens on the default list, in natural order, counting what it hides', async () => {
+  const harness = await splitHarness();
+  try {
+    assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
+    assert.strictEqual(environmentsView(harness).message, '1 stopped · 2 managed hidden');
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'some');
+  } finally {
+    await harness.close();
+  }
+});
+
+// Ruling D1: the eye swaps the SAME view to the hidden list — one list, natural order, no grouping
+// by status — and Back swaps it back. The context key is what swaps the title's two actions, and
+// nothing is persisted: the next window opens on the default list whatever this one showed.
+test('the eye swaps the view to the hidden list, and Back swaps it back', async () => {
+  const harness = await splitHarness();
+  try {
+    const renders = renderCount(harness);
+    await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
+
+    assert.deepStrictEqual(await labels(harness), HIDDEN_LABELS);
+    assert.strictEqual(environmentsView(harness).message, 'Stopped and managed environments');
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
+    assert.strictEqual(renders(), 1);
+    assert.strictEqual(harness.host.treeViews.length, 3);
+    // A row of the hidden list is the row it always was: the env-id its id, no description.
+    const rendered = await items(harness);
+    assert.deepStrictEqual(
+      rendered.map((item) => item.id),
+      ['env-d', 'env-c', 'env-e']
+    );
+    assert.deepStrictEqual(
+      rendered.map((item) => item.description),
+      [undefined, undefined, undefined]
+    );
+
+    await harness.invoke(SHOW_DEFAULT_LIST_COMMAND_ID);
+
+    assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
+    assert.strictEqual(environmentsView(harness).message, '1 stopped · 2 managed hidden');
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
+    assert.strictEqual(renders(), 2);
+
+    await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
+  } finally {
+    await harness.close();
+  }
+
+  const next = await splitHarness();
+  try {
+    assert.deepStrictEqual(await labels(next), DEFAULT_LABELS);
+    assert.strictEqual(publishedContext(next.host, HIDDEN_LIST_CONTEXT_KEY), false);
+  } finally {
+    await next.close();
+  }
+});
+
+// The lists, the counts and the welcome state follow the fleet as the rows always have: an
+// environment that stops leaves the default list, one that comes out of error under its manager
+// joins the hidden list, and a default list emptied of everything but what it hides reads `some`.
+test('the lists and the message line follow the fleet', async () => {
+  const harness = await splitHarness();
+  try {
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'KubeCoder-10', status: 'stopped' }));
+    await labelsSettle(harness, ['KubeCoder-2', 'pilot-1']);
+    assert.strictEqual(environmentsView(harness).message, '2 stopped · 2 managed hidden');
+
+    harness.controller.stream.push('state', snapshot('env-f', { name: 'pilot-1', managedBy: 'pilot' }));
+    await labelsSettle(harness, ['KubeCoder-2']);
+    assert.strictEqual(environmentsView(harness).message, '2 stopped · 3 managed hidden');
+
+    harness.controller.stream.push('gone', { envId: 'env-b' });
+    await labelsSettle(harness, []);
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'some');
+
+    for (const envId of ['env-a', 'env-c', 'env-d', 'env-e', 'env-f']) {
+      harness.controller.stream.push('gone', { envId });
+    }
+    await waitFor(
+      () => publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY) === 'none',
+      'the default list to hide nothing'
+    );
+    assert.strictEqual(environmentsView(harness).message, undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+// V18: the empty default list's welcome is gated on what the window has READ. While the first
+// fetch is out nothing is published for it, so no entry claims that nothing is running; the seed
+// publishes whether anything is hidden, which picks the entry with or without the eye's button;
+// and a credential going takes the claim back with the fleet.
+test('the welcome state waits for the fleet read and goes with the credential', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    holdSecretRead: true,
+    routes: { '/environments': { status: 200, body: { items: [] } } },
+  });
+  try {
+    harness.controller.hold.add('/environments');
+    harness.host.releaseSecretRead();
+    await waitFor(() => asked(harness, '/environments') === 1, 'the fleet read to be issued');
+
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), undefined);
+
+    harness.controller.release();
+    await seeded(harness);
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'none');
+    assert.deepStrictEqual(rows(harness), []);
+    assert.strictEqual(environmentsView(harness).message, undefined);
+
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'stopped' }));
+    await waitFor(
+      () => publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY) === 'some',
+      'the stopped environment to be hidden'
+    );
+    assert.deepStrictEqual(rows(harness), []);
+    assert.strictEqual(environmentsView(harness).message, '1 stopped hidden');
+
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'unloaded');
+    assert.strictEqual(environmentsView(harness).message, undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+// An empty hidden list is no first-run surface: the key the welcome contents need is the default
+// list's, and the hidden list's message line still says which list the view is on.
+test('an empty hidden list says which list it is', async () => {
+  const harness = await fleetHarness([snapshot('env-a', { name: 'alpha' })]);
+  try {
+    await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
+    assert.deepStrictEqual(rows(harness), []);
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
+    assert.strictEqual(environmentsView(harness).message, 'Stopped and managed environments');
+  } finally {
+    await harness.close();
+  }
+});
+
+// The window's own environment is always shown. The attachment resolves after the first render, so
+// a cleanly stopped one is counted as hidden until it does, and then moves into the default list.
+test('the attached environment moves into the default list when the attachment resolves', async () => {
+  const harness = await openHarness(
+    [connectable('env-a', { status: 'stopped' }), connectable('env-b')],
+    { workspaceAuthority: 'ssh-remote+ubuntu@env-a.home' }
+  );
+  try {
+    await waitFor(
+      () => decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a') !== undefined,
+      'the attachment to resolve'
+    );
+    await labelsSettle(harness, ['env-a', 'env-b']);
+
+    assert.deepStrictEqual(environmentsView(harness).messages, ['1 stopped hidden', undefined]);
+    assert.deepStrictEqual(
+      harness.host.contexts
+        .filter((entry) => entry.key === HIDDEN_ENVIRONMENTS_CONTEXT_KEY)
+        .map((entry) => entry.value),
+      ['some', 'none']
+    );
+    await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
+    assert.deepStrictEqual(rows(harness), []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R7: a shown managed row carries the badge `M` through the same decoration provider as the
+// attached marker, beside it on an attached managed row, and its hover names the client.
+test('a managed row carries the M badge and names its client, beside the attached marker', async () => {
+  const harness = await openHarness(
+    [
+      connectable('env-a', { managedBy: 'pilot' }),
+      connectable('env-b', { managedBy: 'pilot' }),
+      connectable('env-c'),
+    ],
+    { workspaceAuthority: 'ssh-remote+ubuntu@env-b.home' }
+  );
+  try {
+    await waitFor(
+      () => decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-b') !== undefined,
+      'the attachment to resolve'
+    );
+    await labelsSettle(harness, ['env-b', 'env-c']);
+
+    const both = decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-b');
+    assert.strictEqual(both?.badge, '●M');
+    assert.ok(both?.color !== undefined, 'the attached managed row lost its colour');
+    assert.strictEqual(
+      both?.tooltip,
+      'This window is attached to this environment · Managed by pilot'
+    );
+    assert.strictEqual(decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-c'), undefined);
+    const [attachedRow] = await items(harness);
+    assert.ok(hoverLines(attachedRow).includes('Managed by pilot'));
+
+    await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
+    const [managedRow] = await items(harness);
+    assert.strictEqual(managedRow.id, 'env-a');
+    const managed = decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a');
+    assert.strictEqual(managed?.badge, 'M');
+    assert.strictEqual(managed?.color, undefined);
+    assert.strictEqual(managed?.tooltip, 'Managed by pilot');
+    assert.ok(hoverLines(managedRow).includes('Managed by pilot'));
   } finally {
     await harness.close();
   }
@@ -1369,7 +1648,8 @@ test('a session hover is markdown and is not icon-bearing', async () => {
 // already says sessions are what it could hold, so the expander is drawn only where a set is
 // actually held, and its absence is what says there are none — which is why no "No sessions" row
 // stands in for one. The set is the whole of the question: an environment that is not running
-// still reports the sessions it last had, and it opens on them.
+// still reports the sessions it last had, and it opens on them — the errored one in the default
+// list, and the cleanly stopped one in the hidden list.
 test('an environment opens on its sessions, and only while it holds some', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
@@ -1385,31 +1665,45 @@ test('an environment opens on its sessions, and only while it holds some', async
     },
   });
   try {
-    await rowsSettle(harness, 3);
+    await rowsSettle(harness, 2);
 
     // Every env is seeded with a frame on connect, the empty ones included: nothing opens yet.
-    for (const envId of ['env-a', 'env-b', 'env-c']) {
+    for (const envId of ['env-a', 'env-c']) {
       await pushSessions(harness, envId, []);
     }
     assert.deepStrictEqual(
       (await items(harness)).map((item) => item.collapsibleState),
-      [0, 0, 0]
+      [0, 0]
     );
 
-    // A set arriving is what draws the twistie, on the stopped environment as much as on the
-    // running one: the stopped one's set is the last its worker reported and it lingers.
+    // A set arriving is what draws the twistie, on the errored environment as much as on the
+    // running one.
     await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
-    await pushSessions(harness, 'env-b', TWO_SESSIONS.sessions);
+    await pushSessions(harness, 'env-c', TWO_SESSIONS.sessions);
     assert.deepStrictEqual(
       (await items(harness)).map((item) => item.collapsibleState),
-      [1, 1, 0]
+      [1, 1]
     );
 
     // The frame is whole-set, so a set that empties elsewhere takes the twistie away again.
     await pushSessions(harness, 'env-a', []);
     assert.deepStrictEqual(
       (await items(harness)).map((item) => item.collapsibleState),
-      [0, 1, 0]
+      [0, 1]
+    );
+
+    // And on the stopped environment, in the hidden list: its set is the last its worker
+    // reported, and it lingers.
+    await showHidden(harness);
+    await pushSessions(harness, 'env-b', []);
+    assert.deepStrictEqual(
+      (await items(harness)).map((item) => item.collapsibleState),
+      [0]
+    );
+    await pushSessions(harness, 'env-b', TWO_SESSIONS.sessions);
+    assert.deepStrictEqual(
+      (await items(harness)).map((item) => item.collapsibleState),
+      [1]
     );
   } finally {
     await harness.close();
@@ -1496,8 +1790,10 @@ test('a stopped environment keeps its rows, verb-less, until it runs again', asy
     },
   });
   try {
-    await rowsSettle(harness, 2);
+    await rowsSettle(harness, 1);
     await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
+    // The stopped environment is cleanly stopped, so its row is in the hidden list.
+    await showHidden(harness);
     await pushSessions(harness, 'env-b', TWO_SESSIONS.sessions);
 
     const lingering = await childItems(harness, environmentRow(harness, 'env-b'));
@@ -1529,6 +1825,7 @@ test('a stopped environment keeps its rows, verb-less, until it runs again', asy
     // The same set under the running environment is live: the rows carry their verbs, and the
     // worker being reachable or not is no part of the question — an action that does not go
     // through is reported instead.
+    await harness.invoke(SHOW_DEFAULT_LIST_COMMAND_ID);
     const live = await childItems(harness, environmentRow(harness, 'env-a'));
     assert.deepStrictEqual(
       live.map((item) => item.contextValue),
@@ -1538,12 +1835,13 @@ test('a stopped environment keeps its rows, verb-less, until it runs again', asy
       ]
     );
 
-    // The environment coming back is what makes its rows live again, off the state frame alone.
+    // The environment coming back is what makes its rows live again, off the state frame alone —
+    // and running, it is a row of the default list.
     harness.controller.stream.push(
       'state',
       snapshot('env-b', { name: 'bravo', status: 'running' })
     );
-    await settle();
+    await rowsSettle(harness, 2);
     assert.deepStrictEqual(
       (await childItems(harness, environmentRow(harness, 'env-b'))).map(
         (item) => item.contextValue
@@ -2320,7 +2618,7 @@ async function fleetHarness(
     shareCheckStartError: options && options.shareCheckStartError,
     holdShareCheck: options && options.holdShareCheck,
   });
-  await rowsSettle(harness, fleet.length);
+  await seeded(harness);
   return harness;
 }
 
@@ -2349,6 +2647,15 @@ async function contextSettle(harness: Harness, envId: string, expected: string):
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
+}
+
+// Waits for the window's one environment to stop, which takes it out of the default list, and
+// shows the hidden list it moved to: what its row offers once the stopped state has been folded in
+// is read there.
+async function stoppedSettle(harness: Harness, envId: string): Promise<void> {
+  await rowsSettle(harness, 0);
+  await showHidden(harness);
+  await contextSettle(harness, envId, ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
 }
 
 // The context menu's tail on a `running` row: Restart, Delete and Rename, the gate reading that
@@ -2391,11 +2698,13 @@ test('the row addresses the lifecycle verb its status offers', async () => {
   try {
     assert.deepStrictEqual(
       (await items(harness)).map((row) => row.contextValue),
-      [
-        ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename',
-        ENVIRONMENT_ROW_CONTEXT + ' retry kill delete rename',
-        ENVIRONMENT_ROW_CONTEXT + ' delete',
-      ]
+      [ENVIRONMENT_ROW_CONTEXT + ' retry kill delete rename', ENVIRONMENT_ROW_CONTEXT + ' delete']
+    );
+    // The stopped one is cleanly stopped, so its row is in the hidden list.
+    await showHidden(harness);
+    assert.deepStrictEqual(
+      (await items(harness)).map((row) => row.contextValue),
+      [ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename']
     );
   } finally {
     await harness.close();
@@ -2407,6 +2716,7 @@ test('the row addresses the lifecycle verb its status offers', async () => {
 test('start and stop post their route with no confirmation', async () => {
   const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })]);
   try {
+    await showHidden(harness);
     await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
 
     assert.deepStrictEqual(verbCalls(harness), [
@@ -2563,6 +2873,7 @@ test('a refused verb is reported with the controller own words', async () => {
     },
   });
   try {
+    await showHidden(harness);
     await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
 
     assert.deepStrictEqual(harness.host.errors, [
@@ -2581,7 +2892,7 @@ test('a press the state has outrun is refused before it reaches the controller',
   try {
     const row = environmentRow(harness, 'env-a');
     harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'stopped' }));
-    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
+    await stoppedSettle(harness, 'env-a');
 
     await harness.invoke(STOP_ENVIRONMENT_COMMAND_ID, row);
 
@@ -2947,7 +3258,7 @@ test('a share press the state has outrun opens nothing', async () => {
     try {
       const row = environmentRow(harness, 'env-a');
       harness.controller.stream.push('state', { ...shareable(), status: 'stopped' });
-      await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
+      await stoppedSettle(harness, 'env-a');
 
       await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, row);
       await settle();
@@ -2970,6 +3281,7 @@ test('every row verb carries the credential and never echoes it', async () => {
     controller: { status: 500, body: 'not a problem document' },
   });
   try {
+    await showHidden(harness);
     await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
 
     for (const seen of harness.controller.requests) {
@@ -3045,7 +3357,7 @@ async function openHarness(
       ...((options && options.routes) || {}),
     },
   });
-  await rowsSettle(harness, fleet.length);
+  await seeded(harness);
   return harness;
 }
 
@@ -3203,11 +3515,7 @@ test('a row that stops loses both pairs', async () => {
     );
 
     harness.controller.stream.push('state', connectable('env-a', { status: 'stopped' }));
-    await contextSettle(
-      harness,
-      'env-a',
-      ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename'
-    );
+    await stoppedSettle(harness, 'env-a');
   } finally {
     await harness.close();
   }
@@ -3861,7 +4169,7 @@ test('a create press the state has outrun asks the controller nothing', async ()
   try {
     const row = environmentRow(harness, 'env-a');
     harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'stopped' }));
-    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
+    await stoppedSettle(harness, 'env-a');
 
     await harness.invoke(CREATE_SESSION_COMMAND_ID, row);
 

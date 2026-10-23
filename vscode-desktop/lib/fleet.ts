@@ -44,12 +44,17 @@ export function displayName(env: Environment): string {
   return typeof env.name === 'string' && env.name !== '' ? env.name : env.envId;
 }
 
+// The label comparison is natural: a run of digits compares as the number it spells, so
+// "KubeCoder-2" sorts before "KubeCoder-10".
+const LABEL_ORDER = new Intl.Collator(undefined, { numeric: true });
+
 // The order rows are listed in. A Map preserves insertion order, which is arrival order — the
 // fetch's, then each frame's — so it is not an order at all; sorting on the label is what keeps a
-// row where the operator last saw it across a re-render. Two envs sharing a label are separated by
-// their ids, which are unique, so the order is total.
-function compareEnvironments(left: Environment, right: Environment): number {
-  const byName = displayName(left).localeCompare(displayName(right));
+// row where the operator last saw it across a re-render. Two envs whose labels compare equal —
+// the same label, or "env-01" beside "env-1" — are separated by their ids, which are unique, so
+// the order is total.
+export function compareEnvironments(left: Environment, right: Environment): number {
+  const byName = LABEL_ORDER.compare(displayName(left), displayName(right));
   if (byName !== 0) {
     return byName;
   }

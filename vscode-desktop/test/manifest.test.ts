@@ -18,6 +18,8 @@ import {
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
   ENVIRONMENT_ROW_CONTEXT,
+  HIDDEN_ENVIRONMENTS_CONTEXT_KEY,
+  HIDDEN_LIST_CONTEXT_KEY,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
@@ -33,6 +35,8 @@ import {
   RETRY_ENVIRONMENT_COMMAND_ID,
   RUN_TIMER_COMMAND_ID,
   SESSION_ROW_CONTEXT,
+  SHOW_DEFAULT_LIST_COMMAND_ID,
+  SHOW_HIDDEN_LIST_COMMAND_ID,
   SHOW_SSH_ACTIONS_SETTING,
   SHOW_TUNNEL_ACTIONS_SETTING,
   UPDATE_MANIFEST_URL_SETTING,
@@ -261,6 +265,8 @@ test('contributes the title verbs, the credential commands and the row verbs', (
     [
       CREATE_ENVIRONMENT_COMMAND_ID,
       OPEN_HELP_COMMAND_ID,
+      SHOW_HIDDEN_LIST_COMMAND_ID,
+      SHOW_DEFAULT_LIST_COMMAND_ID,
       ENROLL_MACHINE_COMMAND_ID,
       ENTER_CREDENTIAL_COMMAND_ID,
       CLEAR_CREDENTIAL_COMMAND_ID,
@@ -321,26 +327,62 @@ test('the context-menu verbs read bare and the lifecycle buttons keep their suff
   }
 });
 
+// The welcome entries a credential state gates: the first-run surface, which every entry gated on
+// anything but a `ready` credential is.
+const FIRST_RUN_WELCOME = manifest.contributes.viewsWelcome.filter(
+  (entry) => !entry.when.startsWith(CREDENTIAL_STATE_CONTEXT_KEY + ' == ready')
+);
+
 // R12: the first-run surface. Welcome contents are what an empty view shows, and they are gated
 // on the credential state the extension publishes — one entry for a machine holding nothing, one
 // for a credential the controller refused, one for storage that would not say which. A `when`
 // naming a key nothing publishes renders nothing at all, so both halves are pinned against the
-// same constant.
+// same constant. The two entries after them are the empty default list's.
 test('the environment view carries a first-run state for each credential state', () => {
   const welcome = manifest.contributes.viewsWelcome;
 
   assert.deepStrictEqual(
     welcome.map((entry) => entry.view),
-    [ENVIRONMENTS_VIEW_ID, ENVIRONMENTS_VIEW_ID, ENVIRONMENTS_VIEW_ID]
+    welcome.map(() => ENVIRONMENTS_VIEW_ID)
   );
   assert.deepStrictEqual(
-    welcome.map((entry) => entry.when),
+    FIRST_RUN_WELCOME.map((entry) => entry.when),
     [
       CREDENTIAL_STATE_CONTEXT_KEY + ' == none',
       CREDENTIAL_STATE_CONTEXT_KEY + ' == refused',
       CREDENTIAL_STATE_CONTEXT_KEY + ' == unreadable',
     ]
   );
+  assert.strictEqual(welcome.length, FIRST_RUN_WELCOME.length + 2);
+});
+
+// Ruling D1: the empty default list says so, of a fleet the window has read with a working
+// credential — `hiddenEnvironments` is published `unloaded` until the fetch lands, and an entry
+// gated on `none` or `some` matches neither that nor the key unpublished — and offers the way into
+// the hidden list when that list holds anything. VS Code renders welcome contents only while the
+// view has no children, and the hidden list is a view with none whenever it is empty, so both
+// entries are gated on the default list being the one shown. The two are exclusive on the hidden
+// state, so the host never stacks them.
+test('the empty default list says nothing is running, and offers the hidden list when it holds any', () => {
+  const ready = CREDENTIAL_STATE_CONTEXT_KEY + ' == ready && !' + HIDDEN_LIST_CONTEXT_KEY;
+  const lists = manifest.contributes.viewsWelcome.filter(
+    (entry) => !FIRST_RUN_WELCOME.includes(entry)
+  );
+  assert.deepStrictEqual(lists, [
+    {
+      view: ENVIRONMENTS_VIEW_ID,
+      contents: 'No environments are running.',
+      when: ready + ' && ' + HIDDEN_ENVIRONMENTS_CONTEXT_KEY + ' == none',
+    },
+    {
+      view: ENVIRONMENTS_VIEW_ID,
+      contents:
+        'No environments are running.\n[Show stopped and managed environments](command:' +
+        SHOW_HIDDEN_LIST_COMMAND_ID +
+        ')',
+      when: ready + ' && ' + HIDDEN_ENVIRONMENTS_CONTEXT_KEY + ' == some',
+    },
+  ]);
 });
 
 // A welcome button is a markdown command link, and a link naming a command the manifest does not
@@ -363,7 +405,7 @@ test('every welcome button names a contributed command', () => {
 // whose credential the controller refused, which re-enrolling replaces. The manual entry stays
 // beside it as the fallback (R35).
 test('both first-run states offer enrolling and the manual entry', () => {
-  for (const entry of manifest.contributes.viewsWelcome) {
+  for (const entry of FIRST_RUN_WELCOME) {
     const links = [...entry.contents.matchAll(/\(command:([^)]+)\)/g)].map((match) => match[1]);
     assert.deepStrictEqual(
       links,
@@ -373,19 +415,33 @@ test('both first-run states offer enrolling and the manual entry', () => {
   }
 });
 
-// R10: the environment view's title carries exactly three actions. Two are contributed here — the
-// `+` and the help icon, both drawn as icons because they sit in the `navigation` group and carry
-// one. The third is collapse-all, which the host draws for a tree view created with
-// `showCollapseAll` (test/extension.test.ts pins that half) and which is contributed nowhere. So
-// this menu holding these two entries, for this view, IS the three-action rule: a fourth action
-// could only arrive here.
+// R10, with ruling D1's swap: the environment view's title carries exactly four actions. Three are
+// contributed here — the eye or the Back arrow, the `+` and the help icon, all drawn as icons
+// because they sit in the `navigation` group and carry one. The eye and the Back arrow are two
+// entries the title shows one at a time: their `when` clauses are inverse on the hidden-list key
+// and otherwise the same. The fourth action is collapse-all, which the host draws for a tree view
+// created with `showCollapseAll` (test/extension.test.ts pins that half) and which is contributed
+// nowhere. So this menu holding these entries, for this view, IS the four-action rule: a fifth
+// action could only arrive here.
 //
 // Help is the far-right one BECAUSE of the `@` ordinal on its group: the host orders a group's
 // entries by that ordinal and, where an entry carries none, by comparing the entries' titles — so
 // an unordinalled help entry would land either side of the `+` on how `KubeCoder: Open Help`
-// happens to sort against `KubeCoder: Create Environment`.
-test('the environment view title carries the create and help actions, in that order', () => {
+// happens to sort against `KubeCoder: Create Environment`. The swap's `@0` puts it left of both.
+test('the environment view title carries the list swap, create and help, in that order', () => {
+  const ready =
+    'view == ' + ENVIRONMENTS_VIEW_ID + ' && ' + CREDENTIAL_STATE_CONTEXT_KEY + ' == ready';
   assert.deepStrictEqual(manifest.contributes.menus['view/title'], [
+    {
+      command: SHOW_HIDDEN_LIST_COMMAND_ID,
+      when: ready + ' && !' + HIDDEN_LIST_CONTEXT_KEY,
+      group: 'navigation@0',
+    },
+    {
+      command: SHOW_DEFAULT_LIST_COMMAND_ID,
+      when: ready + ' && ' + HIDDEN_LIST_CONTEXT_KEY,
+      group: 'navigation@0',
+    },
     {
       command: CREATE_ENVIRONMENT_COMMAND_ID,
       when:
@@ -405,6 +461,8 @@ test('the environment view title carries the create and help actions, in that or
 
   // A title action with no icon renders as a text label in the overflow rather than as a button.
   for (const [command, icon] of [
+    [SHOW_HIDDEN_LIST_COMMAND_ID, '$(eye)'],
+    [SHOW_DEFAULT_LIST_COMMAND_ID, '$(arrow-left)'],
     [CREATE_ENVIRONMENT_COMMAND_ID, '$(add)'],
     [OPEN_HELP_COMMAND_ID, '$(question)'],
   ]) {
@@ -412,6 +470,22 @@ test('the environment view title carries the create and help actions, in that or
       (entry) => entry.command === command
     );
     assert.strictEqual(contributed && contributed.icon, icon, command + ' is not drawn as a button');
+  }
+});
+
+// Ruling D1's words: the eye reads as what it shows, and the arrow as Back. A title action's
+// tooltip is its command's title, and the `category` keeps the KubeCoder prefix off it.
+test('the eye reads as the hidden list it shows, and the arrow as Back', () => {
+  const titles = new Map(
+    (manifest.contributes.commands || []).map((entry) => [entry.command, entry])
+  );
+  for (const [command, title] of [
+    [SHOW_HIDDEN_LIST_COMMAND_ID, 'Show stopped and managed environments'],
+    [SHOW_DEFAULT_LIST_COMMAND_ID, 'Back'],
+  ]) {
+    const entry = titles.get(command);
+    assert.strictEqual(entry && entry.title, title);
+    assert.strictEqual(entry && entry.category, 'KubeCoder');
   }
 });
 
@@ -427,6 +501,9 @@ test('the palette offers each verb only where it can work', () => {
       when: CREDENTIAL_STATE_CONTEXT_KEY + ' == ready',
     },
     { command: CLEAR_CREDENTIAL_COMMAND_ID, when: CREDENTIAL_STATE_CONTEXT_KEY + ' != none' },
+    // The list swap acts on what the view shows, and is drawn in the view's own title.
+    { command: SHOW_HIDDEN_LIST_COMMAND_ID, when: 'false' },
+    { command: SHOW_DEFAULT_LIST_COMMAND_ID, when: 'false' },
     ...ROW_VERBS.map((command) => ({ command, when: 'false' })),
   ]);
 });

@@ -128,6 +128,16 @@ test('the meta line carries the ref only when the snapshot has one', () => {
   assert.strictEqual(lines(environment({ ref: 'main' }))[3], 'pvginkel/KubeCoder · main · default');
 });
 
+// A managed environment names its client on the line after the meta line; the operator's own
+// carries no such line.
+test('a managed environment names the client that manages it', () => {
+  assert.deepStrictEqual(lines(environment({ managedBy: 'pilot_app' })).slice(3, 5), [
+    'pvginkel/KubeCoder · default',
+    'Managed by pilot\\_app',
+  ]);
+  assert.ok(!environmentTooltip(environment()).includes('Managed by'));
+});
+
 // --- the issues channel -------------------------------------------------------------------
 
 test('an issue leads with its severity word, and carries its detail and time', () => {

@@ -15,6 +15,8 @@ import {
   ENROLL_MACHINE_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
+  HIDDEN_ENVIRONMENTS_CONTEXT_KEY,
+  HIDDEN_LIST_CONTEXT_KEY,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
@@ -29,6 +31,8 @@ import {
   RESTART_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
   RUN_TIMER_COMMAND_ID,
+  SHOW_DEFAULT_LIST_COMMAND_ID,
+  SHOW_HIDDEN_LIST_COMMAND_ID,
   SHOW_SSH_ACTIONS_SETTING,
   SHOW_TUNNEL_ACTIONS_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
@@ -84,6 +88,8 @@ import type {
 } from './lib/controller';
 import { FleetStore, applyFrame, displayName } from './lib/fleet';
 import type { FleetChange } from './lib/fleet';
+import { environmentList, managingClient } from './lib/env-list';
+import type { EnvironmentList } from './lib/env-list';
 import {
   ENV_ROW_SCHEME,
   environmentResourceUri,
@@ -174,6 +180,10 @@ function isEnvironment(node: FleetNode): node is Environment {
 // store fires the whole view's change event — a `state` frame is a whole replacement and there is
 // no edit tracking (R6) — and the rows are rebuilt from what the store holds at that moment.
 //
+// The root rows are one of the view's two lists, the default or the hidden (lib/env-list.ts), and
+// every render hands the list it drew from to `present`, which carries the message line and the
+// context keys the title and the welcome contents read.
+//
 // An environment row carries the bare display name and no description (R13): what the row says
 // beyond its label is its icon, and what it says beyond that is in the hover. Its children are its
 // sessions, which the store holds off the stream's own `sessions` frames — so a row's children are
@@ -182,6 +192,11 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
   readonly fleet: FleetStore;
+  // Which of the two lists the view shows. Held here and nowhere else, so every window opens on
+  // the default list.
+  private hiddenShown = false;
+  // Whether the store holds a fleet the window has read: set by the seed, dropped by the clear.
+  private loaded = false;
 
   constructor(
     private readonly observe: (change: FleetChange) => void,
@@ -193,21 +208,30 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     // decides whether that environment's session rows offer the attach arrow (R26), and it is not
     // on the snapshot either — it settles once, and the resolution re-renders the tree when it
     // does.
-    private readonly attachedTo: (envId: string) => boolean
+    private readonly attachedTo: (envId: string) => boolean,
+    private readonly present: (list: EnvironmentList, hiddenShown: boolean) => void
   ) {
     this.fleet = new FleetStore((change) => this.fold(change));
   }
 
   // Re-render from what the store already holds. The rows are a function of more than the fleet —
   // a setting the operator edited and the attachment resolving both change which buttons a row
-  // offers without any environment moving.
+  // offers without any environment moving, and the attachment also moves its environment into the
+  // default list.
   refresh(): void {
     this.changed.fire();
+    this.present(this.list(), this.hiddenShown);
+  }
+
+  // The title's eye and Back arrow: swaps the view between its two lists.
+  showHidden(hiddenShown: boolean): void {
+    this.hiddenShown = hiddenShown;
+    this.refresh();
   }
 
   getChildren(element?: FleetNode): FleetNode[] {
     if (element === undefined) {
-      return this.fleet.list();
+      return this.list().rows;
     }
     if (!isEnvironment(element)) {
       return [];
@@ -263,14 +287,56 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     return item;
   }
 
+  private list(): EnvironmentList {
+    return environmentList({
+      fleet: this.fleet.list(),
+      loaded: this.loaded,
+      hiddenShown: this.hiddenShown,
+      attached: this.attachedTo,
+    });
+  }
+
   // Folds one change into the view: the store has already taken it, so the rows are rebuilt from
   // what it now holds and the change itself is passed on to what else reads the fleet. A timer
   // moving moves no environment row.
   private fold(change: FleetChange): void {
+    if (change.kind === 'seeded') {
+      this.loaded = true;
+    }
+    if (change.kind === 'cleared') {
+      this.loaded = false;
+    }
     if (change.kind !== 'timer' && change.kind !== 'timer-gone') {
-      this.changed.fire();
+      this.refresh();
     }
     this.observe(change);
+  }
+}
+
+// What the environment view shows beside its rows, set from the list a render drew: the message
+// line on the view's handle, and the two context keys the title's swap and the empty default
+// list's welcome contents are gated on (lib/views.ts). The view re-renders on every frame, so each
+// is set only when its value moves.
+class EnvironmentsPresentation {
+  private readonly published = new Map<string, unknown>();
+
+  constructor(private readonly view: () => vscode.TreeView<FleetNode>) {}
+
+  apply(list: EnvironmentList, hiddenShown: boolean): void {
+    const view = this.view();
+    if (view.message !== list.message) {
+      view.message = list.message;
+    }
+    this.publish(HIDDEN_LIST_CONTEXT_KEY, hiddenShown);
+    this.publish(HIDDEN_ENVIRONMENTS_CONTEXT_KEY, list.hiddenEnvironments);
+  }
+
+  private publish(key: string, value: unknown): void {
+    if (this.published.get(key) === value) {
+      return;
+    }
+    this.published.set(key, value);
+    void vscode.commands.executeCommand('setContext', key, value);
   }
 }
 
@@ -667,6 +733,12 @@ class AttachedWindow {
 const ATTACHED_DECORATION_BADGE = '●';
 const ATTACHED_DECORATION_TOOLTIP = 'This window is attached to this environment';
 
+// The managed environment's mark: a badge beside the attached marker, through the same provider.
+// Which client manages an environment is fixed when it is created, so the decoration the host
+// caches for the row's URI never goes stale on that account. A badge is at most two characters,
+// which an attached managed row's pair of marks is.
+const MANAGED_DECORATION_BADGE = 'M';
+
 // The muted session row (R3, and the lingering rows under an environment that is not running): a
 // decoration is the one mechanism that reaches a row's LABEL, which is what makes such a row read
 // as secondary beside a live interactive one at a glance. The tint is the theme's own disabled
@@ -679,7 +751,12 @@ class RowDecorations implements vscode.FileDecorationProvider {
   private readonly changed = new vscode.EventEmitter<vscode.Uri[]>();
   readonly onDidChangeFileDecorations = this.changed.event;
 
-  constructor(private readonly attached: AttachedWindow) {}
+  constructor(
+    private readonly attached: AttachedWindow,
+    // The environment the fleet holds under an env-id, which a row the host asks about is drawn
+    // from.
+    private readonly environment: (envId: string) => Environment | undefined
+  ) {}
 
   // The host calls this for every resource it renders, this extension's rows and every file in the
   // window alike, so the scheme is the first gate — it is what tells one from the other.
@@ -693,13 +770,28 @@ class RowDecorations implements vscode.FileDecorationProvider {
     if (uri.scheme !== ENV_ROW_SCHEME) {
       return undefined;
     }
-    if (this.attached.transportFor(uri.path.slice(1)) === undefined) {
+    const envId = uri.path.slice(1);
+    const attached = this.attached.transportFor(envId) !== undefined;
+    const environment = this.environment(envId);
+    const manager = environment === undefined ? undefined : managingClient(environment);
+    if (!attached && manager === undefined) {
       return undefined;
     }
+    const badges: string[] = [];
+    const tooltips: string[] = [];
+    if (attached) {
+      badges.push(ATTACHED_DECORATION_BADGE);
+      tooltips.push(ATTACHED_DECORATION_TOOLTIP);
+    }
+    if (manager !== undefined) {
+      badges.push(MANAGED_DECORATION_BADGE);
+      tooltips.push('Managed by ' + manager);
+    }
+    // The colour is the attached marker's alone: a managed row reads as one by its badge.
     return {
-      badge: ATTACHED_DECORATION_BADGE,
-      tooltip: ATTACHED_DECORATION_TOOLTIP,
-      color: new vscode.ThemeColor('charts.blue'),
+      badge: badges.join(''),
+      tooltip: tooltips.join(' · '),
+      color: attached ? new vscode.ThemeColor('charts.blue') : undefined,
     };
   }
 
@@ -1866,7 +1958,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const attached = new AttachedWindow((envId) =>
     access.call((config) => readTunnelOpenLink(config, envId))
   );
-  const decorations = new RowDecorations(attached);
+  // `tree` is initialized further down and this lookup only ever runs from a render of its rows.
+  const decorations = new RowDecorations(attached, (envId) => tree.fleet.environment(envId));
 
   // `tree` is initialized just below and this lookup only ever runs from a render: a
   // `CapacityEnvironment` carries no name, so the label is the one the fleet tree draws for the
@@ -1903,8 +1996,12 @@ export function activate(context: vscode.ExtensionContext): void {
       ...openSettings(),
       attachedOver: attached.transportFor(environment.envId),
     }),
-    (envId) => attached.transportFor(envId) !== undefined
+    (envId) => attached.transportFor(envId) !== undefined,
+    // `environments` is created further down, and this closure only ever runs from a fleet change
+    // or a press, neither of which can precede it.
+    (list, hiddenShown) => presentation.apply(list, hiddenShown)
   );
+  const presentation = new EnvironmentsPresentation(() => environments);
   const timers = new TimersTree(tree.fleet, systemClock);
 
   // `session` is initialized further down and this hook only ever runs later: activation's own
@@ -1948,9 +2045,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const environments = vscode.window.createTreeView(ENVIRONMENTS_VIEW_ID, {
     treeDataProvider: tree,
-    // The third of the environment view's title actions (R10). The host draws and runs this one
-    // itself; the other two — the `+` and the help icon — are commands registered below and
-    // contributed into `view/title`. Nothing else is contributed there — no refresh button (R11).
+    // One of the environment view's title actions (R10). The host draws and runs this one itself;
+    // the others — the `+`, the help icon, and the eye or the Back arrow that swaps the view's two
+    // lists — are commands registered below and contributed into `view/title`. Nothing else is
+    // contributed there — no refresh button (R11).
     showCollapseAll: true,
   });
   const timersView = vscode.window.createTreeView(TIMERS_VIEW_ID, {
@@ -1992,6 +2090,8 @@ export function activate(context: vscode.ExtensionContext): void {
       runCreateEnvironment(access)
     ),
     vscode.commands.registerCommand(OPEN_HELP_COMMAND_ID, () => runOpenHelp()),
+    vscode.commands.registerCommand(SHOW_HIDDEN_LIST_COMMAND_ID, () => tree.showHidden(true)),
+    vscode.commands.registerCommand(SHOW_DEFAULT_LIST_COMMAND_ID, () => tree.showHidden(false)),
     vscode.commands.registerCommand(ENROLL_MACHINE_COMMAND_ID, () => access.enrollMachine()),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),

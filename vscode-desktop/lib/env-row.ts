@@ -28,6 +28,7 @@ import type {
   IssueSeverity,
   SetupStatus,
 } from '../contracts/contracts';
+import { managingClient } from './env-list';
 import { displayName } from './fleet';
 import { HARD_BREAK, codeBlock, codeSpan, escapeMarkdown, linkTarget } from './rows';
 import type { RowIcon } from './rows';
@@ -183,8 +184,8 @@ function portLines(env: Environment): string[] {
   });
 }
 
-// The whole hover, in the card's order: the status header, the label, the meta line, the issues
-// channel, the setup section, the port links and the Headlamp link.
+// The whole hover, in the card's order: the status header, the label, the meta line, the managing
+// client, the issues channel, the setup section, the port links and the Headlamp link.
 export function environmentTooltip(env: Environment): string {
   let header = '**' + STATUS_WORDS[env.status] + '**';
   if (env.mode === 'recovery') {
@@ -209,6 +210,10 @@ export function environmentTooltip(env: Environment): string {
   }
   meta += ' · ' + escapeMarkdown(env.profile);
   lines.push(meta);
+  const manager = managingClient(env);
+  if (manager !== undefined) {
+    lines.push('Managed by ' + escapeMarkdown(manager));
+  }
 
   // Not gated on status: dead weight and a stale worker are warnings on a perfectly running env,
   // so a healthy env carrying one shows it.

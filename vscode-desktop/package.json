@@ -69,6 +69,16 @@
         "view": "kubecoderDesktop.environments",
         "contents": "This machine's secret storage could not be read, so KubeCoder does not know which credential it holds.\nReload the window once the keychain is unlocked, or enroll this machine again to replace what is stored.\n[Enroll This Machine](command:kubecoderDesktop.enrollMachine)\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
         "when": "kubecoderDesktop.credentialState == unreadable"
+      },
+      {
+        "view": "kubecoderDesktop.environments",
+        "contents": "No environments are running.",
+        "when": "kubecoderDesktop.credentialState == ready && !kubecoderDesktop.hiddenListShown && kubecoderDesktop.hiddenEnvironments == none"
+      },
+      {
+        "view": "kubecoderDesktop.environments",
+        "contents": "No environments are running.\n[Show stopped and managed environments](command:kubecoderDesktop.showHiddenEnvironments)",
+        "when": "kubecoderDesktop.credentialState == ready && !kubecoderDesktop.hiddenListShown && kubecoderDesktop.hiddenEnvironments == some"
       }
     ],
     "commands": [
@@ -81,6 +91,18 @@
         "command": "kubecoderDesktop.openHelp",
         "title": "KubeCoder: Open Help",
         "icon": "$(question)"
+      },
+      {
+        "command": "kubecoderDesktop.showHiddenEnvironments",
+        "title": "Show stopped and managed environments",
+        "category": "KubeCoder",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "kubecoderDesktop.showDefaultEnvironments",
+        "title": "Back",
+        "category": "KubeCoder",
+        "icon": "$(arrow-left)"
       },
       {
         "command": "kubecoderDesktop.enrollMachine",
@@ -201,6 +223,16 @@
     "menus": {
       "view/title": [
         {
+          "command": "kubecoderDesktop.showHiddenEnvironments",
+          "when": "view == kubecoderDesktop.environments && kubecoderDesktop.credentialState == ready && !kubecoderDesktop.hiddenListShown",
+          "group": "navigation@0"
+        },
+        {
+          "command": "kubecoderDesktop.showDefaultEnvironments",
+          "when": "view == kubecoderDesktop.environments && kubecoderDesktop.credentialState == ready && kubecoderDesktop.hiddenListShown",
+          "group": "navigation@0"
+        },
+        {
           "command": "kubecoderDesktop.createEnvironment",
           "when": "view == kubecoderDesktop.environments && kubecoderDesktop.credentialState == ready",
           "group": "navigation@1"
@@ -219,6 +251,14 @@
         {
           "command": "kubecoderDesktop.clearCredential",
           "when": "kubecoderDesktop.credentialState != none"
+        },
+        {
+          "command": "kubecoderDesktop.showHiddenEnvironments",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.showDefaultEnvironments",
+          "when": "false"
         },
         {
           "command": "kubecoderDesktop.openEnvironmentOverSsh",

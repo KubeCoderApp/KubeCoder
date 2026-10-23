@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
 import type { Environment, SessionView, Timer } from '../contracts/contracts';
-import { FleetStore, applyFrame, displayName } from '../lib/fleet';
+import { FleetStore, applyFrame, compareEnvironments, displayName } from '../lib/fleet';
 import type { FleetChange } from '../lib/fleet';
 
 // An environment as the fleet holds one. The store keys on `envId` and carries every other field
@@ -200,6 +200,28 @@ test('rows are listed by label, with the env id breaking a tie', () => {
   store.applyState(environment('env-d', 'alpha'));
 
   assert.deepStrictEqual(ids(store), ['env-a', 'env-d', 'env-b', 'env-c']);
+});
+
+// The label order is natural: a run of digits compares as its number, so the tenth environment of
+// a repo sorts after the second rather than between the first and the second. Labels the numeric
+// comparison calls equal are still separated by their ids.
+test('rows are listed in natural order, still total', () => {
+  const { store } = storeWithCount();
+  store.seed([
+    environment('env-10', 'KubeCoder-10'),
+    environment('env-2', 'KubeCoder-2'),
+    environment('env-1', 'KubeCoder-1'),
+    environment('env-b', 'KubeCoder-01'),
+    environment('env-x', null),
+  ]);
+
+  assert.deepStrictEqual(ids(store), ['env-x', 'env-1', 'env-b', 'env-2', 'env-10']);
+  assert.ok(compareEnvironments(environment('env-a', 'x-1'), environment('env-b', 'x-01')) < 0);
+  assert.ok(compareEnvironments(environment('env-b', 'x-1'), environment('env-a', 'x-01')) > 0);
+  assert.strictEqual(
+    compareEnvironments(environment('env-a', 'x-1'), environment('env-a', 'x-1')),
+    0
+  );
 });
 
 test('clearing empties the fleet and re-renders', () => {

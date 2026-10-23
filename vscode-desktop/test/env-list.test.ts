@@ -1,0 +1,199 @@
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import type { EnvStatus, Environment } from '../contracts/contracts';
+import {
+  HIDDEN_LIST_MESSAGE,
+  cleanlyManaged,
+  cleanlyStopped,
+  environmentList,
+  managingClient,
+} from '../lib/env-list';
+import type { EnvironmentListInput } from '../lib/env-list';
+
+// An environment as the lists read one: its id, status, mode, issues and manager. Nothing else is
+// read, so the fixture states those and casts.
+function environment(envId: string, overrides: Partial<Environment> = {}): Environment {
+  return {
+    envId,
+    status: 'running',
+    mode: 'normal',
+    issues: [],
+    managedBy: null,
+    ...overrides,
+  } as Environment;
+}
+
+const WARNING = { severity: 'warning', title: 'dead weight' } as const;
+
+function list(
+  fleet: Environment[],
+  overrides: Partial<EnvironmentListInput> = {}
+): ReturnType<typeof environmentList> {
+  return environmentList({
+    fleet,
+    loaded: true,
+    hiddenShown: false,
+    attached: () => false,
+    ...overrides,
+  });
+}
+
+function ids(envs: Environment[]): string[] {
+  return envs.map((env) => env.envId);
+}
+
+const STATUSES: EnvStatus[] = [
+  'provisioning',
+  'running',
+  'stopping',
+  'stopped',
+  'starting',
+  'deleting',
+  'error',
+];
+
+// --- the predicates -----------------------------------------------------------------------
+
+test('the manager is the client name, and null, absent or empty is nobody', () => {
+  assert.strictEqual(managingClient(environment('env-a', { managedBy: 'pilot' })), 'pilot');
+  assert.strictEqual(managingClient(environment('env-a')), undefined);
+  assert.strictEqual(managingClient(environment('env-a', { managedBy: '' })), undefined);
+  const predating = environment('env-a') as Partial<Environment>;
+  delete predating.managedBy;
+  assert.strictEqual(managingClient(predating as Environment), undefined);
+});
+
+// The bot's predicate: stopped, normal mode, no issue of either severity.
+test('cleanly stopped is stopped, in normal mode, with no issue', () => {
+  assert.deepStrictEqual(
+    STATUSES.filter((status) => cleanlyStopped(environment('env-a', { status }))),
+    ['stopped']
+  );
+  assert.ok(!cleanlyStopped(environment('env-a', { status: 'stopped', mode: 'recovery' })));
+  assert.ok(!cleanlyStopped(environment('env-a', { status: 'stopped', issues: [WARNING] })));
+  assert.ok(
+    !cleanlyStopped(
+      environment('env-a', { status: 'stopped', issues: [{ severity: 'error', title: 'x' }] })
+    )
+  );
+  // An issues channel the snapshot omits is no issue.
+  assert.ok(cleanlyStopped(environment('env-a', { status: 'stopped', issues: undefined })));
+});
+
+test('cleanly managed is managed, in any status but error, in normal mode, with no issue', () => {
+  const managed = { managedBy: 'pilot' };
+  assert.deepStrictEqual(
+    STATUSES.filter((status) => cleanlyManaged(environment('env-a', { status, ...managed }))),
+    ['provisioning', 'running', 'stopping', 'stopped', 'starting', 'deleting']
+  );
+  assert.ok(!cleanlyManaged(environment('env-a', { mode: 'recovery', ...managed })));
+  assert.ok(!cleanlyManaged(environment('env-a', { issues: [WARNING], ...managed })));
+  assert.ok(!cleanlyManaged(environment('env-a')));
+});
+
+// --- the default list ---------------------------------------------------------------------
+
+test('the default list hides the cleanly stopped and the cleanly managed, and nothing else', () => {
+  const fleet = [
+    environment('running'),
+    environment('stopped', { status: 'stopped' }),
+    environment('stopped-recovery', { status: 'stopped', mode: 'recovery' }),
+    environment('stopped-warned', { status: 'stopped', issues: [WARNING] }),
+    environment('errored', { status: 'error' }),
+    environment('managed', { managedBy: 'pilot' }),
+    environment('managed-stopped', { status: 'stopped', managedBy: 'pilot' }),
+    environment('managed-error', { status: 'error', managedBy: 'pilot' }),
+    environment('managed-warned', { issues: [WARNING], managedBy: 'pilot' }),
+    environment('managed-recovery', { mode: 'recovery', managedBy: 'pilot' }),
+  ];
+
+  const shown = list(fleet);
+  assert.deepStrictEqual(ids(shown.rows), [
+    'running',
+    'stopped-recovery',
+    'stopped-warned',
+    'errored',
+    'managed-error',
+    'managed-warned',
+    'managed-recovery',
+  ]);
+
+  const hidden = list(fleet, { hiddenShown: true });
+  assert.deepStrictEqual(ids(hidden.rows), ['stopped', 'managed', 'managed-stopped']);
+});
+
+// A stopped managed environment is counted once, under managed.
+test('the message line counts what the default list hides, by kind', () => {
+  const fleet = [
+    environment('a', { status: 'stopped' }),
+    environment('b', { status: 'stopped' }),
+    environment('c', { managedBy: 'pilot' }),
+    environment('d', { status: 'stopped', managedBy: 'pilot' }),
+    environment('e', { status: 'stopped', managedBy: 'mcp' }),
+    environment('f'),
+  ];
+  assert.strictEqual(list(fleet).message, '2 stopped · 3 managed hidden');
+  assert.strictEqual(list(fleet.slice(0, 2)).message, '2 stopped hidden');
+  assert.strictEqual(list(fleet.slice(2, 3)).message, '1 managed hidden');
+});
+
+test('a default list that hides nothing carries no message line', () => {
+  assert.strictEqual(list([environment('a')]).message, undefined);
+  assert.strictEqual(list([]).message, undefined);
+});
+
+// The attached environment is in the default list whatever its state, so it is neither in the
+// hidden list nor counted.
+test('the attached environment is always in the default list', () => {
+  const fleet = [
+    environment('stopped', { status: 'stopped' }),
+    environment('managed', { managedBy: 'pilot' }),
+    environment('other', { status: 'stopped' }),
+  ];
+  const attached = (envId: string): boolean => envId === 'stopped' || envId === 'managed';
+
+  const shown = list(fleet, { attached });
+  assert.deepStrictEqual(ids(shown.rows), ['stopped', 'managed']);
+  assert.strictEqual(shown.message, '1 stopped hidden');
+  assert.deepStrictEqual(ids(list(fleet, { attached, hiddenShown: true }).rows), ['other']);
+});
+
+// --- the hidden list ----------------------------------------------------------------------
+
+test('the hidden list keeps the fleet order and reads its own message line', () => {
+  const fleet = [
+    environment('b', { managedBy: 'pilot' }),
+    environment('a', { status: 'stopped' }),
+    environment('c', { status: 'stopped', managedBy: 'pilot' }),
+  ];
+  const hidden = list(fleet, { hiddenShown: true });
+  assert.deepStrictEqual(ids(hidden.rows), ['b', 'a', 'c']);
+  assert.strictEqual(hidden.message, HIDDEN_LIST_MESSAGE);
+  assert.strictEqual(HIDDEN_LIST_MESSAGE, 'Stopped and managed environments');
+  // An empty hidden list still says which list it is.
+  assert.strictEqual(list([], { hiddenShown: true }).message, HIDDEN_LIST_MESSAGE);
+});
+
+// --- what the welcome contents read -------------------------------------------------------
+
+test('the welcome state is unloaded until a fleet is read, then whether anything is hidden', () => {
+  assert.strictEqual(list([], { loaded: false }).hiddenEnvironments, 'unloaded');
+  assert.strictEqual(list([], { loaded: false }).message, undefined);
+  assert.strictEqual(list([], { loaded: false, hiddenShown: true }).message, undefined);
+  assert.strictEqual(list([]).hiddenEnvironments, 'none');
+  assert.strictEqual(list([environment('a')]).hiddenEnvironments, 'none');
+  assert.strictEqual(
+    list([environment('a', { status: 'stopped' })]).hiddenEnvironments,
+    'some'
+  );
+  // The same in the hidden list: the key reads what the default list hides.
+  assert.strictEqual(
+    list([environment('a', { status: 'stopped' })], { hiddenShown: true }).hiddenEnvironments,
+    'some'
+  );
+  // An attached environment is shown, so it hides nothing.
+  assert.strictEqual(
+    list([environment('a', { status: 'stopped' })], { attached: () => true }).hiddenEnvironments,
+    'none'
+  );
+});
