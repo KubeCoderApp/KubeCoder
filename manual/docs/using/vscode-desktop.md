@@ -1,9 +1,11 @@
 # The desktop VS Code extension
 
-A KubeCoder panel in your own VS Code, on your own machine. It shows every environment in the
-fleet — running or not — with its status, what it is reporting, and the buttons that act on it:
-start, stop, kill, retry, restart, reset, delete, rename, create, sessions, and the ways in. It is
-the same set of things you can do from [Telegram](telegram.md), in a window you already have open.
+A KubeCoder panel in your own VS Code, on your own machine. It holds every environment in the
+fleet, with its status, what it is reporting, and the buttons that act on it: start, stop, kill,
+retry, restart, reset, delete, rename, create, sessions, and the ways in. The list opens on the
+environments that may need you; the stopped ones and the ones a program manages wait one click
+away ([which environments the list shows](#which-environments-the-list-shows)). It is the same set
+of things you can do from [Telegram](telegram.md), in a window you already have open.
 
 It works whether or not that window is attached to an environment. That is the point: it is how you
 reach an environment you have not opened yet, and how you create one without leaving the editor.
@@ -71,6 +73,38 @@ Three sections in the KubeCoder container: **Environments**, **[Timers](#timers)
 button anywhere, and none is wanted. When the
 window is reconnecting, a spinner in the status bar reads *Connecting to KubeCoder…*.
 
+### Which environments the list shows
+
+**The Environments list opens on the environments that may need you.** It leaves out two kinds
+that need nothing:
+
+- **stopped ones** — stopped, not in [recovery mode](../behavior/recovery-mode.md), and carrying no
+  [error or warning](../behavior/lifecycle.md#errors-and-warnings);
+- **managed ones** — environments a program created as its own (with the automation adapter's
+  [`managed`](automation.md#the-tools), for one), in any status but *error*, not in recovery mode,
+  and carrying no error or warning.
+
+A managed environment that has gone wrong — errored, in recovery mode, or reporting a problem — is
+in the list whoever manages it, because at that point it is yours to look at. The environment this
+window is attached to is always in the list, whatever its state.
+
+When the list leaves anything out, the line above it counts what, by kind: *4 stopped · 3 managed
+hidden*. A managed environment counts as managed whatever its status, so a stopped managed one is
+counted once, as managed.
+
+**The eye icon** in the Environments title bar, *Show stopped and managed environments*, swaps the
+list for exactly the environments it leaves out: one list, not grouped by status, under the line
+*Stopped and managed environments*. A **Back** arrow takes the eye's place there and brings the
+first list back. The rows and their buttons work the same in either. Nothing is remembered: every
+window opens on the first list.
+
+When the first list has nothing to show, the panel reads *No environments are running.*, with a
+**Show stopped and managed environments** button under it where anything is left out; the count
+line gives way to it.
+
+Both lists are in name order — the display name, or the environment id where there is none — with
+the numbers in a name in their order: `dev 2` comes before `dev 10`.
+
 ### An environment row
 
 The row is the environment's name, with an icon for its status. Hovering it shows the card:
@@ -79,6 +113,7 @@ The row is the environment's name, with an icon for its status. Hovering it show
   [one](../behavior/recovery-mode.md);
 - the name and the environment id;
 - the repository, the branch or tag where one is pinned, and the profile;
+- *Managed by* and the client's name, where a program manages it;
 - everything it is reporting — [errors and warnings](../behavior/lifecycle.md#errors-and-warnings),
   in full, with no truncation;
 - how its start-up setup went — the command still running, or each failed command with the tail of
@@ -94,6 +129,9 @@ and loses **both** open buttons for the transport it is attached over — this w
 folder open, and neither button takes you anywhere new. The other transport's two buttons stay,
 because they reach the same environment a different way.
 
+The row of a **managed** environment carries an **M** beside its name — beside the dot, where this
+window is attached to it — and its card names the client that manages it.
+
 ### The buttons on a row
 
 Left to right, and only the ones that apply:
@@ -107,8 +145,9 @@ Left to right, and only the ones that apply:
 | **Open Files over SMB** | opens the environment's `/work` in your file manager, on a running environment where this KubeCoder serves the share ([reaching an environment's files](files.md)) — on Windows, once the share has answered |
 
 **Restart, Reset, Delete and Rename have no button.** They live in the row's right-click menu —
-Shift+F10 opens the same menu from the keyboard. VS Code draws no `…` on a tree row, so that menu
-is their only route to those four verbs.
+Shift+F10 opens the same menu from the keyboard. VS Code draws no `…` on a tree row, so on the row
+that menu is the only route to those four verbs;
+[**KubeCoder: Open Environment…**](#reaching-any-environment) reaches them too.
 
 Kill, Restart, Reset and Delete each ask first, in a dialog naming what that verb costs. Start,
 Stop, Retry and Rename do not.
@@ -257,6 +296,23 @@ environment appears in the list and follows its own build from there.
 
 **KubeCoder: Create Environment** on the command palette does the same thing.
 
+## Reaching any environment
+
+**KubeCoder: Open Environment…** on the command palette reaches every environment, the ones the
+list leaves out included. It lists them all under three headings — *running*, *stopped* and
+*managed* — with each one's status beside it, in name order under each heading, and typing filters
+them. A managed environment is under *managed* whatever its status, and *running* holds every other
+environment that is not stopped: an errored one, and one in the middle of a start or a stop,
+included.
+
+Pick one, and the next list is what you can do with it: exactly the buttons and right-click verbs
+its row offers at that status — the open buttons, the Start, Stop, Kill or Retry of its slot,
+Create Session, Open Files over SMB, Restart, Reset, Delete and Rename, as they apply. Each does what
+its button or menu entry does, asking first where that one asks. An environment deleted while the
+first list was open says so instead.
+
+The command is there once this machine holds a credential the controller has not refused.
+
 ## Opening this manual
 
 The question-mark icon beside the **+** in the Environments title bar opens this manual in your
@@ -325,6 +381,9 @@ planned. Use a second VS Code window with a different setting scope if you need 
 - **The status bar sits on *Connecting to KubeCoder…***. The controller is not answering at the URL
   in `kubecoderDesktop.controllerUrl`. Check you are on the network that can reach it, and that the
   URL is right for [the instance](instances.md) you meant.
+- **An environment is not in the list.** It is stopped or managed, and needs nothing from you: the
+  line above the list counts what is left out. The eye in the title bar shows them all, and
+  **KubeCoder: Open Environment…** reaches any one of them by name.
 - **A row is there but its buttons are not.** Every button is offered exactly where it is accepted.
   A transport's buttons are absent when the deployment does not have it; the open pairs, Create
   Session and Open Files over SMB all need a running environment; and the right-click menu carries

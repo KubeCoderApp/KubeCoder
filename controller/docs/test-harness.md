@@ -70,7 +70,7 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
 
 ## Seeding state
 
-- **`write_env(store, env_id, repo, *, op=, manifest=, created_at=, op_set_at=)`** materialises a
+- **`write_env(store, env_id, repo, *, op=, manifest=, created_at=, op_set_at=, managed_by=)`** materialises a
   full env folder on the temp share: `metadata.json`, plus the on-disk manifest inside the primary
   repo checkout when one is given. This is how an existing env is seeded for read and lifecycle
   tests. It writes **no worker detail** — the record carries none, and the projection reads session,

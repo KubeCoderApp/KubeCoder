@@ -70,9 +70,10 @@ The reseed is the minimal record that describes *this env, errored, explaining i
   surface. `envId` comes from the path, which is authoritative.
 - **Identity is salvaged where the corrupt bytes still carry it.** A record that fails validation
   often still parses as JSON — one hand-edited field, one bad enum, a truncated tail — and `repo`,
-  the display `name` and `createdAt` are taken from it when they are there in the model's shape. A
-  *naive* `createdAt` is dropped rather than kept, because the projection compares it against the
-  live pod's timezone-aware `startedAt`.
+  the display `name`, the managing client `managedBy` and `createdAt` are taken from it when they
+  are there in the model's shape. Dropping the manager would put a client's environment back in
+  the operator's list and in reach of a timer's pick. A *naive* `createdAt` is dropped rather than
+  kept, because the projection compares it against the live pod's timezone-aware `startedAt`.
 - **Where nothing is recoverable the value reads as unknown, never as a plausible one.** `repo`
   falls back to `unknown/unknown` — it reaches the wire as `Environment.repo`, so it must not name a
   repository nobody read — and `createdAt` to the epoch, because the repair's own clock would assert

@@ -55,7 +55,7 @@ the status rather than replacing it, a recovery env being stopped or running lik
 
 ## The display label
 
-An env is named by its **display label**: its operator-set display name when one is set, else its
+An env is named by its **display label**: its display name when one is set, else its
 `env_id`. The fallback rule lives in exactly one place — `display_label_or(name, env_id)`, with
 `display_label(env)` delegating to it — so there is no inline `name or env_id` conditional anywhere
 else. Both `None` and the empty string count as unset.

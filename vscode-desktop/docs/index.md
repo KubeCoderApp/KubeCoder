@@ -19,10 +19,10 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 ## Holding the fleet
 
 - [fleet-state.md](fleet-state.md) — subscribe-then-fetch and why the order is lossless, what each
-  of the five frame kinds it takes does to the store and which views each change moves, the withheld
-  environment that keeps its row and its session set where the fetch drops the rest (D248), the SSE
-  parser and the two fields that cross its boundary, the reconnect ladder and the halt on a refused
-  credential, and the connection indicator.
+  of the five frame kinds it takes does to the store and which views each change moves, the natural
+  label order rows are listed in, the withheld environment that keeps its row and its session set
+  where the fetch drops the rest (D248), the SSE parser and the two fields that cross its boundary,
+  the reconnect ladder and the halt on a refused credential, and the connection indicator.
 - [credential.md](credential.md) — one opaque credential in `SecretStorage` read once at
   activation as a gate that never rejects, the four call outcomes and which of them judge the
   credential, the context key the first-run welcome is gated on — published before anything is
@@ -31,15 +31,23 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 
 ## The environment view
 
+- [environment-lists.md](environment-lists.md) — the default list that hides the cleanly stopped
+  and the cleanly managed, the attached environment always in it, and the hidden list of the rest
+  (D298); the message line's counts and why it is plain text and absent over an empty list, the
+  empty list's welcome and its context key, the title's eye and Back swap, nothing persisted, and
+  the "Open Environment…" pick: every environment under three separators, then the picked one's row
+  verbs.
 - [environment-rows.md](environment-rows.md) — the bare label and the stable row id, the status
   icon and its one warning override, the hover as the bot's card minus the SSH and SMB lines and every
-  length budget, why the hover is not an icon-bearing string, and the two synthetic `resourceUri`
-  schemes one decoration provider serves — the attached marker and the muted session row.
+  length budget plus the managing client, why the hover is not an icon-bearing string, and the two
+  synthetic `resourceUri` schemes one decoration provider serves — the attached marker and managed
+  badge, and the muted session row.
 - [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved
   button order, D232's rule that status decides what the row offers, the lifecycle slot per status
   with its two-button `error` state, the context menu gated verb for verb as the bot's is, the
-  stale-press re-check, the confirmations and what each names, the create picker, and the view
-  title's three actions with the help verb's controller-derived URL.
+  stale-press re-check, the same tokens read off the row by the "Open Environment…" pick, the
+  confirmations and what each names, the create picker, and the view title's actions with the help
+  verb's controller-derived URL.
 - [samba-open.md](samba-open.md) — the folder button's three gates, the URL each platform's opener
   takes and the one place the platform is branched on, the spawned `cmd /c dir` in front of the
   Windows open and why the opener cannot report the failure itself (D249), the copy-path message an

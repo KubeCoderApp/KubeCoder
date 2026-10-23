@@ -117,7 +117,8 @@ transport this window is attached to it over.
 
 `RowDecorations`, the provider that also mutes session rows
 ([environment-rows.md](environment-rows.md)), returns a `●` badge and `charts.blue` for the one row
-whose synthetic `resourceUri` names the attached environment — the same mechanism git tints Explorer
+whose synthetic `resourceUri` names the attached environment (`●M` where a client manages it,
+[environment-rows.md](environment-rows.md#the-managed-badge)) — the same mechanism git tints Explorer
 rows with, so it reads as native. Settling the attachment re-decorates that row and re-renders the
 tree, once. Only the environment half is ever re-decorated; the session half is a constant.
 

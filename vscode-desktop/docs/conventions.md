@@ -5,8 +5,10 @@ What this extension is for, what it may do, and the structural rules every modul
 ## The remit (D229)
 
 The desktop extension is KubeCoder's **control surface for the whole fleet**, running in the
-operator's own VS Code on Windows and Linux. It shows every environment the controller knows
-about, carries the verbs that act on them, and stays live for as long as the window is open.
+operator's own VS Code on Windows and Linux. It holds every environment the controller knows
+about — the ones that need nothing of the operator one click from the default list
+([environment-lists.md](environment-lists.md)) — carries the verbs that act on them, and stays live
+for as long as the window is open.
 
 It is a **UI extension** (`extensionKind: ["ui"]`): it runs on the local host even when the window
 is attached to a remote, and it works in a plain local window attached to nothing. That is the
@@ -82,8 +84,9 @@ The one admitted exception is a **type-only** import: `lib/credential.ts` takes 
 from `vscode` with `import type`, which erases at compile and pulls nothing into the runtime.
 
 `extension.ts` is the other half: the host calls, the wiring, and the classes that hold them
-(`ControllerAccess`, `FleetTree`, `TimersTree`, `CapacityTree`, `ConnectionIndicator`,
-`EnvironmentVerbs`, `SessionVerbs`, `TimerVerbs`, `AttachedWindow`, `RowDecorations`). It registers
+(`ControllerAccess`, `FleetTree`, `EnvironmentsPresentation`, `TimersTree`, `CapacityTree`,
+`ConnectionIndicator`, `EnvironmentVerbs`, `SessionVerbs`, `TimerVerbs`, `AttachedWindow`,
+`RowDecorations`). It registers
 a provider for **every** view — a contributed view with no provider spins forever — pushes every
 registration into `context.subscriptions`, and has no `deactivate`.
 

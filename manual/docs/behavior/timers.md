@@ -9,9 +9,10 @@ one of a few [overflow slots](#at-a-full-node-overflow-slots-and-the-wait) above
 cap, or wait a while for a slot to free up.
 
 A timer belongs to a **project**, not to an environment. The project is the repository, in
-`owner/Name` form, and the timer covers every environment created from that repository. The
-repository is matched without regard to case, so `acme/Widgets` and `acme/widgets` are the same
-project. A project needs no environment for a timer to be created.
+`owner/Name` form, and the timer covers every environment created from that repository but the ones
+an automation client [manages](#which-environment-a-run-takes). The repository is matched without
+regard to case, so `acme/Widgets` and `acme/widgets` are the same project. A project needs no
+environment for a timer to be created.
 
 ## What a timer is
 
@@ -129,8 +130,10 @@ A timer's **next run** is the next occurrence after the last one used up. For a 
 
 The run looks at every environment of the project, in natural, case-insensitive order of their
 visible names: the display name, or the environment id where there is none. `dev 2` comes before
-`dev 10`, and `Alpha` before `beta`. It takes the **first available** one, which is an environment
-that meets all of these:
+`dev 10`, and `Alpha` before `beta`. It leaves out every environment a client manages — one an
+automation created through the [MCP adapter](../using/automation.md#the-tools) as its own: that
+environment is the automation's, and no run puts a prompt into it or starts it. It takes the
+**first available** of the rest, which is an environment that meets all of these:
 
 - it is `running`, in normal mode rather than [recovery mode](recovery-mode.md);
 - no start or stop of it is in progress, and its setup has finished;
@@ -278,7 +281,7 @@ no longer history.
 
 | Outcome and reason | What happened |
 | --- | --- |
-| skipped, `no-environment` | the project has no environment |
+| skipped, `no-environment` | the project has no environment a run may take: none at all, or only managed ones |
 | skipped, `in-use` | no environment was available and none could be started, or the one the run started was taken while it came up |
 | skipped, `no-capacity` | no environment was available, and the environment cap refused starting a stopped one — for a scheduled run, its overflow slots were taken too and its wait for a slot ran out |
 | failed, `start` | the start was refused for another reason, or the environment came up errored, came up stopped, or was not up with its setup finished within 15 minutes |
@@ -299,7 +302,8 @@ could not be read.
 
 **A skip or a failure is never retried.** The occurrence is used up, and the timer's next run is its
 next occurrence. The one wait there is comes before a skip: a scheduled run's wait for a slot. A
-project with no environment has every run skipped until it has one, and the timer stays.
+project with no environment, or only managed ones, has every run skipped until it has one a run may
+take, and the timer stays.
 
 ## How you hear about a skip, a failure or a forced stop
 

@@ -39,8 +39,12 @@ environment whole. Every mutation re-renders the view from what the store holds;
 identity is what keeps selection and expansion straight across that re-render
 ([environment-rows.md](environment-rows.md)).
 
-Rows are listed in **label order**, ties broken by env-id. Insertion order is arrival order, which
-is not an order at all — sorting is what keeps a row where the operator last saw it.
+Rows are listed in **natural label order** (`compareEnvironments`): a run of digits compares as the
+number it spells, so `KubeCoder-2` comes before `KubeCoder-10`. Labels that compare equal — the
+same label, or `env-01` beside `env-1` — are broken by env-id, which is unique, so the order is
+total. Insertion order is arrival order, which is not an order at all — sorting is what keeps a row
+where the operator last saw it. The view's two lists and the "Open Environment…" pick share the one
+comparison ([environment-lists.md](environment-lists.md)).
 
 Each change is announced with a discriminator (`seeded`, `cleared`, `state`, `sessions`, `gone`,
 `timer`, `timer-gone`) and, where it concerns one environment or one timer, its id. What the

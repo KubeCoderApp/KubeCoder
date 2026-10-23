@@ -44,8 +44,9 @@ Inline slots are reserved by number, left to right; a gap is a reservation:
 | 7 | **Create session** — the sparkle |
 | 8 | **Open Files over SMB** — the folder |
 
-**Restart, Reset, Delete and Rename take no slot.** They are the `9_environment` group, so the
-row's right-click menu is their only route; there is no button to place.
+**Restart, Reset, Delete and Rename take no slot.** They are the `9_environment` group, so on the
+row the right-click menu is their only route; there is no button to place. The "Open Environment…"
+pick is the one route off the row ([below](#the-same-tokens-off-the-row)).
 
 The two open pairs are [open-transports.md](open-transports.md); create-session is
 [sessions.md](sessions.md); the Samba folder is [samba-open.md](samba-open.md).
@@ -96,6 +97,15 @@ env-detail keyboards ([button-rows.md](../../bot/docs/ux/button-rows.md)):
 So a `deleting` row offers Delete alone — re-triggering the teardown — and a `stopping` row Rename
 alone.
 
+## The same tokens off the row
+
+`environmentRowTokens` is the token list, in the row's own order — the inline slots left to right,
+then the context menu — and `environmentContextValue` is the kind marker followed by it. The
+"Open Environment…" pick's second step reads the same list, each token mapped to the command its
+button or menu entry runs, so it offers what the row offers at that status and nothing else
+([environment-lists.md](environment-lists.md#every-environment-from-the-palette)). The manifest test
+holds the pick to the host's match of the row's `contextValue`.
+
 ## A press is re-checked against the fleet as it stands
 
 The element the host hands a command is the row **as it was rendered**, and its contents move under
@@ -142,11 +152,13 @@ list, refining through the repo search as the operator types, confirmed with a m
 
 ## The environment view's title
 
-The title carries three actions: the `+`, the help icon beside it, and the collapse-all the host
-draws for a tree view that asked for it. Only the first two are contributed; each carries an explicit
-`@` ordinal on the `navigation` group, which is what fixes help to the right of `+` — the host sorts
-on that ordinal and falls back to comparing titles where one carries none, so an unordinalled pair
-would land in whatever order their titles happen to sort.
+The title carries four actions: the eye or the Back arrow that swaps the view's two lists, one at a
+time ([environment-lists.md](environment-lists.md#the-titles-swap)), the `+`, the help icon beside
+it, and the collapse-all the host draws for a tree view that asked for it. All but the last are
+contributed, each with an explicit `@` ordinal on the `navigation` group: `0` for the swap, `1` for
+`+`, `2` for help. The ordinals are what fix help to the right of `+`: the host sorts on them and
+falls back to comparing titles where one carries none, so an unordinalled pair would land in
+whatever order their titles happen to sort.
 
 The `+` and its palette entry are both gated on a ready credential — a verb that cannot work is not
 offered. **Help is gated by neither**, and deliberately: it needs no credential and no fleet, and the

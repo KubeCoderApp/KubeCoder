@@ -52,7 +52,7 @@ All nineteen slugs the controller raises, with the status each is raised at:
 | `admission-blocked` | 409 | the target node already holds `maxEnvironments` (plus `timers.overflowSlots` for a scheduled timer run's start) — carrying `node`, `runningEnvironments`, `maxEnvironments`, `overflowEnvironments`, `overflowSlots` and `exemptEnvironments` extensions — or it carries no cap entry at all, which is refused too (D140) and carries `node` alone |
 | `not-a-file` | 409 | an env file read or write of something that is not a regular file, or a delete of a directory |
 | `not-a-directory` | 409 | an env file listing of something that is not a directory, or a write that needs a directory where something else stands |
-| `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
+| `name-conflict` | 409 | a rename or a named create whose casefolded display name matches another environment's |
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |
 | `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the deployment composes no tunnel, so the env's worker config carries no `codeTunnel` block, and the worker's own slug is kept; a headless create the worker refused as sandboxed on a pod composed without the sandbox profile, relayed with the worker's title |
 | `file-too-large` | 413 | an env file read or write over 16 MiB, carrying a `maxBytes` extension |

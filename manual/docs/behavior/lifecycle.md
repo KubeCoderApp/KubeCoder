@@ -374,13 +374,13 @@ itself on the next read, and a pod that restarts and does come back reports that
 happens ([above](#errors-and-warnings)) instead of failing anything.
 
 **One kind of failure is not about the pod at all.** Every environment has a small record on
-KubeCoder's storage holding its identity — the repository it was created from, its display name, and
-what you last asked it to do. If that record is ever damaged — a hand edit that got it wrong, or
-damage on the storage under it — KubeCoder neither falls over nor quietly drops the environment. It
-keeps the damaged file alongside the environment's own files under the name `metadata.json.corrupt`,
-puts a minimal stand-in record in its place, and the environment reads `error` with an explanation
-naming the file it kept. Your other environments are unaffected and the environment list carries on
-as normal.
+KubeCoder's storage holding its identity — the repository it was created from, its display name, the
+automation client that manages it where one does, and what you last asked it to do. If that record
+is ever damaged — a hand edit that got it wrong, or damage on the storage under it — KubeCoder
+neither falls over nor quietly drops the environment. It keeps the damaged file alongside the
+environment's own files under the name `metadata.json.corrupt`, puts a minimal stand-in record in
+its place, and the environment reads `error` with an explanation naming the file it kept. Your other
+environments are unaffected and the environment list carries on as normal.
 
 Retry may not be enough here. The stand-in carries only what could be rescued from the damaged file,
 and where nothing could be, there is no repository to build from — the card shows the environment's

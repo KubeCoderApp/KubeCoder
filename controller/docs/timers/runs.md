@@ -109,12 +109,18 @@ pick goes on to its end; a run now names no scheduled timer, so it is never aske
 ## The pick
 
 Picks run under `_pick_lock`, so runs pick in the order they were started. `_candidates` lists the
-project's environments: the fleet list filtered by `project_slug`, ordered by `visible_name_key`
-over the display name, else the env id. That key is the contracts package's shared rule, and the bot
+project's environments that no client manages: the fleet list filtered by `project_slug` and by
+`managedBy` being null, ordered by `visible_name_key` over the display name, else the env id. That key is the contracts package's shared rule, and the bot
 orders its env list by it too
 ([shared-rules.md](../../../packages/kubecoder-contracts/docs/shared-rules.md)). `_pick` takes the
 first candidate that both checks below clear. Every candidate passed over lands in the end's
 `judged` list with the check's detail.
+
+**D297 — a managed environment is never a candidate.** An environment a client manages
+([operations.md](../lifecycle/operations.md#the-managing-client-d296)) is that client's own, created,
+reset and deleted by it, so no run puts a prompt into it or starts it — it is not even judged. A
+project whose only environments are managed has no candidate at all, and its run is
+`skipped / no-environment`, exactly as a project with none.
 
 - **`_unavailable` reads the controller's own state.** It rejects an environment that another run's
   claim holds, that is not `running`, that is not in `normal` mode, that has a lifecycle job in

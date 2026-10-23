@@ -80,7 +80,8 @@ every later one does: the callback stops the fleet session, which does not exist
 The first-run surface is `viewsWelcome` on the environment view, gated on that key. VS Code renders
 welcome contents only for a view with **no children**, which binds the tree: while the state is not
 `ready` the fleet is dropped and the view holds no rows, or the welcome contents would never
-appear.
+appear. The view's other welcome contents, the empty default list's under `ready`, are
+[environment-lists.md](environment-lists.md#the-empty-default-lists-welcome)'s.
 
 All three non-`ready` states offer the same two buttons — **Enroll This Machine** above **Enter a
 Credential** — over copy that differs: the first says this machine holds no credential yet, the

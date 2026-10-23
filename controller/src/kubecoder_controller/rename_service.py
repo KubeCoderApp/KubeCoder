@@ -5,6 +5,9 @@ clear → validate → guard (404 unknown / 409 deleting) → enforce cross-env 
 ``ProblemType.name_conflict`` slug, distinct from the deleting-state ``conflict`` so the bot tells
 the two 409s apart) → persist on the durable ``metadata.json`` → reconcile → best-effort push the
 new name to a *running* env's worker so the live pod's runtime file updates without a restart.
+The trim, the format check and the uniqueness check are module functions
+(:func:`normalize_display_name`, :func:`require_unique_label`) because a create that names its env
+is held to the same rules (``EnvironmentService.create``).
 
 The persist is the source of truth; the live push is a best-effort cache refresh. The push is
 attempted ONLY when the env is running and EVERY push failure is logged and swallowed — the rename

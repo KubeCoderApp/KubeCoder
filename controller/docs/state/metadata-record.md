@@ -17,7 +17,8 @@ be kept in step with a file the operator edits.
 | `createdAt` | set once at create and never re-stamped |
 | `op` | the desired lifecycle operation: `create` \| `start` \| `stop` \| `delete` |
 | `opSetAt` | when the current `op` was recorded (below) |
-| `name` | the optional operator-set display name; `None` falls back to the env-id everywhere |
+| `name` | the optional display name, given at create or set by a rename; `None` falls back to the env-id everywhere |
+| `managedBy` | the client that manages the env, set once at create and never changed; `None` for none — [operations.md](../lifecycle/operations.md#the-managing-client-d296) |
 | `issues` | the persisted issue list — [issues-channel.md](issues-channel.md) |
 | `podAliveAt` | the pod-alive marker — [pod-alive-marker.md](pod-alive-marker.md) |
 | `restartsAtLastReady` | the last-Ready restart watermark — [ready-watermark.md](ready-watermark.md) |

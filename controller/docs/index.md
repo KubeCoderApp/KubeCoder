@@ -94,8 +94,9 @@ changing. Plan-writers assemble a slice's required reading from here.
 ## Lifecycle (`lifecycle/`)
 
 - [lifecycle/operations.md](lifecycle/operations.md) — the six operations (create / start / stop /
-  delete / reset / kill, D111), rename and the optional display name (D112), and the
-  record-don't-raise failure rule.
+  delete / reset / kill, D111), the managing client a create records from its caller and never
+  from the body (D296), rename and the optional display name, which a create may give too (D112),
+  and the record-don't-raise failure rule.
 - [lifecycle/gate.md](lifecycle/gate.md) — the per-env lifecycle gate (D127): the generation token
   that cancels a bring-up without blocking, the three safe points and the compensating delete, the
   single job slot, the outstanding-job count a held `wait` anchors on and the `on_settled` wake that
@@ -354,12 +355,13 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [timers/runs.md](timers/runs.md) — one run, the `PromptRunner` timers and prompt runs share: an
   owner's request, label and progress reports, the boot-pass gate, an environment or a skip (D268),
   a scheduled run's start above the cap on an overflow lease (D283) and its first-in, first-out wait
-  for a slot (D284), the pick in visible-name order and the live session read rather than the cache,
-  per-run claims, starting a stopped env with the start's own admission check as the capacity probe,
-  the in-process headless turn and its reason mapping and result clamp, the conversation id and
-  whole log read before the session ends, the stop at the run's end — guarded for an env the run
-  started, forced and recorded for one on a lease — the end as a timer's record, and a run that
-  raises: settled from how far it got, ending `controller-error`.
+  for a slot (D284), the pick over the environments no client manages (D297) in visible-name order
+  and the live session read rather than the cache, per-run claims, starting a stopped env with the
+  start's own admission check as the capacity probe, the in-process headless turn and its reason
+  mapping and result clamp, the conversation id and whole log read before the session ends, the stop
+  at the run's end — guarded for an env the run started, forced and recorded for one on a lease —
+  the end as a timer's record, and a run that raises: settled from how far it got, ending
+  `controller-error`.
 - [timers/prompt-runs.md](timers/prompt-runs.md) — a timer's run on demand with no timer
   (`POST /prompt-runs`), which never takes an overflow slot or waits: the shared validation and
   random run id, the in-flight file in

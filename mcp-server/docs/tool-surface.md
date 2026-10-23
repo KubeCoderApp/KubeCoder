@@ -111,11 +111,14 @@ reply shape, because the description is all a caller reads before it calls.
   `read_file` is the rule's own "read file": `{content, sha256}`, the numbered lines asked for and
   the whole file's hash, which guards a later `write_file`.
 - **Lists.** `list_environments` returns `{items, unprojectable}`. An item is a headline: env id,
-  name, repo, status, status reason, setup's overall state with the names of the steps that failed,
-  each open issue's severity and title, and when the environment was last used
-  (`last_env_activity`, [D287](../../docs/architecture/env-activity.md)), which earns its place
-  because a sweep for idle environments filters the fleet on it in one call rather than a get per
-  environment. Everything else is `get_environment`'s.
+  name, the client that manages the environment (`managed_by`, null for none), repo, status,
+  status reason, setup's overall state with the names of the steps that failed, each open issue's
+  severity and title, and when the environment was last used (`last_env_activity`,
+  [D287](../../docs/architecture/env-activity.md)). Two of those earn their place by sparing a get
+  per environment: a sweep for idle environments filters the fleet on `last_env_activity` in one
+  call, and a driver tells another client's environments from its own and leaves them alone off
+  `managed_by` ([D296](../../controller/docs/lifecycle/operations.md#the-managing-client-d296)) —
+  the list's `managed_by` filter narrows to one client's. Everything else is `get_environment`'s.
   `unprojectable` stays beside the items: the ids whose record the controller holds but could not
   read on that call (D248). `list_sessions` returns the session row. `list_projects` returns
   `{project, description, cwd}` rows and adds `ProjectView.repo` back **only** to rows whose

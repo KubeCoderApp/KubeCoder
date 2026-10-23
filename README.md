@@ -6,8 +6,8 @@ optional toolchain and service sidecars alongside — then leaves them idle unti
 operator connects in (Remote-SSH or the VS Code tunnel). A new environment comes up
 with no Claude Code session running: sessions are started on request, run under tmux,
 and the worker restores the ones its registry tracks on the next boot. Work is always
-operator-initiated; the only input to "create" is a GitHub reference, and everything
-else comes from the repo's `.kubecoder/config.yaml`.
+operator-initiated; an environment is created from a GitHub reference, and its
+configuration comes from the repo's `.kubecoder/config.yaml`.
 
 This repo holds the **application code**. Requirements, API contracts, and decisions
 live in [`../KubeCoderSpecs`](../KubeCoderSpecs) — that is the source of truth.

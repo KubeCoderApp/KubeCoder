@@ -112,9 +112,9 @@ can react to it.
 
 | Tool | Does |
 | --- | --- |
-| `list_environments` | list the environments, optionally filtered by status and/or repo — a headline per environment in `items`, beside `unprojectable`; see below |
+| `list_environments` | list the environments, optionally filtered by status, repo and/or managing client — a headline per environment in `items`, beside `unprojectable`; see below |
 | `get_environment` | one environment's full current state — everything the other tools leave out |
-| `create_environment` | create an environment for an `owner/name` repo — provisioning is async, so pass a `wait` (below) or poll `get_environment` |
+| `create_environment` | create an environment for an `owner/name` repo, optionally as the automation's own (`managed`) and under a display name (`name`), both below — provisioning is async, so pass a `wait` (below) or poll `get_environment` |
 | `delete_environment` | delete an environment; one that is already gone counts as success |
 | `stop_environment` / `start_environment` | graceful stop / start back up |
 | `kill_environment` | force-stop an environment whose graceful stop is stuck |
@@ -126,15 +126,35 @@ can react to it.
 `list_environments` answers with two fields rather than a bare list: `items`, the environments it
 read, and `unprojectable`, the ids of environments whose record is present but could not be read on
 this call. An id in `unprojectable` is missing from `items` and is **not** gone — the next call
-reads it again. The `status` and `repo` filters narrow `items` only: an environment that could not
-be read carries nothing either filter could match, so it stays in `unprojectable` whatever you
-filter for.
+reads it again. The filters narrow `items` only: an environment that could not be read carries
+nothing a filter could match, so it stays in `unprojectable` whatever you filter for.
 
 An item is a headline, enough to pick the environment you want without a call per environment:
-`env_id`, `name`, `repo`, `status`, `status_reason`, `setup` — its `overall` state and the names of
-the steps that failed (`failed_steps`), null until the environment has reported a setup — and
-`issues`, each open issue's `severity` and `title` — and `last_env_activity`, below. Everything
-else is `get_environment`'s.
+`env_id`, `name`, `managed_by`, `repo`, `status`, `status_reason`, `setup` — its `overall` state and
+the names of the steps that failed (`failed_steps`), null until the environment has reported a
+setup — and `issues`, each open issue's `severity` and `title` — and `last_env_activity`, below.
+Everything else is `get_environment`'s.
+
+**`managed_by` is the client that manages the environment**, null for one no client manages.
+`create_environment` with `managed` set records the caller as the new environment's manager, and
+every caller of this adapter is the one client `mcp`, so that is the name it records and the name
+the `managed_by` filter takes to list them — matched exactly, without regard to case. There is no
+filter for the unmanaged ones.
+
+- **It is set once.** Nothing changes or clears it afterwards: a stop, start, restart, rename or
+  reset keeps it, and revoking the client leaves its name on what it managed.
+- **It marks the environment as that automation's own.** No [timer](#timers) or
+  [prompt run](#prompt-runs) ever picks a managed environment, and the
+  [desktop extension](vscode-desktop.md#which-environments-the-list-shows) leaves one out of its
+  default list while nothing is wrong with it.
+- **It guards nothing.** Any client may still stop, reset or delete a managed environment. One
+  another client manages is that client's to tend: leave it alone.
+
+**`name` gives the new environment its display name from the start**, with the rules
+`rename_environment` applies: trimmed, at most 64 characters, no control characters, and no name
+another environment already shows — its name, or its id where it has none — compared without
+regard to case. A name that breaks a rule fails the call, a taken one as `name-conflict`, and
+nothing is created. Omitted, null or blank, the environment has no name and its id stands in.
 
 **`last_env_activity` is when the environment was last used**, the field to filter on when you look
 for environments nobody is using. `get_environment` carries it too, as `lastEnvActivity`.
@@ -493,7 +513,8 @@ start a headless session in the record's `envId` with `resume` set to it.
 `repo`'s project, or a stopped one started for it and stopped again after, as a fresh headless
 session under the same run timeout
 ([which environment a run takes](../behavior/timers.md#which-environment-a-run-takes)). No timer is
-created, and a project with no environment is accepted: its run is skipped. Like a timer's
+created, and a project with no environment, or only [managed](#the-tools) ones, is accepted: its run
+is skipped. Like a timer's
 **Run now**, it never takes an
 [overflow slot](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait) and never waits
 for one: at a full node its run is skipped for lack of capacity. It takes `repo`,

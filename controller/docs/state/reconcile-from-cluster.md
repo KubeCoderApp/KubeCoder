@@ -9,8 +9,9 @@ controller's gathering seam — the sources, the join key, and what the projecti
 
 `EnvironmentStore` (`store.py`) gathers, per env:
 
-1. **`metadata.json`** on the share → identity (`envId`/`repo`), `createdAt`, the display name, and
-   the desired-op marker (`create|start|stop|delete`), the only controller-managed lifecycle state
+1. **`metadata.json`** on the share → identity (`envId`/`repo`), `createdAt`, the display name, the
+   managing client, and the desired-op marker (`create|start|stop|delete`), the only
+   controller-managed lifecycle state
    ([metadata-record.md](metadata-record.md)). It carries one worker-derived value, the env's
    recorded last activity, which the controller folds in from each `/status` pull
    ([notifications.md](../surfaces/notifications.md#the-environments-last-activity)). The env's
@@ -59,8 +60,8 @@ Both classes are missing from `items`, so a caller that only counts sees no diff
 what a caller **diffing** what it holds against `items` needs, because a one-shot read fault must
 otherwise read to it as a deletion. `GET /environments` carries the pair through as
 `EnvironmentListResponse`, the one list route that does not answer the shared `ListResponse[T]`
-envelope. `unprojectable` is never narrowed by the route's `status` / `repo` query: an env that did
-not project carries no field either filter could read.
+envelope. `unprojectable` is never narrowed by the route's filters: an env that did not project
+carries no field a filter could read.
 
 The withhold is the last point at which the two classes are distinguishable, so `list` names every
 env it withholds and the class it assigned — `warning` for unprojectable, `info` for absent. Nothing

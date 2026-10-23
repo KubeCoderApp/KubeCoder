@@ -45,17 +45,20 @@ the same facts, under the same gates, in the same order.
     **<label>**
     <env-id>                     (only when a name is set, so it is never printed twice)
     <repo> [· <ref>] · <profile>
+    Managed by <client>          (only when a client manages the environment)
     <one line per issue>
     <the setup block, where the snapshot carries one>
     <port links>                 (running only — the ports are reachable only while the pod is up)
     [Open in Headlamp](…)        (iff the snapshot carries a logs link)
 
-Three deliberate departures from the bot's card:
+Four deliberate departures from the bot's card:
 
 - **No SMB line.** The row carries a button that opens the share ([samba-open.md](samba-open.md)),
   so the hover does not repeat its address; the bot has no such button and keeps its line.
 - **No length budgets anywhere.** Every clamp, cap and `… and N more` on the bot exists for
   Telegram's message ceiling; a hover has none.
+- **The managing client.** A managed environment's hover names the client that manages it, the
+  fact behind the row's [managed badge](#the-managed-badge); the bot's card carries no such line.
 - **Headlamp is a card fact of its own.** The bot renders the logs link only inside its
   setup-failed block; here it renders whenever the snapshot carries one. The controller nulls that
   field exactly when its own route would `404`, so a null means no line rather than a dead link.
@@ -96,11 +99,21 @@ tells this extension's rows from everything else's; the env-id is recovered by t
 slash back off. Env-ids are DNS-label-safe, so nothing needs escaping either way.
 
 There are **two** such schemes and one provider, `RowDecorations`, which branches on the scheme:
-`kubecoder-env` carries the attached marker below, and `kubecoder-session` the muted label a headless
-or lingering session row wears ([sessions.md](sessions.md)). A session row carries its URI **iff** it
+`kubecoder-env` carries the attached marker and the managed badge below, and `kubecoder-session` the
+muted label a headless or lingering session row wears ([sessions.md](sessions.md)). A session row carries its URI **iff** it
 is muted, and the decoration behind that scheme never varies — together that is what keeps the host's
 per-URI decoration cache honest, since a row that stops being muted loses the URI rather than keeping
 one whose decoration would have to change under it.
 
 The marker itself — which environment this window is attached to — is
 [open-transports.md](open-transports.md).
+
+### The managed badge
+
+A row whose environment a client manages (`managingClient`, `lib/env-list.ts`) carries the badge
+`M`, and the tooltip `Managed by <client>`. On an attached managed row the badge is `●M` — a
+decoration's badge holds at most two characters, which the pair is — and the two tooltips are
+joined with ` · `. The colour stays the attached marker's alone, so a managed row this window is
+not attached to carries the badge untinted. The provider reads the environment from the fleet store
+under the row's env-id. The manager is fixed at create, so the decoration the host caches for the
+row's URI never goes stale on its account.

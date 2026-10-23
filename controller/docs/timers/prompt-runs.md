@@ -16,7 +16,7 @@ payload and the delivery schedule as a caller sees them are the contract's
 `environment_service.require_repo_format` for `repo`, `timers.require_prompt` for `prompt`, and
 `timers.default_when_empty` for `model` and `reasoningEffort`. A `webhookUrl` must parse as an
 `httpx.URL` with an `http` or `https` scheme and a host (`_require_webhook_url`). A project with no
-environment is accepted, and its run ends `skipped / no-environment`.
+environment, or only managed ones, is accepted, and its run ends `skipped / no-environment`.
 
 The run id is `secrets.token_hex(8)`: random, never a per-process counter. A webhook receiver
 outlives controller restarts, so an id must not come round again. `start` writes the run's
