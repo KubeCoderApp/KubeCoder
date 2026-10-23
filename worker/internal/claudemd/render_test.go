@@ -207,6 +207,12 @@ func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 			"handed back at two minutes", "`CLAUDE_AUTO_BACKGROUND_TASKS`", "`worker-unreachable`",
 			"`session-busy`", "resume=<conversation id>",
 		}},
+		// The file-editor brief -> that agent's own description, which the dispatcher sees in the
+		// agent listing.
+		{"the file-editor agent's brief", []string{
+			"kubecoder:file-editor", "Multi-turn file edits", "## What you need to know about",
+			"review the diff yourself", "Two jobs are theirs",
+		}},
 	}
 	for _, ctx := range matrixCases() {
 		out := render(t, ctx)

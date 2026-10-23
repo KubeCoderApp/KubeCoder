@@ -74,32 +74,12 @@ blocked, and whenever the operator says "let me know" / "notify me". Not for rou
 one is a cost question, not a permission question; never dispatch one to review, verify or
 double-check your own work. Its findings come back in its final message, never as a report
 file (Claude Code refuses a sub-agent's write of one), so ask for a reply sized to what your
-next step needs. Two jobs are theirs.
+next step needs.
 
-**Exploration and reading.** Wide searches, caller surveys, log trawls, surveying
+**Exploration and reading are theirs.** Wide searches, caller surveys, log trawls, surveying
 unfamiliar files — a survey wider than your task needs in context — hand to a subagent
 on the smallest model that fits (Haiku for mechanical, Sonnet for comprehension) and
 take back its conclusion.
-
-**Multi-turn file edits.** Use the **`kubecoder:file-editor`** agent when you need to make
-non-trivial edits to prose (preferably Markdown or text) that can be described well. Do
-**NOT** use this agent for general coding work. Make trivial edits yourself.
-
-It has no shell or search and uses nothing but its prompt, so the prompt carries everything
-it needs:
-
-```
-Task: <what to change>. Update these files:
-
-- `<full path to file>`
-
-## What you need to know about <the reason for the edits>
-
-- <every fact needed to make the edits — complete, because it cannot look anything up>
-```
-
-**Then review the diff yourself** and correct what it got wrong or missed. That pass is part
-of the pattern, not optional: the agent is told its work will be reviewed.
 
 ## Waiting on work
 

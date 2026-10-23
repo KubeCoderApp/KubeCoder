@@ -127,11 +127,13 @@ unprompted behaviour on the same footing, in the environments that render it):
   are stated together: an agent that knows *how* to notify but not *when* either never notifies or spams.
 - **`## Sub-agents`** — delegation as a **standing instruction**, worded to override the stock refusal
   to spawn an agent unasked, plus how a sub-agent's findings come back (its final message, never a
-  report file, which Claude Code refuses a sub-agent's write of), the one agent that needs a prompt
-  shape (`kubecoder:file-editor`) and the review-the-diff pass that closes it. When delegation pays
-  — not for a handful of tool calls, one brief, take the result — is the harness's own guidance on
-  its agent tool, which the section does not restate. It reaches every session in every repo from
-  here, which no per-repo or per-role file does.
+  report file, which Claude Code refuses a sub-agent's write of), and the job to hand one:
+  exploration and reading, on the smallest model that fits. It names no plugin agent: how to brief
+  one, and the review that follows its edits, are in that agent's own description, which the
+  dispatcher sees in the agent listing. When delegation pays — not for a handful of tool calls, one
+  brief, take the result — is the harness's own guidance on its agent tool, which the section does
+  not restate. It reaches every session in every repo from here, which no per-repo or per-role file
+  does.
 - **`## Waiting on work`** — how to wait for work that reports back: a backgrounded command and a
   dispatched sub-agent both re-invoke the session when they finish, so ending the turn *is* the wait
   — headless exactly as interactive, which the headless engine's stdin-open turn (`turn.go`'s
