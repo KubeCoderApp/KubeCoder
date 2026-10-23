@@ -302,8 +302,8 @@ test('every reason has its words, with the environment and without it', () => {
     },
     {
       reason: 'no-environment',
-      reached: 'the project has no environment',
-      unreached: 'the project has no environment',
+      reached: 'the project has no environment a run may take',
+      unreached: 'the project has no environment a run may take',
     },
     {
       reason: 'no-capacity',

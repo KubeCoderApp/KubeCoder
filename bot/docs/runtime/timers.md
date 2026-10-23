@@ -56,7 +56,7 @@ and the detail screen:
 | Reason | Words, with the record's `envId` / without |
 | --- | --- |
 | `in-use` | every environment was in use |
-| `no-environment` | the project has no environment |
+| `no-environment` | the project has no environment a run may take |
 | `no-capacity` | no capacity to start an environment |
 | `start` | could not start {env} / could not start an environment |
 | `worker-unreachable` | could not reach the worker in {env} / could not reach the worker |

@@ -209,7 +209,7 @@ type ReasonWords = string | { reached: (env: string) => string; unreached: strin
 
 const REASON_WORDS: Record<TimerFailureReason, ReasonWords> = {
   'in-use': 'every environment was in use',
-  'no-environment': 'the project has no environment',
+  'no-environment': 'the project has no environment a run may take',
   'no-capacity': 'no capacity to start an environment',
   start: { reached: (env) => 'could not start ' + env, unreached: 'could not start an environment' },
   'worker-unreachable': {

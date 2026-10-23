@@ -3996,7 +3996,7 @@ _LABELS = {"e-1": "KubeCoder-1"}
     ("reason", "reached", "unreached"),
     [
         (TimerFailureReason.in_use, "every environment was in use", None),
-        (TimerFailureReason.no_environment, "the project has no environment", None),
+        (TimerFailureReason.no_environment, "the project has no environment a run may take", None),
         (TimerFailureReason.no_capacity, "no capacity to start an environment", None),
         (TimerFailureReason.start, "could not start KubeCoder-1", "could not start an environment"),
         (

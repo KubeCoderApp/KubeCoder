@@ -1265,7 +1265,7 @@ _TIMER_OUTCOME_HEAD = {
 # The skip reasons' words. They name no environment: the judged lines under the headline do.
 _TIMER_SKIP_WORDS = {
     TimerFailureReason.in_use: "every environment was in use",
-    TimerFailureReason.no_environment: "the project has no environment",
+    TimerFailureReason.no_environment: "the project has no environment a run may take",
     TimerFailureReason.no_capacity: "no capacity to start an environment",
 }
 
