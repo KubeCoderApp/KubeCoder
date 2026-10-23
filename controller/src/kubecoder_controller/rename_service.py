@@ -143,9 +143,8 @@ class RenameService:
         # The persisted name is what a subscriber must be shown, so the reconcile runs HERE and not
         # after :meth:`push`: that push is best-effort and swallows every failure (CT-07), which is
         # precisely the case where the pod's runtime file is stale and the pushed record is the
-        # correct copy. ``name`` is outside the D166 tracked tuple, so this moves surface ① only —
-        # no envelope, no card re-render. Takes no metadata env lock here (the ordering invariant
-        # in ``change_reconciler.py``); the persist above released its own.
+        # correct copy. Takes no metadata env lock here (the ordering invariant in
+        # ``change_reconciler.py``); the persist above released its own.
         self._reconcile(env_id)
         return renamed
 
