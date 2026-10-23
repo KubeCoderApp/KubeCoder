@@ -90,6 +90,21 @@ def test_list_environments_passes_filters_and_parses_the_envelope() -> None:
     assert fleet.items[0].status == EnvStatus.running
     assert fleet.unprojectable == ["e-2"]
 
+    asyncio.run(make_client(handler).list_environments(managed_by="pilot"))
+    assert seen["url"] == "http://controller:8080/environments?managedBy=pilot"
+
+
+def test_create_sends_managed_and_name() -> None:  # slice 250
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        return httpx.Response(202, json=env_json())
+
+    asyncio.run(make_client(handler).create_environment("a/b", managed=True, name="Pilot 1"))
+
+    assert json.loads(seen["body"]) == {"repo": "a/b", "managed": True, "name": "Pilot 1"}
+
 
 def _check_lifecycle_post(method_name: str, expected_path: str, status: str) -> object:
     seen: dict = {}

@@ -115,6 +115,7 @@ class EnvironmentRow(BaseModel):
 
     env_id: str
     name: str | None
+    managed_by: str | None
     repo: str
     status: EnvStatus
     status_reason: str | None
@@ -199,6 +200,7 @@ def _row(env: Environment) -> EnvironmentRow:
     return EnvironmentRow(
         env_id=env.env_id,
         name=env.name,
+        managed_by=env.managed_by,
         repo=env.repo,
         status=env.status,
         status_reason=env.status_reason,
@@ -269,20 +271,33 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
     async def list_environments(
         status: Annotated[EnvStatus | None, Field(description="Optional status filter.")] = None,
         repo: Annotated[str | None, Field(description="Optional `owner/name` repo filter.")] = None,
+        managed_by: Annotated[
+            str | None,
+            Field(
+                description="Optional filter: only the environments this client manages, matched "
+                "exactly, case-insensitively — `mcp` for the ones created through this adapter "
+                "with `managed`. There is no filter for the unmanaged ones."
+            ),
+        ] = None,
     ) -> EnvironmentList:
-        """List the dev environments, optionally filtered by status and/or repo — headlines only.
-        Returns `{items, unprojectable}`. Each item is
-        `{env_id, name, repo, status, status_reason, setup, issues, last_env_activity}`: `setup` is
-        `{overall, failed_steps}` (the names of the steps that failed; null until the environment
-        reports a setup), `issues` is each open issue's `{severity, title}`, and `last_env_activity`
-        is when the environment was last used — the time of this call while it is in use (a VS Code
-        window or SSH session connected, or a Claude turn running), otherwise the last use
-        recorded, and null when none has been recorded yet. Everything else —
-        pod, services, ports, endpoints, capabilities, setup steps and their output, issue detail,
-        the logs link — is `get_environment`'s. `unprojectable` holds the ids of environments whose
+        """List the dev environments, optionally filtered by status, repo and/or managing client —
+        headlines only. Returns `{items, unprojectable}`. Each item is
+        `{env_id, name, managed_by, repo, status, status_reason, setup, issues, last_env_activity}`:
+        `managed_by` is the client that manages the environment, null when none does. Every caller
+        of this adapter is the one client `mcp`; an environment another client manages is that
+        client's own, created, reset and deleted by it — leave it alone, though nothing enforces
+        this. `setup` is `{overall, failed_steps}` (the names of the steps that failed; null until
+        the environment reports a setup), `issues` is each open issue's `{severity, title}`, and
+        `last_env_activity` is when the environment was last used — the time of this call while it
+        is in use (a VS Code window or SSH session connected, or a Claude turn running), otherwise
+        the last use recorded, and null when none has been recorded yet. Everything else — pod,
+        services, ports, endpoints, capabilities, setup steps and their output, issue detail, the
+        logs link — is `get_environment`'s. `unprojectable` holds the ids of environments whose
         record is present but could not be read on this call — they are missing from `items` and
-        are not gone. The `status`/`repo` filters never narrow `unprojectable`."""
-        response = await call_controller(controller.list_environments(status=status, repo=repo))
+        are not gone. The filters never narrow `unprojectable`."""
+        response = await call_controller(
+            controller.list_environments(status=status, repo=repo, managed_by=managed_by)
+        )
         return EnvironmentList(
             items=[_row(env) for env in response.items], unprojectable=response.unprojectable
         )
@@ -309,16 +324,38 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
         repo: Annotated[str, Field(description="The `owner/name` repo to spin up an env for.")],
         wait: OperationWait = EnvWait.none,
         wait_ms: WaitMs = WAIT_MS_DEFAULT,
+        managed: Annotated[
+            bool,
+            Field(
+                description="Record the caller as the new environment's manager (its "
+                "`managed_by`), marking it as this automation's own. Every caller of this adapter "
+                "is the one client `mcp`, so the manager recorded is `mcp`. It is never changed or "
+                "cleared afterwards, and a timer or prompt run never picks a managed environment."
+            ),
+        ] = False,
+        name: Annotated[
+            str | None,
+            Field(
+                description="The new environment's display name, held to `rename_environment`'s "
+                "rules: trimmed, at most 64 characters, no control characters. Omitted, null or "
+                "blank: none, so the id stands in. A name another environment already shows — its "
+                "name, or its id when it has none, case-insensitively — is a `name-conflict` tool "
+                "error, and nothing is created."
+            ),
+        ] = None,
     ) -> OperationResult:
-        """Create a new dev environment for a repo. Provisioning is async, so an unattended run
-        passes a `wait` and is answered when the environment is there. Returns this operation's
-        result, not the environment record:
+        """Create a new dev environment for a repo — with `managed`, as the client `mcp`'s own;
+        with `name`, under that display name from the start. Provisioning is async, so an
+        unattended run passes a `wait` and is answered when the environment is there. Returns this
+        operation's result, not the environment record:
         `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}` —
         `wait` explains `wait_ended`; `failed_setup_steps` (each `{name, output}`) and
         `error_issues` (the error issues' titles) are filled whenever the environment carries a
         failure. `get_environment` reads the rest."""
         reply = await call_controller(
-            client_for(wait).create_environment(repo, wait, clamp_wait_ms(wait_ms))
+            client_for(wait).create_environment(
+                repo, wait, clamp_wait_ms(wait_ms), managed=managed, name=name
+            )
         )
         return _operation_result(wait, reply)
 

@@ -230,6 +230,64 @@ def test_create_environment_sends_repo() -> None:
     }
 
 
+def test_create_environment_forwards_managed_and_name() -> None:  # slice 250 (R3, R12)
+    seen: dict = {}
+    created = env_json(name="Pilot 1", managedBy="mcp")
+    context = make_context(_recorder(httpx.Response(202, json=created), seen))
+
+    result = call_tool(
+        context,
+        "create_environment",
+        {"repo": "pvginkel/DesignAssistant", "managed": True, "name": "Pilot 1"},
+    )
+
+    assert result.isError is False
+    assert json.loads(seen["body"]) == {
+        "repo": "pvginkel/DesignAssistant",
+        "managed": True,
+        "name": "Pilot 1",
+    }
+    assert result.structuredContent["name"] == "Pilot 1"
+
+
+def test_create_environment_name_conflict_is_a_tool_error() -> None:  # slice 250 (R12)
+    conflict = {"type": "name-conflict", "title": "Name already in use", "status": 409}
+    context = make_context(lambda _request: httpx.Response(409, json=conflict))
+
+    result = call_tool(context, "create_environment", {"repo": "pvginkel/x", "name": "Taken"})
+
+    assert "name-conflict" in tool_error_text(result)
+
+
+def test_create_environment_describes_managed_and_name() -> None:  # slice 250 (R3, R12)
+    # Both are optional and off by default, and the argument descriptions are where a caller learns
+    # that the manager recorded is this adapter's one client, not the caller behind it.
+    context = make_context(_recorder(httpx.Response(202, json=env_json()), {}))
+
+    properties = _tool_input_schema(context, "create_environment")["properties"]
+
+    assert properties["managed"]["default"] is False
+    assert properties["name"]["default"] is None
+    assert "`mcp`" in properties["managed"]["description"]
+    assert "name-conflict" in properties["name"]["description"]
+    assert "`managed`" in _tool_description(context, "create_environment")
+
+
+def test_list_environments_filters_on_the_managing_client() -> None:  # slice 250 (R3)
+    seen: dict = {}
+    response = httpx.Response(200, json={"items": [], "unprojectable": []})
+    context = make_context(_recorder(response, seen))
+
+    call_tool(context, "list_environments", {"status": "running", "managed_by": "pilot"})
+    assert seen["params"] == {"status": "running", "managedBy": "pilot"}
+
+    call_tool(context, "list_environments", {})
+    assert seen["params"] == {}
+
+    description = _tool_input_schema(context, "list_environments")["properties"]["managed_by"]
+    assert "`mcp`" in description["description"]
+
+
 def test_list_environments_returns_the_whole_envelope_and_passes_filter() -> None:
     seen: dict = {}
     response = httpx.Response(200, json={"items": [env_json()], "unprojectable": ["e-2"]})
@@ -830,6 +888,7 @@ def test_list_environments_rows_are_headlines() -> None:
         pod={"phase": "Running", "ready": True},
         logsUrl="https://logs.home/e-1",
         lastEnvActivity="2026-10-08T21:14:03Z",
+        managedBy="pilot",
     )
     response = httpx.Response(
         200, json={"items": [full, env_json("e-2", status="stopped")], "unprojectable": ["e-3"]}
@@ -844,6 +903,7 @@ def test_list_environments_rows_are_headlines() -> None:
             {
                 "env_id": "e-1",
                 "name": "My Env",
+                "managed_by": "pilot",
                 "repo": "pvginkel/DesignAssistant",
                 "status": "running",
                 "status_reason": "waiting for pod",
@@ -857,6 +917,7 @@ def test_list_environments_rows_are_headlines() -> None:
             {
                 "env_id": "e-2",
                 "name": None,
+                "managed_by": None,
                 "repo": "pvginkel/DesignAssistant",
                 "status": "stopped",
                 "status_reason": None,
@@ -867,6 +928,9 @@ def test_list_environments_rows_are_headlines() -> None:
         ],
         "unprojectable": ["e-3"],
     }
+    # A required field that may be null, so a row without a manager says so (D265, slice 250 R3).
+    row_schema = _tool_output_schema(context, "list_environments")["$defs"]["EnvironmentRow"]
+    assert "managed_by" in row_schema["required"]
 
 
 def test_only_get_environment_offers_the_setup_output_opt_in() -> None:
@@ -912,6 +976,8 @@ _RESULT_FIELDS = ["wait_ended", "failed_setup_steps", "error_issues", "get_envir
 RESHAPED_DESCRIPTIONS = {
     "list_environments": [
         "env_id",
+        "managed_by",
+        "`mcp`",
         "status_reason",
         "failed_steps",
         "last_env_activity",

@@ -212,7 +212,10 @@ class ControllerClient:
         return EnvOpReply(Environment.model_validate(resp.json()), outcome)
 
     async def list_environments(
-        self, status: EnvStatus | None = None, repo: str | None = None
+        self,
+        status: EnvStatus | None = None,
+        repo: str | None = None,
+        managed_by: str | None = None,
     ) -> EnvironmentListResponse:
         """The fleet route's whole envelope — the projected ``items`` and the ``unprojectable``
         env-ids, whose record is on the share but whose projection faulted (controller-api.md).
@@ -222,6 +225,8 @@ class ControllerClient:
             params["status"] = status.value
         if repo is not None:
             params["repo"] = repo
+        if managed_by is not None:
+            params["managedBy"] = managed_by
         resp = await self._request("GET", "/environments", params=params or None)
         return EnvironmentListResponse.model_validate(resp.json())
 
@@ -236,9 +241,17 @@ class ControllerClient:
         return Environment.model_validate(resp.json())
 
     async def create_environment(
-        self, repo: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
+        self,
+        repo: str,
+        wait: EnvWait = EnvWait.none,
+        wait_ms: int = WAIT_MS_DEFAULT,
+        *,
+        managed: bool = False,
+        name: str | None = None,
     ) -> EnvOpReply:
-        body = CreateEnvironmentRequest(repo=repo).model_dump(by_alias=True)
+        body = CreateEnvironmentRequest(repo=repo, managed=managed, name=name).model_dump(
+            by_alias=True
+        )
         params = self._wait_params(wait, wait_ms)
         resp = await self._request("POST", "/environments", params=params or None, json=body)
         return self._env_op_reply(resp, wait)
