@@ -47,7 +47,7 @@ them are inert rather than walking off the end.
 
 **Enter on an empty list does nothing** — one rule for both tabs, not a guard bolted onto one. Either
 tab can reach that state: Reconnect with no sessions, New when `--omit-current-folder` drops the row a
-candidate-less env's tab would otherwise have held
+failed candidate fetch's tab would otherwise have held
 ([connect-cli.md](connect-cli.md#the-new-tab--the-only-launch-folder-picker-d104)).
 
 An empty New tab renders the muted line `no repositories found`, chevron-indented like a row and

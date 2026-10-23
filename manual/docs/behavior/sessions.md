@@ -147,7 +147,9 @@ rebuilt every time the picker opens, with nothing to apply and no restart. One c
 only need for a while goes](persistence.md#work-your-checkouts). Two things do not count — a
 `CLAUDE.md` git does not know about, and a differently-spelled name (`claude.md`, `CLAUDE.md.bak`).
 So if a folder you expected is missing, the first thing to check is whether its `CLAUDE.md` is
-actually in the repository.
+actually in the repository. The one exception is the folder a session starts in when nothing names one
+— the environment's own project: it is always listed, at the top when it has no tracked `CLAUDE.md` of
+its own, and never twice.
 
 The two entry points differ in where they drop you — and, with it, in which session Reconnect starts
 on. `--ui` always opens on **New**, and arrowing over to Reconnect leaves the cursor on the most

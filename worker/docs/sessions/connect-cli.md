@@ -206,13 +206,23 @@ The target row and its highlight answer **two separate questions**:
 
 The flag's own resolution rules are in [cwd-flag.md](cwd-flag.md).
 
+**The folders the tab lists** are the discovered candidates, preceded by the env's configured launch
+folder — the response's `configuredCwd`, where a cwd-less start lands — whenever discovery did not
+list it (`withConfiguredCwd`). Discovery offers only tracked-`CLAUDE.md` folders, so the primary repo
+can be missing from it; the tab offers it all the same, as an ordinary row, which is the rule
+vscode-desktop's launch-folder picker applies too. Both strings come from one response in one display
+form, so membership is a plain string match and the folder is never listed twice; and because the
+cases below match the target against the whole list, a configured folder that is also the target is
+pre-highlighted rather than repeated as a target row. A failed fetch carries no configured folder and
+adds nothing.
+
 Resolving those separately gives three cases:
 
-- the target **matches a discovered candidate** (compared in display space via `workpath.Display`):
+- the target **matches a listed folder** (compared in display space via `workpath.Display`):
   that candidate is pre-highlighted and **no** target row is appended, so a single Enter launches
   there;
 - the target matches nothing and **equals the pwd**: an **unselected** `Current folder (<display>)`
-  row is appended, with the cursor on the first discovered candidate;
+  row is appended, with the cursor on the first listed folder;
 - the target matches nothing and is **anything else**: a **pre-selected**
   `Requested folder (<display>)` row is appended, because the operator named a folder they are not
   standing in.
@@ -240,14 +250,13 @@ A candidate's row sends its own `/work`-relative string, which round-trips throu
 `ResolveLaunchCwd`'s re-rooting; the target row sends the **absolute** target path, so the recorded
 cwd matches future pwd filters (D082). See [../cwd-resolution.md](../cwd-resolution.md).
 
-**The tab never hard-fails.** A candidate-fetch error or an empty candidate list still yields a usable
-tab, because the builder offers the target row — with no candidates the result is exactly that row at
-cursor 0. A fetch error additionally raises a warning, carried into the program and printed on the
+**The tab never hard-fails.** A candidate-fetch error still yields a usable tab, because the builder
+offers the target row — with no folders to list the result is exactly that row at cursor 0. A fetch error additionally raises a warning, carried into the program and printed on the
 restored terminal.
 
-**`--omit-current-folder` is the one input that can leave the tab with no rows at all**, and only in
-an env whose candidate list is empty or unfetchable: there the row it drops would have been the tab's
-only one. That is not a case to guard against — the flag is honoured unconditionally, with no
+**`--omit-current-folder` is the one input that can leave the tab with no rows at all**, and only
+when the candidate fetch failed — an empty discovery still lists the configured folder: there the row
+it drops would have been the tab's only one. That is not a case to guard against — the flag is honoured unconditionally, with no
 last-row-survives branch and no startup usage error, so its effect never depends on the rest of the
 list. Enter on the resulting tab is inert like Enter on any empty list, and what the tab paints in
 place of the rows is [picker-frame.md](picker-frame.md)'s. The Reconnect tab is untouched by the flag.

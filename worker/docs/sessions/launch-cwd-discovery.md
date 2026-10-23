@@ -103,7 +103,8 @@ time on the tmux path ([../cwd-resolution.md](../cwd-resolution.md)).
 It is **not necessarily one of the candidates**: the folder may carry no tracked `CLAUDE.md`, or sit
 outside every scanned root. The discoverer neither adds it to the candidate list nor filters the list
 by it — it answers both questions in one call, and because one display rule renders both, a consumer
-compares them as plain strings.
+compares them as plain strings. The connect CLI's New tab does exactly that, offering the folder
+ahead of the candidates whenever they do not include it ([connect-cli.md](connect-cli.md)).
 
 ## The two endpoints
 
