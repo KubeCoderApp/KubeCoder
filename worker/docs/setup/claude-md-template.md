@@ -50,7 +50,7 @@ both generated hook scripts and the `settings.json` the worker merges one flag i
 | Section | Varies on |
 | --- | --- |
 | `# Environment: <envId>` + the `/work/<cwd>` working directory | `EnvId`, `Cwd` |
-| `## GitHub access` | `GithubLevel` — the test is `eq .GithubLevel "rw"`, so `rw` states push is allowed and **every other value** takes the else branch: no credentials, network git will fail |
+| `## GitHub access` | `GithubLevel` — the test is `eq .GithubLevel "rw"`, so `rw` states push works, leaving whether to push to the repo's conventions and the operator, and **every other value** takes the else branch: no credentials, network git will fail |
 | `## Kubernetes access` | `EnvId` names `KUBECODER_ENVIRONMENT_ID`; `Kubeconfigs` gates the inventory below — one bullet per projected entry, wrapped in kubectl's mechanism prose, and nothing at all when the list is empty |
 | `## KubeCoder fleet access` | `FleetAdmin` — the whole section is present only in an environment holding the capability, and absent everywhere else ([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)) |
 | `## Commits & notifications` | nothing — fixed text |
@@ -128,8 +128,10 @@ unprompted behaviour on the same footing, in the environments that render it):
 - **`## Sub-agents`** — delegation as a **standing instruction**, worded to override the stock refusal
   to spawn an agent unasked, plus how a sub-agent's findings come back (its final message, never a
   report file, which Claude Code refuses a sub-agent's write of), the one agent that needs a prompt
-  shape (`kubecoder:file-editor`) and the review-the-diff pass that closes it. It reaches every session
-  in every repo from here, which no per-repo or per-role file does.
+  shape (`kubecoder:file-editor`) and the review-the-diff pass that closes it. When delegation pays
+  — not for a handful of tool calls, one brief, take the result — is the harness's own guidance on
+  its agent tool, which the section does not restate. It reaches every session in every repo from
+  here, which no per-repo or per-role file does.
 - **`## Waiting on work`** — how to wait for work that reports back: a backgrounded command and a
   dispatched sub-agent both re-invoke the session when they finish, so ending the turn *is* the wait
   — headless exactly as interactive, which the headless engine's stdin-open turn (`turn.go`'s
@@ -179,7 +181,9 @@ preamble is what tells the agent the reach is fleet-wide and that another enviro
 else's workspace, and an unprompted caution does not belong behind a command. It also says which
 timer surface to reach for — `kc timer` for the environment's own project, the adapter's
 `create_timer` for any other ([timer-cli.md](../timer-cli.md)) — since such an environment holds
-both. Both are a knowing
+both. What one fleet call means — the wait levels and budget, an expired wait, the reply shapes — is
+not taught here: it is in that tool's description, which the agent reads before it can make the
+call. Both are a knowing
 departure from the D147 split rather than drift back into it.
 
 ## Goldens

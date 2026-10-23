@@ -8,8 +8,8 @@ directly into `/work`.
 ## GitHub access
 
 {{ if eq .GithubLevel "rw" -}}
-This environment has **read-write** GitHub access. You may `git push` to the checked-out
-repositories, per each repo's conventions.
+This environment has **read-write** GitHub access: `git push` works. Whether to push is for each
+repo's conventions and the operator to decide.
 {{- else -}}
 This environment has **no** GitHub credentials. Treat all repositories as local-only;
 network git operations will fail.
@@ -39,28 +39,21 @@ only by passing `--kubeconfig` explicitly.
 ## KubeCoder fleet access
 
 This environment holds the **`fleetAdmin`** capability: KubeCoder's own MCP tools are registered in
-its sessions and they act on the **whole fleet**, not on this environment alone — listing, creating,
-starting, stopping and deleting environments, running their projects' build/test/lint entry points,
-and driving sessions inside them (interactive and headless alike). A headless session started with a
-strict MCP config or with the fleet tools disabled runs without them, and the second without their
-credential too. Another environment is someone else's workspace: name the environment you mean on
-every call, and get the operator's word before you stop, reset or delete one.
+its sessions and they act on the **whole fleet**, not on this environment alone. A headless session
+started with a strict MCP config or with the fleet tools disabled runs without them, and the second
+without their credential too. Another environment is someone else's workspace:
+name the environment you mean on every call, and get the operator's word before you stop, reset
+or delete one.
 
-**Ask for a wait; never watch a pod from a sidecar.** `create_environment`, `start_environment`,
-`restart_environment`, `reset_environment` and `get_environment` take `wait` — `ready` (running,
-sessions can start) or `settled` (running, and the worker has reported its setup sequence and that
-sequence has finished) — with `wait_ms`, 15 minutes by default and clamped to 60. The four
-operations wait for the bring-up they scheduled, so a restart is answered from the new pod. A
-`wait_ended: expired` is not a failure: re-poll with `get_environment`.
+**Ask for a wait; never watch a pod from a sidecar.** The environment operations and
+`get_environment` take `wait`; its description has the levels, the budget and what an expired wait
+means.
 
 **Size a wait as though it holds your turn.** Only an interactive session's own call is
 handed back at two minutes: a call made from a sub-agent never is, and a headless session
 backgrounds nothing unless `CLAUDE_AUTO_BACKGROUND_TASKS` is set in its environment. KubeCoder
 sets it nowhere: pass it through `start_headless_session`'s `env_vars` when a session you drive
 needs it. That tool also takes `agent`, `model` and `reasoning_effort`.
-
-**Operations report their own result; `list_environments` rows are headlines.** For the rest — pod,
-services, setup steps — call `get_environment`; `include_setup_output=true` adds the steps' output.
 
 **When an environment restarts under a session you drive**, `get_session_response` answers
 `worker-unreachable` (502) while the pod is away — re-poll it. A `conflict` (409) means the
@@ -91,14 +84,10 @@ blocked, and whenever the operator says "let me know" / "notify me". Not for rou
 ## Sub-agents
 
 **Dispatching sub-agents is pre-authorized here — do not ask first.** Whether to dispatch
-one is a cost question, not a permission question: a sub-agent re-establishes context,
-re-explores, reports back, and you then re-read its report. Delegate when the payoff
-clearly exceeds that — never for work a handful of tool calls finishes (a few reads, a
-few edits, a simple search), and never to review, verify or double-check your own work.
-One sub-agent over several; brief it fully the first time; when it reports, take its
-result rather than redoing it. Its findings come back in its final message, never as a
-report file (Claude Code refuses a sub-agent's write of one), so ask for a reply sized
-to what your next step needs. Two jobs are theirs.
+one is a cost question, not a permission question; never dispatch one to review, verify or
+double-check your own work. Its findings come back in its final message, never as a report
+file (Claude Code refuses a sub-agent's write of one), so ask for a reply sized to what your
+next step needs. Two jobs are theirs.
 
 **Exploration and reading.** Wide searches, caller surveys, log trawls, surveying
 unfamiliar files — a survey wider than your task needs in context — hand to a subagent
@@ -109,8 +98,8 @@ take back its conclusion.
 non-trivial edits to prose (preferably Markdown or text) that can be described well. Do
 **NOT** use this agent for general coding work. Make trivial edits yourself.
 
-The agent does no research of its own: it has no shell and no search tools, and it is told
-to use nothing but the prompt it is given. So the prompt carries everything it needs.
+It has no shell or search and uses nothing but its prompt, so the prompt carries everything
+it needs:
 
 ```
 Task: <what to change>. Update these files:
@@ -122,9 +111,8 @@ Task: <what to change>. Update these files:
 - <every fact needed to make the edits — complete, because it cannot look anything up>
 ```
 
-**Then review the diff yourself.** `git diff` when it returns and correct what it got wrong
-or missed. That pass is part of the pattern, not optional: the agent is told its work will
-be reviewed, and the turns you saved are what pays for reading the result properly.
+**Then review the diff yourself** and correct what it got wrong or missed. That pass is part
+of the pattern, not optional: the agent is told its work will be reviewed.
 
 ## Waiting on work
 
@@ -155,7 +143,7 @@ sized within the Bash tool's 10-minute cap.
 These commands wrap this environment:
 
 - **`kc`** — the KubeCoder CLI for introspection and configuration.
-- **`kc project`** - runs the repo's curated build/test/lint entry points — prefer it
+- **`kc project`** — runs the repo's curated build/test/lint entry points — prefer it
   over ad-hoc build commands (`kc project info` lists what's configured).
 - **`kc env describe`** — a full rundown of *this* environment: the tool containers
   and services available (what each is for, plus their ports, passwords and memory
@@ -164,9 +152,9 @@ These commands wrap this environment:
   (once with `--at` or on a `--cron` schedule; the prompt from `--prompt-file`,
   `-` for stdin), `list` (next and last runs), `delete <id>`.
 - **`cexec <tool> <cmd…>`** — run a command in a sibling tool container, in your
-  current directory (e.g. `cexec <tool> npm run build`). Arguments are passed
+  current directory. Arguments are passed
   exactly as given, like `kubectl exec`; for compound commands use
-  `cexec <tool> sh -c 'cd web && npm run build'`.
+  `cexec <tool> sh -c 'cd <dir> && <cmd>'`.
 {{- if .ImageBuilder }}
 - **`kaniko`** — build a container image: `kaniko --context <dir> --destination <ref>`
   (`--no-push` builds without pushing). The context directory is tarred here and

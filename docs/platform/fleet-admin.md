@@ -164,8 +164,8 @@ with, it does.
 - **Operations report their own result; `list_environments` rows are headlines** (D265). The rest
   of an environment — pod, services, setup steps — is `get_environment`'s, and its setup output only
   under `include_setup_output: true`: a suppressed `outputTail` reads `""` beside the step's name and
-  status, so the failed-step signal survives on every call. The preamble teaches this, and of the
-  reply fields only `wait_ended: expired`; the rest are in the tool descriptions, because every
+  status, so the failed-step signal survives on every call. The tool descriptions teach this and
+  the reply fields, `wait_ended: expired` included, and the preamble does not, because every
   granted session pays for the preamble in context.
 - **`start_headless_session` takes `agent`, `model`, `reasoning_effort` and `env_vars`** beside
   `cwd` and `resume`, so an unattended run chooses what its session drives with, and
