@@ -181,9 +181,11 @@ preamble is what tells the agent the reach is fleet-wide and that another enviro
 else's workspace, and an unprompted caution does not belong behind a command. It also says which
 timer surface to reach for — `kc timer` for the environment's own project, the adapter's
 `create_timer` for any other ([timer-cli.md](../timer-cli.md)) — since such an environment holds
-both. What one fleet call means — the wait levels and budget, an expired wait, the reply shapes — is
-not taught here: it is in that tool's description, which the agent reads before it can make the
-call. Both are a knowing
+both. What one fleet call means — the wait levels and budget, how long to let it hold the turn, an
+expired wait, the reply shapes — is not taught here: it is in that tool's description, which the
+agent reads before it can make the call. Nor is what to do when a drive call is refused while an
+environment restarts: that next step rides the refusal's own text, which the agent reads when it
+meets it ([error-mapping.md](../../../mcp-server/docs/error-mapping.md)). Both are a knowing
 departure from the D147 split rather than drift back into it.
 
 ## Goldens

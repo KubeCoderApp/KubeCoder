@@ -157,7 +157,8 @@ first:
   `start_headless_session`'s `env_vars`.
 
 So a wait is sized as though it holds the caller's turn — in the shape this project drives the fleet
-with, it does.
+with, it does. Every long-poll's `wait_ms` description says so, and `env_vars`'s names the variable
+([tool-surface.md](../../mcp-server/docs/tool-surface.md)); the preamble does not.
 
 ### What comes back, and what a driven session starts with
 
@@ -188,7 +189,9 @@ with, it does.
 
 There is no resume-once-it-is-back primitive; with the wait the hand-off is mechanical. A refusal
 reaches the caller as `controller rejected the request [<slug>, status <N>]`, and the **slug**, not
-the status code, is what branches it:
+the status code, is what branches it. A drive tool's refusal carries the branch's next step on a line
+of its own ([error-mapping.md](../../mcp-server/docs/error-mapping.md)), so the agent reads the recipe
+when it meets the error, not in the preamble:
 
 - **`worker-unreachable` (502)** from `get_session_response` — the pod is away. Re-poll.
 - **`conflict` (409)** — the environment is not running. `get_environment` with `wait: settled`;

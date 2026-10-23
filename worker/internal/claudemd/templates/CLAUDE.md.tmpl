@@ -49,19 +49,6 @@ or delete one.
 `get_environment` take `wait`; its description has the levels, the budget and what an expired wait
 means.
 
-**Size a wait as though it holds your turn.** Only an interactive session's own call is
-handed back at two minutes: a call made from a sub-agent never is, and a headless session
-backgrounds nothing unless `CLAUDE_AUTO_BACKGROUND_TASKS` is set in its environment. KubeCoder
-sets it nowhere: pass it through `start_headless_session`'s `env_vars` when a session you drive
-needs it. That tool also takes `agent`, `model` and `reasoning_effort`.
-
-**When an environment restarts under a session you drive**, `get_session_response` answers
-`worker-unreachable` (502) while the pod is away — re-poll it. A `conflict` (409) means the
-environment is not running: `get_environment` with `wait: settled`, then
-`start_headless_session(resume=<conversation id>)`, then send "continue" — but if that wait comes
-back `error` or `stopped`, the environment did not return: report that instead of retrying. A
-`session-busy` 409 is a different signal — that session is mid-turn.
-
 **Timers: `kc timer` for this project, `create_timer` for any other.** `kc timer` acts on this
 environment's own project alone; the MCP timer tools name a `repo` and reach every project.
 

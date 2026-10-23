@@ -201,6 +201,12 @@ func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 			"15 minutes by default", "clamped to 60", "`wait_ended: expired`",
 			"rows are headlines", "include_setup_output",
 		}},
+		// Wait sizing -> the wait_ms and env_vars descriptions; the restart recipe -> the drive tools'
+		// error text, read when the error is hit.
+		{"fleet wait sizing and restart recipe", []string{
+			"handed back at two minutes", "`CLAUDE_AUTO_BACKGROUND_TASKS`", "`worker-unreachable`",
+			"`session-busy`", "resume=<conversation id>",
+		}},
 	}
 	for _, ctx := range matrixCases() {
 		out := render(t, ctx)
@@ -297,31 +303,20 @@ func TestFleetAccessSection(t *testing.T) {
 }
 
 // TestFleetDriveGuidance covers the actionable half of the fleet section: what a granted agent must
-// do differently, which nothing else in the pod tells it at the moment a session starts. Each block
-// exists because the alternative is a wrong default — watching a pod through a sidecar's kubectl
-// instead of asking for a wait; sizing a wait for a hand-back that a sub-agent's call and a headless
-// session never get; treating a restarting pod as a failure. What one call means — the wait levels
-// and budget, an expired wait, the reply shapes (D265) — is the tool descriptions', which an agent
-// reads before it can make that call; TestTrimmedReferenceMaterialAbsent keeps it from creeping
-// back. The full condition list is the platform doc's (../../../docs/platform/fleet-admin.md); this
-// is the eager half, and it stays short because every granted session pays for it on every turn.
+// do differently, which nothing else in the pod tells it at the moment a session starts — ask for a
+// wait instead of watching a pod through a sidecar's kubectl. What one call means — the wait levels
+// and budget, how long to let it hold the turn, an expired wait, the reply shapes (D265) — is the
+// tool descriptions', which an agent reads before it can make that call, and what to do when a
+// drive call is refused under a restarting environment is that refusal's text;
+// TestTrimmedReferenceMaterialAbsent keeps both from creeping back. The full condition list is the
+// platform doc's (../../../docs/platform/fleet-admin.md); this is the eager half, and it stays short
+// because every granted session pays for it on every turn.
 func TestFleetDriveGuidance(t *testing.T) {
 	on := render(t, Context{EnvId: "e", Cwd: "c", GithubLevel: "rw", FleetAdmin: true})
 	for _, want := range []string{
 		// The waits: ask for one, and where its semantics live.
 		"never watch a pod from a sidecar",
 		"`get_environment` take `wait`; its description has the levels",
-		// The hand-back a driver here cannot count on, and the variable that buys it back.
-		"handed back at two minutes",
-		"`CLAUDE_AUTO_BACKGROUND_TASKS`",
-		"`env_vars`",
-		// The knobs a headless session is driven with.
-		"`agent`, `model` and `reasoning_effort`",
-		// The restart recipe, in the conditions the controller actually returns.
-		"`worker-unreachable` (502)",
-		"`conflict` (409)",
-		"`session-busy` 409",
-		"resume=<conversation id>",
 	} {
 		if !strings.Contains(on, want) {
 			t.Errorf("fleet drive guidance missing %q", want)
@@ -337,7 +332,7 @@ func TestFleetDriveGuidance(t *testing.T) {
 	// The guidance is gated with the section it belongs to: an environment with no fleet reach is not
 	// told how to drive one.
 	off := render(t, baseCtx())
-	for _, banned := range []string{"`CLAUDE_AUTO_BACKGROUND_TASKS`", "`worker-unreachable`"} {
+	for _, banned := range []string{"never watch a pod from a sidecar", "`get_environment`"} {
 		if strings.Contains(off, banned) {
 			t.Errorf("fleet drive guidance rendered without the capability (%q)", banned)
 		}
