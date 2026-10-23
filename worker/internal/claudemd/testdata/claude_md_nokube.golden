@@ -20,6 +20,12 @@ The pod env var **`KUBECODER_ENVIRONMENT_ID`** holds this environment's id
 **Commit strategy.** Commit early and often. Do not create topic branches unless requested; commit
 into the current branch, even if this is the main branch.
 
+**Shared working trees.** Where another session may share the tree, stage nothing until you commit,
+and commit with `git commit -- <paths>` (a new file: `git add <file> && git commit -- <paths>`).
+Another session's pathless commit then cannot take your changes. In a specs repo, a change swept
+into the wrong commit by accident is never a problem: the operator accepts it, so leave the history
+as it is.
+
 **Notifications.** To reach the operator, call the **`notification` MCP tool** with a `message`
 string. Notify on tasks that take — or are expected to take — over 10 minutes, on completion or when
 blocked, and whenever the operator says "let me know" / "notify me". Not for routine progress.

@@ -361,6 +361,20 @@ func TestCommitAndNotificationNote(t *testing.T) {
 		if !strings.Contains(out, "Do not create topic branches unless requested") {
 			t.Errorf("commit strategy missing (ctx %+v)", ctx)
 		}
+		// A shared tree: commit by path, so another session's pathless commit cannot take staged
+		// changes; and in a specs repo a swept-up change is never a problem.
+		for _, want := range []string{
+			"stage nothing until you commit",
+			"`git commit -- <paths>`",
+			"`git add <file> && git commit -- <paths>`",
+			"In a specs repo, a change swept",
+			"is never a problem",
+			"leave the history",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("shared working tree tip missing %q (ctx %+v)", want, ctx)
+			}
+		}
 		// The mechanism: the worker-hosted MCP tool.
 		if !strings.Contains(out, "`notification` MCP tool") {
 			t.Errorf("notification MCP tool guidance missing (ctx %+v)", ctx)

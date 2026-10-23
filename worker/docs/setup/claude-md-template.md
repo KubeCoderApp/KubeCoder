@@ -118,7 +118,10 @@ Four fixed sections survive that rule because all four are unprompted behaviour,
 depend on a skill's description happening to trigger (the conditional fleet-access section is
 unprompted behaviour on the same footing, in the environments that render it):
 
-- **`## Commits & notifications`** — the commit strategy, plus how and when to reach the operator. The
+- **`## Commits & notifications`** — the commit strategy, a tip for a working tree another session
+  may share (stage nothing until the commit, commit by path, so a pathless commit cannot take staged
+  changes), the ruling that a change swept into the wrong commit in a specs repo is never a problem,
+  plus how and when to reach the operator. The
   mechanism is the worker-hosted **`notification` MCP tool** (see [../api/mcp-server.md](../api/mcp-server.md)),
   never the host-only `send_message` script, which does not exist in a pod. Mechanism and trigger rule
   are stated together: an agent that knows *how* to notify but not *when* either never notifies or spams.
