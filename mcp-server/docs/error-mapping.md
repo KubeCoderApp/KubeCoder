@@ -21,6 +21,27 @@ The `type` slug is included deliberately. It is the stable, documented half of t
 a caller can branch on `name-conflict`, `session-busy` or `validation-error` without parsing prose.
 The `detail` is appended only when present.
 
+## Hints: the next step, where the caller meets the error
+
+A family whose callers have something to do about a slug passes `call_controller` its **hints**: a
+static next step per `type`, appended to the message on a line of its own. The session drive tools
+are the one family that does (`tools/session.py`'s `DRIVE_HINTS`), for the three refusals a driver
+meets when the environment under its session restarts:
+
+- **`worker-unreachable`** — the pod is away; call again.
+- **`conflict`** — the environment is not running: wait for it with `get_environment` and
+  `wait: settled`, report an `error` or `stopped` answer instead of retrying, and otherwise carry
+  the conversation on with `start_headless_session(resume=<conversation_id>)` and send it
+  `"continue"`.
+- **`session-busy`** — the session is mid-turn and the environment is fine: collect the turn with
+  `get_session_response` before sending again.
+
+Hints are keyed per family because a slug means different things on different routes: `conflict` is
+the shared gate's environment-not-running on the session routes and a hash mismatch on a file
+write. The recipe is in the error text rather than in the per-env preamble because a session reads
+an error only when it meets one, while every session with fleet access pays for the preamble
+([fleet-admin.md](../../docs/platform/fleet-admin.md)).
+
 ## What is not an error
 
 - **A command that ran and failed.** The project verbs return `ProjectCommandResult` with

@@ -144,7 +144,9 @@ snapshot and refuses an interactive session with a message naming the four tools
 forwarding a drive call to a tmux-backed session produces a confusing failure deep in the worker,
 and the client cannot tell the kind without asking either. That one snapshot answers the caller's
 optional conversation assertion too, checked first
-([session-conversation.md](session-conversation.md)).
+([session-conversation.md](session-conversation.md)). A refusal of a drive tool carries the
+family's hints, the next step for an environment restarting under the session
+([error-mapping.md](error-mapping.md#hints-the-next-step-where-the-caller-meets-the-error)).
 
 ## Getting the answer back
 

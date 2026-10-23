@@ -393,6 +393,33 @@ def test_start_headless_says_claude_decides_an_absent_launch_knob() -> None:
     assert "configured default" not in description
 
 
+def test_env_vars_says_kubecoder_sets_the_background_variable_nowhere() -> None:
+    # A headless session backgrounds nothing on its own; the pass-through is the one way in.
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+    description = _tool_input_schema(context, "start_headless_session")["properties"]["env_vars"][
+        "description"
+    ]
+
+    assert "backgrounds nothing" in description
+    assert "`CLAUDE_AUTO_BACKGROUND_TASKS`" in description
+    assert "KubeCoder sets it nowhere: pass it here" in description
+
+
+def test_get_session_response_budget_says_to_size_it_for_a_held_turn() -> None:
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+    budget = _tool_input_schema(context, "get_session_response")["properties"]["wait_ms"][
+        "description"
+    ]
+
+    for phrase in (
+        "Size it as though the call holds your turn",
+        "moved to the background after two minutes",
+        "sub-agent",
+        "`CLAUDE_AUTO_BACKGROUND_TASKS`",
+    ):
+        assert phrase in budget, phrase
+
+
 def test_incoming_session_id_hits_the_name_path() -> None:  # session_id → ① {name} path param
     seen: list = []
     handler = _route(
@@ -1283,6 +1310,86 @@ def test_send_to_busy_session_is_distinct_busy_error() -> None:
 
     text = tool_error_text(result)
     assert "session-busy" in text  # distinct from the env-not-running 409 conflict
+    # The hint says what to do instead: the turn in flight is collected, not queued behind.
+    assert "mid-turn and the environment is fine" in text
+    assert "`get_session_response` before sending again" in text
+
+
+# The four drive tools and the arguments each takes beyond the handle.
+DRIVE_TOOLS = [
+    ("send_session_message", {"text": "x"}),
+    ("get_session_response", {}),
+    ("get_session_log", {}),
+    ("interrupt_session", {}),
+]
+
+
+def _problem(status: int, type_: str, title: str) -> httpx.Response:
+    return httpx.Response(
+        status,
+        json={"type": type_, "title": title, "status": status},
+        headers={"content-type": "application/problem+json"},
+    )
+
+
+def test_a_drive_tool_on_an_env_that_is_not_running_names_the_restart_recipe() -> None:
+    # The gate's `conflict` is what a driver meets once the environment under its session has gone
+    # down: the error is where it learns to wait for the env, then resume the conversation.
+    conflict = _problem(409, "conflict", "environment is not running")
+    for tool, extra in DRIVE_TOOLS:
+        context = make_context(lambda request, conflict=conflict: conflict)
+
+        result = call_tool(context, tool, {"env": ENV, "session_id": NAME, **extra})
+
+        text = tool_error_text(result)
+        assert "[conflict, status 409]: environment is not running\n" in text, tool
+        for phrase in (
+            "`get_environment` and `wait: settled`",
+            "If that answers `error` or `stopped`, it did not come back",
+            "`start_headless_session(resume=<conversation_id>)`",
+            'send it "continue"',
+        ):
+            assert phrase in text, (tool, phrase)
+
+
+def test_a_drive_tool_with_the_pod_away_says_to_call_again() -> None:
+    unreachable = _problem(502, "worker-unreachable", "Worker unreachable")
+    for tool, extra in DRIVE_TOOLS:
+        context = make_context(lambda request, unreachable=unreachable: unreachable)
+
+        result = call_tool(context, tool, {"env": ENV, "session_id": NAME, **extra})
+
+        text = tool_error_text(result)
+        assert "[worker-unreachable, status 502]" in text, tool
+        assert "pod is away, as it is during a restart: call this again" in text, tool
+        assert "resume=" not in text, tool  # the recipe is the `conflict`'s, not this one's
+
+
+def test_get_session_response_hints_a_refusal_of_the_stream_itself() -> None:
+    # The guard's status read passed; the long-poll is what the pod's departure refuses.
+    default = _route(
+        [], {("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="busy", turn=0))}
+    )
+    stream = _route(
+        [], {("GET", RESPONSE_PATH): _problem(502, "worker-unreachable", "Worker unreachable")}
+    )
+    context = make_context(default, stream_handler=stream)
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert "call this again" in tool_error_text(result)
+
+
+def test_a_lifecycle_tool_carries_no_drive_hint() -> None:
+    # The hints are the drive tools': the lifecycle reads and the start verbs map a refusal as
+    # every other tool does.
+    conflict = _problem(409, "conflict", "environment is not running")
+    context = make_context(lambda request: conflict)
+
+    result = call_tool(context, "get_session", {"env": ENV, "session_id": NAME})
+
+    text = tool_error_text(result)
+    assert text.endswith("[conflict, status 409]: environment is not running")
 
 
 def test_get_session_log_returns_joined_condensed_text() -> None:

@@ -30,7 +30,7 @@ from kubecoder_contracts import (
 
 from ..context import AdapterContext
 from ..controller_client import ControllerClient, ControllerError, EnvOpReply
-from ..waits import WAIT_MS_DEFAULT, WAIT_MS_MAX, clamp_wait_ms
+from ..waits import WAIT_MS_DEFAULT, WAIT_MS_MAX, WAIT_SIZING, clamp_wait_ms
 from .errors import call_controller, to_tool_error
 
 # Reusable arg annotation for the env identifier every tool binds to (CT-20).
@@ -80,7 +80,7 @@ WaitMs = Annotated[
         ge=0,
         description=f"How long a `wait=ready|settled` call may block, in milliseconds. Defaults to "
         f"{WAIT_MS_DEFAULT} (15 min) and is capped at {WAIT_MS_MAX} (60 min) — a larger ask is "
-        f"clamped down to the cap, never refused. Ignored when `wait` is `none`.",
+        f"clamped down to the cap, never refused. Ignored when `wait` is `none`. {WAIT_SIZING}",
     ),
 ]
 IncludeSetupOutput = Annotated[

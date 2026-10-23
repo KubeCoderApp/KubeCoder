@@ -17,6 +17,14 @@ from __future__ import annotations
 WAIT_MS_DEFAULT = 900_000  # 15 minutes
 WAIT_MS_MAX = 3_600_000  # 60 minutes — ①'s own ceiling
 
+# Closes every `wait_ms` description: what a held call costs the caller, which Claude Code decides
+# (docs/platform/fleet-admin.md, "Whether a long call hands control back").
+WAIT_SIZING = (
+    "Size it as though the call holds your turn: only an interactive session's own call is moved "
+    "to the background after two minutes; one made from a sub-agent, or from a headless session "
+    "without `CLAUDE_AUTO_BACKGROUND_TASKS` set, holds the turn for the whole wait."
+)
+
 
 def clamp_wait_ms(wait_ms: int) -> int:
     return min(wait_ms, WAIT_MS_MAX)

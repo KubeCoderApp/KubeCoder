@@ -42,7 +42,10 @@ Two things carry the human-readable half:
   `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`, the file family's `FilePath` /
   `Offset`, and the timer family's `TimerId`. `tools/project.py`, `tools/session.py` and
   `tools/file.py` import `Env` from `tools/environment.py`, so the env identifier is described once
-  for every tool that takes it.
+  for every tool that takes it. The long-polls' `wait_ms` descriptions share a closing sentence,
+  `waits.py`'s `WAIT_SIZING`: size the wait as though the call holds the caller's turn, because a
+  sub-agent's call is never moved to the background, nor is a headless session's without
+  `CLAUDE_AUTO_BACKGROUND_TASKS`.
 
 The file family copies the gitblit MCP server's file tools rather than inventing a vocabulary: the
 tool names, the arguments — their names snake_case like every other tool's (`start_line`,

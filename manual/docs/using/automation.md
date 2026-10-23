@@ -439,8 +439,9 @@ environment is still up — the last `get_session_response` reply already carrie
 id, and send it `continue`.
 
 A tool error along the way names its cause, as
-`controller rejected the request [<reason>, status <code>]`. Three reasons matter here, and it is the
-reason rather than the status code that tells them apart:
+`controller rejected the request [<reason>, status <code>]`, and a drive tool's error adds the next
+step on a line of its own. Three reasons matter here, and it is the reason rather than the status
+code that tells them apart:
 
 - **`worker-unreachable`** from a drive tool: the pod is away. Poll again.
 - **`conflict`**: the environment is not running. Wait for it as above, then resume. If that wait

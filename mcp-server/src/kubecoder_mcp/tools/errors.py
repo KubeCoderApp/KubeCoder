@@ -11,17 +11,22 @@ project build with ``ok=false``, Task 05) is NOT an error — it is a normal too
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 
 from mcp.server.fastmcp.exceptions import ToolError
 
 from ..controller_client import ControllerError
 
+# A tool family's static next step per ① problem ``type``, appended on a line of its own. Keyed per
+# family because a slug means different things on different routes: ``conflict`` is the shared
+# gate's environment-not-running on the session routes, a hash mismatch on a file write.
+Hints = Mapping[str, str]
 
-def to_tool_error(exc: ControllerError) -> ToolError:
+
+def to_tool_error(exc: ControllerError, hints: Hints | None = None) -> ToolError:
     """Build the LLM-facing tool error from a controller problem. Includes the stable ``type`` slug
-    (so a caller can branch on ``name-conflict`` / ``session-busy`` / …) and
-    the human ``detail`` when present."""
+    (so a caller can branch on ``name-conflict`` / ``session-busy`` / …), the human ``detail``
+    when present, and the ``hints`` entry for that slug when there is one."""
     problem = exc.problem
     message = (
         f"controller rejected the request [{problem.type}, status {problem.status}]: "
@@ -29,16 +34,20 @@ def to_tool_error(exc: ControllerError) -> ToolError:
     )
     if problem.detail:
         message = f"{message} — {problem.detail}"
+    hint = hints.get(problem.type) if hints else None
+    if hint:
+        message = f"{message}\n{hint}"
     return ToolError(message)
 
 
-async def call_controller[T](coro: Awaitable[T]) -> T:
+async def call_controller[T](coro: Awaitable[T], hints: Hints | None = None) -> T:
     """Await a controller-client call, converting a :class:`ControllerError` into an MCP tool error.
 
     Every tool body wraps its single ① call in this helper, so the whole surface maps ① refusals and
     transport failures onto tool errors identically — the tool layer's one place for that mapping.
+    A family whose callers act on a slug passes its ``hints``.
     """
     try:
         return await coro
     except ControllerError as exc:
-        raise to_tool_error(exc) from exc
+        raise to_tool_error(exc, hints) from exc

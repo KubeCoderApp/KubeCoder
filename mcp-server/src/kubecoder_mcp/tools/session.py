@@ -68,9 +68,9 @@ from kubecoder_contracts import MessageEvent, SessionMode, SessionState, StatusS
 
 from ..context import AdapterContext
 from ..controller_client import ControllerClient, ControllerError
-from ..waits import WAIT_MS_DEFAULT, WAIT_MS_MAX, clamp_wait_ms
+from ..waits import WAIT_MS_DEFAULT, WAIT_MS_MAX, WAIT_SIZING, clamp_wait_ms
 from .environment import Env
-from .errors import call_controller
+from .errors import Hints, call_controller
 
 # `get_session_response` takes its long-poll budget from the adapter's shared wait budget
 # (`waits.py`): a **large** default, so one call holds the ① response stream open for the whole turn
@@ -157,7 +157,10 @@ StartEnvVars = Annotated[
         "ordered list of `NAME=VALUE` strings, merged onto the process environment with these "
         "winning (order and duplicate names preserved). A malformed token, or a NAME beginning "
         "with `KUBECODER_` (the environment's own variable namespace), is refused. It is named "
-        "`env_vars` because `env` is the environment id. Absent ⇒ no pass-through variables."
+        "`env_vars` because `env` is the environment id. A headless session backgrounds nothing "
+        "unless `CLAUDE_AUTO_BACKGROUND_TASKS` is set in its environment, and KubeCoder sets it "
+        "nowhere: pass it here when the session you drive needs it. Absent ⇒ no pass-through "
+        "variables."
     ),
 ]
 StartSandbox = Annotated[
@@ -357,6 +360,20 @@ def _assert_conversation(env: str, snapshot: StatusSnapshot, expected: str | Non
     )
 
 
+# What a driver does next when one of the drive tools is refused: the shared gate's two answers for
+# an environment that restarts under the session, and the send's no-queue busy signal.
+DRIVE_HINTS: Hints = {
+    "worker-unreachable": "The environment's pod is away, as it is during a restart: call this "
+    "again.",
+    "conflict": "The environment is not running. Wait for it with `get_environment` and "
+    "`wait: settled`. If that answers `error` or `stopped`, it did not come back: report that "
+    "instead of retrying. Otherwise this session went with the old pod: carry its conversation on "
+    'with `start_headless_session(resume=<conversation_id>)` and send it "continue".',
+    "session-busy": "That session is mid-turn and the environment is fine: collect the turn with "
+    "`get_session_response` before sending again.",
+}
+
+
 RESERVED_ENV_PREFIX = "KUBECODER_"
 
 
@@ -392,7 +409,9 @@ async def _require_headless(
     checked **first**: an interactive session under a handle the caller expected to name its own
     headless conversation is the stale-handle case, not a wrong-kind mistake. Returns the
     snapshot."""
-    snapshot = await call_controller(controller.get_session_status(env, session_id, None))
+    snapshot = await call_controller(
+        controller.get_session_status(env, session_id, None), DRIVE_HINTS
+    )
     _assert_conversation(env, snapshot, expect_conversation_id)
     if snapshot.mode != SessionMode.headless:
         raise ToolError(
@@ -611,7 +630,7 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         session to `busy` synchronously and **errors if it is already busy** (`session-busy` — one
         message in flight, no queue). Headless-only; errors on an interactive session."""
         await _require_headless(controller, env, session_id, expect_conversation_id)
-        await call_controller(controller.send_session_message(env, session_id, text))
+        await call_controller(controller.send_session_message(env, session_id, text), DRIVE_HINTS)
         return {}
 
     @mcp.tool()
@@ -626,7 +645,7 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 f"current turn completes, or until this elapses (→ `state: running`, re-poll). "
                 f"Defaults to {WAIT_MS_DEFAULT} (15 min), so one call usually returns the whole "
                 f"turn, and is capped at {WAIT_MS_MAX} (60 min) — a larger ask is clamped down to "
-                f"the cap, never refused.",
+                f"the cap, never refused. {WAIT_SIZING}",
             ),
         ] = WAIT_MS_DEFAULT,
         expect_conversation_id: ExpectConversationId = None,
@@ -647,7 +666,10 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         `running` reply can carry null. Headless-only; errors on an interactive session."""
         snapshot = await _require_headless(controller, env, session_id, expect_conversation_id)
         read = await call_controller(
-            stream_controller.stream_session_response(env, session_id, clamp_wait_ms(wait_ms), None)
+            stream_controller.stream_session_response(
+                env, session_id, clamp_wait_ms(wait_ms), None
+            ),
+            DRIVE_HINTS,
         )
         conversation_id = await _conversation_after_read(controller, env, session_id, snapshot)
         result = read.result
@@ -697,7 +719,7 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         head_count = head if not tail else None
         tail_count = head if tail else None
         response = await call_controller(
-            controller.get_session_log(env, session_id, head_count, tail_count)
+            controller.get_session_log(env, session_id, head_count, tail_count), DRIVE_HINTS
         )
         return SessionLog(text="\n".join(response.lines))
 
@@ -710,5 +732,5 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         """Stop the in-flight work; the session stays alive and its current message resolves as
         `state: interrupted`. Returns `{}`. Headless-only; errors on an interactive session."""
         await _require_headless(controller, env, session_id, expect_conversation_id)
-        await call_controller(controller.interrupt_session(env, session_id))
+        await call_controller(controller.interrupt_session(env, session_id), DRIVE_HINTS)
         return {}

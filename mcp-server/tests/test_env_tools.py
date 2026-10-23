@@ -707,6 +707,22 @@ def test_wait_description_carries_the_levels_and_the_expiry() -> None:
     assert str(WAIT_MS_MAX) in budget
 
 
+def test_every_wait_budget_says_to_size_it_for_a_held_turn() -> None:
+    # Whether a held call hands the caller's turn back is Claude Code's to decide, and in a
+    # sub-agent or a headless session it does not: the budget is where a driver learns that.
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+
+    for tool, _args, _method, _path in WAIT_TOOLS:
+        budget = _tool_input_schema(context, tool)["properties"]["wait_ms"]["description"]
+        for phrase in (
+            "Size it as though the call holds your turn",
+            "moved to the background after two minutes",
+            "sub-agent",
+            "`CLAUDE_AUTO_BACKGROUND_TASKS`",
+        ):
+            assert phrase in budget, (tool, phrase)
+
+
 def test_operation_wait_description_names_every_ending() -> None:
     # A driver learns what `wait_ended` can read from the argument that produces it.
     context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))

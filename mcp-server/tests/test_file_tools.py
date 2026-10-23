@@ -393,6 +393,7 @@ def test_write_file_hash_mismatch_is_a_conflict_tool_error() -> None:
 
     assert "[conflict, status 409]" in text
     assert "the file has changed" in text
+    assert "resume=" not in text  # the session drive tools' `conflict` hint means nothing here
 
 
 # --- delete_file --------------------------------------------------------------------------
