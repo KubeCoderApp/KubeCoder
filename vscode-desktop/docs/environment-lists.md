@@ -58,6 +58,12 @@ ahead of the `+` (`navigation@1`) and help (`navigation@2`). Both need a ready c
 is on the palette: each acts on what the view shows, and the view's title is where it is drawn. A
 window on the hidden list stays on it when the credential drops.
 
+A start swaps the view back too. When the controller accepts a start of an environment of the
+operator's own while the hidden list is shown, `FleetTree.started` takes the view to the default
+list, which is where that environment goes as it leaves `stopped` (`startLeavesHiddenList`). A
+managed environment stays hidden in any status but `error`, so starting one leaves the view where
+it is, as does a start the controller refused.
+
 The swap renames the view too. `EnvironmentsPresentation` sets `TreeView.title` from the list a
 render drew, only when it moves: `Environments - hidden` over the hidden list, empty or not, and
 `Environments` over the default one — the view's `name` in `package.json`, which

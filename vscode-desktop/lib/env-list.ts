@@ -35,6 +35,13 @@ export function cleanlyManaged(env: Environment): boolean {
   return managingClient(env) !== undefined && env.status !== 'error' && untroubled(env);
 }
 
+// Whether starting an environment the hidden list holds takes it out of that list: a start moves it
+// off `stopped`, which is all that hid one of the operator's own, while a managed one stays hidden
+// in any status but `error`.
+export function startLeavesHiddenList(env: Environment): boolean {
+  return managingClient(env) === undefined;
+}
+
 // The view's title over each list. The default list's is the view's `name` in package.json, which
 // is what the host draws until the title is first set.
 export const DEFAULT_LIST_TITLE = 'Environments';

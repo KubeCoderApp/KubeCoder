@@ -10,6 +10,7 @@ import {
   cleanlyStopped,
   environmentList,
   managingClient,
+  startLeavesHiddenList,
 } from '../lib/env-list';
 import type { EnvironmentListInput } from '../lib/env-list';
 
@@ -198,6 +199,13 @@ test('the hidden list keeps the fleet order and carries no description', () => {
   const hidden = list(fleet, { hiddenShown: true });
   assert.deepStrictEqual(ids(hidden.rows), ['b', 'a', 'c']);
   assert.strictEqual(hidden.description, undefined);
+});
+
+// A start moves an environment off `stopped`, which takes one of the operator's own out of the
+// hidden list; a managed one stays hidden in any status but `error`.
+test('a start takes an environment of the operator own out of the hidden list', () => {
+  assert.ok(startLeavesHiddenList(environment('a', { status: 'stopped' })));
+  assert.ok(!startLeavesHiddenList(environment('b', { status: 'stopped', managedBy: 'pilot' })));
 });
 
 // --- what the welcome contents read -------------------------------------------------------

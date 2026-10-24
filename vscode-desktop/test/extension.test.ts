@@ -1524,6 +1524,46 @@ test('an empty hidden list says which list it is', async () => {
   }
 });
 
+// A start of the operator's own environment from the hidden list takes the view back to the default
+// list, where that environment goes as it starts. A managed one stays hidden whatever its status,
+// so starting it leaves the view where it is, and so does a start the controller refused.
+test('a start from the hidden list swaps the view back to the default list', async () => {
+  const harness = await fleetHarness([
+    snapshot('env-a', { name: 'alpha', status: 'stopped' }),
+    snapshot('env-b', { name: 'bravo', status: 'stopped', managedBy: 'pilot' }),
+  ]);
+  try {
+    await showHidden(harness);
+    await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-b'));
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
+
+    await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+    assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
+    assert.strictEqual(environmentsView(harness).title, 'Environments');
+    assert.deepStrictEqual(verbCalls(harness), [
+      { method: 'POST', url: '/environments/env-b/start', body: undefined },
+      { method: 'POST', url: '/environments/env-a/start', body: undefined },
+    ]);
+  } finally {
+    await harness.close();
+  }
+
+  const refused = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })], {
+    controller: {
+      status: 409,
+      body: { type: 'admission-blocked', title: 'Admission blocked', status: 409 },
+    },
+  });
+  try {
+    await showHidden(refused);
+    await refused.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(refused, 'env-a'));
+    assert.strictEqual(refused.host.errors.length, 1);
+    assert.strictEqual(publishedContext(refused.host, HIDDEN_LIST_CONTEXT_KEY), true);
+  } finally {
+    await refused.close();
+  }
+});
+
 // The window's own environment is always shown. The attachment resolves after the first render, so
 // a cleanly stopped one is counted as hidden until it does, and then moves into the default list.
 test('the attached environment moves into the default list when the attachment resolves', async () => {

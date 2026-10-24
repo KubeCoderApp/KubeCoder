@@ -89,7 +89,7 @@ import type {
 } from './lib/controller';
 import { FleetStore, applyFrame, displayName } from './lib/fleet';
 import type { FleetChange } from './lib/fleet';
-import { environmentList, managingClient } from './lib/env-list';
+import { environmentList, managingClient, startLeavesHiddenList } from './lib/env-list';
 import type { EnvironmentList } from './lib/env-list';
 import { environmentPicks, rowVerbs } from './lib/env-pick';
 import {
@@ -229,6 +229,14 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   showHidden(hiddenShown: boolean): void {
     this.hiddenShown = hiddenShown;
     this.refresh();
+  }
+
+  // A start the controller accepted. An environment of the operator's own leaves the hidden list
+  // as it starts, so a view showing that list follows it back to the default one.
+  started(env: Environment): void {
+    if (this.hiddenShown && startLeavesHiddenList(env)) {
+      this.showHidden(false);
+    }
   }
 
   getChildren(element?: FleetNode): FleetNode[] {
@@ -1504,7 +1512,9 @@ function resolveEnvironment(fleet: FleetStore, node: Environment): Environment |
 class EnvironmentVerbs {
   constructor(
     private readonly access: ControllerAccess,
-    private readonly fleet: FleetStore
+    private readonly fleet: FleetStore,
+    // Told of every start the controller accepted, with the environment as the press read it.
+    private readonly started: (env: Environment) => void
   ) {}
 
   async lifecycle(verb: LifecycleVerb, node: Environment): Promise<void> {
@@ -1532,6 +1542,9 @@ class EnvironmentVerbs {
     const outcome = await this.access.call((config) =>
       LIFECYCLE_ROUTES[verb](config, env.envId)
     );
+    if (verb === 'start' && outcome.outcome === 'ok') {
+      this.started(env);
+    }
     this.report(env, verb, outcome);
   }
 
@@ -2112,7 +2125,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // The rows' own verbs. They act on the row that addresses them, so none of them is reachable
   // from the palette — the manifest hides each with a `when: false` entry.
-  const verbs = new EnvironmentVerbs(access, tree.fleet);
+  const verbs = new EnvironmentVerbs(access, tree.fleet, (env) => tree.started(env));
   const sessionVerbs = new SessionVerbs(access, tree);
   const timerVerbs = new TimerVerbs(access, tree.fleet);
 

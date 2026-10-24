@@ -33,10 +33,10 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 
 - [environment-lists.md](environment-lists.md) — the default list that hides the cleanly stopped
   and the cleanly managed, the attached environment always in it, and the hidden list of the rest
-  (D298); the empty list's welcome and its context key, the title's eye and Back swap, the view
-  title naming the hidden list and the description counting what the default list hides, nothing
-  persisted, and the "Open Environment…" pick: every environment under three separators, then the
-  picked one's row verbs.
+  (D298); the empty list's welcome and its context key, the title's eye and Back swap and the
+  swap back a start makes, the view title naming the hidden list and the description counting what
+  the default list hides, nothing persisted, and the "Open Environment…" pick: every environment
+  under three separators, then the picked one's row verbs.
 - [environment-rows.md](environment-rows.md) — the bare label and the stable row id, the status
   icon and its one warning override, the hover as the bot's card minus the SSH and SMB lines and every
   length budget plus the managing client, why the hover is not an icon-bearing string, and the two

@@ -96,8 +96,10 @@ one is counted once, as managed.
 **The eye icon** in the Environments title bar, *Show hidden environments*, swaps the list for
 exactly the environments it leaves out: one list, not grouped by status, with the title bar reading
 *Environments - hidden*. A **Back** arrow takes the eye's place there and brings the first list
-back. The rows and their buttons work the same in either. Nothing is remembered: every window opens
-on the first list.
+back. Starting a stopped environment from the second list brings the first one back as well, since
+that is where the environment goes as it starts; a managed environment stays in the second list
+whatever its status, so starting one leaves you there. The rows and their buttons work the same in
+either. Nothing is remembered: every window opens on the first list.
 
 When the first list has nothing to show, the panel reads *No environments are running.*, with a
 **Show stopped and managed environments** button under it where anything is left out.
