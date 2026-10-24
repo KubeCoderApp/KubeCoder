@@ -1384,7 +1384,7 @@ test('the view opens on the default list, in natural order, counting what it hid
   try {
     assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
     assert.strictEqual(environmentsView(harness).title, 'Environments');
-    assert.strictEqual(environmentsView(harness).description, '1◻ 2☍');
+    assert.strictEqual(environmentsView(harness).description, '1 stopped · 2 managed');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'some');
   } finally {
@@ -1422,7 +1422,7 @@ test('the eye swaps the view to the hidden list, and Back swaps it back', async 
 
     assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
     assert.strictEqual(environmentsView(harness).title, 'Environments');
-    assert.strictEqual(environmentsView(harness).description, '1◻ 2☍');
+    assert.strictEqual(environmentsView(harness).description, '1 stopped · 2 managed');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
     assert.strictEqual(renders(), 2);
 
@@ -1448,11 +1448,11 @@ test('the lists and the count follow the fleet', async () => {
   try {
     harness.controller.stream.push('state', snapshot('env-a', { name: 'KubeCoder-10', status: 'stopped' }));
     await labelsSettle(harness, ['KubeCoder-2', 'pilot-1']);
-    assert.strictEqual(environmentsView(harness).description, '2◻ 2☍');
+    assert.strictEqual(environmentsView(harness).description, '2 stopped · 2 managed');
 
     harness.controller.stream.push('state', snapshot('env-f', { name: 'pilot-1', managedBy: 'pilot' }));
     await labelsSettle(harness, ['KubeCoder-2']);
-    assert.strictEqual(environmentsView(harness).description, '2◻ 3☍');
+    assert.strictEqual(environmentsView(harness).description, '2 stopped · 3 managed');
 
     harness.controller.stream.push('gone', { envId: 'env-b' });
     await labelsSettle(harness, []);
@@ -1578,7 +1578,7 @@ test('the attached environment moves into the default list when the attachment r
     );
     await labelsSettle(harness, ['env-a', 'env-b']);
 
-    assert.deepStrictEqual(environmentsView(harness).descriptions, ['1◻', undefined]);
+    assert.deepStrictEqual(environmentsView(harness).descriptions, ['1 stopped', undefined]);
     assert.deepStrictEqual(
       harness.host.contexts
         .filter((entry) => entry.key === HIDDEN_ENVIRONMENTS_CONTEXT_KEY)

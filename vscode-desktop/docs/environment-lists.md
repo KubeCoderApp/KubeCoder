@@ -70,8 +70,8 @@ render drew, only when it moves: `Environments - hidden` over the hidden list, e
 `test/manifest.test.ts` holds it to, so swapping back restores what the host drew before.
 
 Over the default list the header also counts what that list hides, in `TreeView.description` —
-the dimmed text the host draws after the title — set the same way: `7◻ 3☍` is seven cleanly
-stopped environments and three cleanly managed ones. A kind with none hidden is left out, and the
+the dimmed text the host draws after the title — set the same way: `7 stopped · 3 managed`
+counts the cleanly stopped and the cleanly managed. A kind with none hidden is left out, and the
 description is absent when nothing is hidden. A managed environment counts as managed whatever its
 status, so a cleanly stopped managed one is counted once. It is no message line, so it does not
 hold back the empty default list's welcome. The hidden list carries none: the count belongs beside

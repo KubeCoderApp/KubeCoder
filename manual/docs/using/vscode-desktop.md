@@ -89,8 +89,7 @@ in the list whoever manages it, because at that point it is yours to look at. Th
 window is attached to is always in the list, whatever its state.
 
 When the list leaves anything out, the dimmed text after the *Environments* title counts what, by
-kind: *7◻ 3☍* is seven stopped environments and three managed ones, and a kind with none left out
-is not shown. A managed environment counts as managed whatever its status, so a stopped managed
+kind, as in *7 stopped · 3 managed*, and a kind with none left out is not shown. A managed environment counts as managed whatever its status, so a stopped managed
 one is counted once, as managed.
 
 **The eye icon** in the Environments title bar, *Show hidden environments*, swaps the list for

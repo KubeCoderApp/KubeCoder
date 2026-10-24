@@ -47,11 +47,6 @@ export function startLeavesHiddenList(env: Environment): boolean {
 export const DEFAULT_LIST_TITLE = 'Environments';
 export const HIDDEN_LIST_TITLE = 'Environments - hidden';
 
-// The marks the default list's description counts what it hides by: `7◻ 3☍` is seven cleanly
-// stopped environments and three cleanly managed ones.
-export const STOPPED_MARK = '◻';
-export const MANAGED_MARK = '☍';
-
 // What the empty default list's welcome contents are gated on (package.json `viewsWelcome`):
 // `unloaded` while the window holds no fleet it has read — the welcome claims nothing of a fleet
 // still being fetched — and then whether the default list hides anything, which is what decides
@@ -81,11 +76,11 @@ export interface EnvironmentList {
 // The list the view shows. The environment this window is attached to is always in the default
 // list, whatever its state, and so never in the hidden one.
 //
-// The default list's description counts what it hides by kind — `7◻ 3☍` — leaving out a kind it
-// hides none of, and is absent when it hides nothing. A managed environment counts as managed
-// whatever its status, so a stopped managed one is counted once, under managed. The hidden list
-// carries none: the count sits in the header beside the eye that opens that list, and the hidden
-// list shows Back there instead.
+// The default list's description counts what it hides by kind — `7 stopped · 3 managed` —
+// leaving out a kind it hides none of, and is absent when it hides nothing. A managed environment
+// counts as managed whatever its status, so a stopped managed one is counted once, under managed.
+// The hidden list carries none: the count sits in the header beside the eye that opens that list,
+// and the hidden list shows Back there instead.
 export function environmentList(input: EnvironmentListInput): EnvironmentList {
   const shown: Environment[] = [];
   const hidden: Environment[] = [];
@@ -114,15 +109,15 @@ export function environmentList(input: EnvironmentListInput): EnvironmentList {
   }
   const counts: string[] = [];
   if (stopped > 0) {
-    counts.push(stopped + STOPPED_MARK);
+    counts.push(stopped + ' stopped');
   }
   if (managed > 0) {
-    counts.push(managed + MANAGED_MARK);
+    counts.push(managed + ' managed');
   }
   return {
     rows: shown,
     title: DEFAULT_LIST_TITLE,
-    description: counts.length > 0 ? counts.join(' ') : undefined,
+    description: counts.length > 0 ? counts.join(' · ') : undefined,
     hiddenEnvironments,
   };
 }

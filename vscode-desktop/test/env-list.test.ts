@@ -4,8 +4,6 @@ import type { EnvStatus, Environment } from '../contracts/contracts';
 import {
   DEFAULT_LIST_TITLE,
   HIDDEN_LIST_TITLE,
-  MANAGED_MARK,
-  STOPPED_MARK,
   cleanlyManaged,
   cleanlyStopped,
   environmentList,
@@ -148,11 +146,9 @@ test('the default list description counts what it hides, by kind', () => {
     environment('e', { status: 'stopped', managedBy: 'mcp' }),
     environment('f'),
   ];
-  assert.strictEqual(list(fleet).description, '2◻ 3☍');
-  assert.strictEqual(list([...fleet.slice(0, 2), fleet[5]]).description, '2◻');
-  assert.strictEqual(list(fleet.slice(2, 3).concat(fleet[5])).description, '1☍');
-  assert.strictEqual(STOPPED_MARK, '\u25fb');
-  assert.strictEqual(MANAGED_MARK, '\u260d');
+  assert.strictEqual(list(fleet).description, '2 stopped · 3 managed');
+  assert.strictEqual(list([...fleet.slice(0, 2), fleet[5]]).description, '2 stopped');
+  assert.strictEqual(list(fleet.slice(2, 3).concat(fleet[5])).description, '1 managed');
 });
 
 test('a default list that hides nothing carries no description', () => {
@@ -168,7 +164,7 @@ test('an empty default list still counts what it hides', () => {
     environment('b', { managedBy: 'pilot' }),
   ]);
   assert.deepStrictEqual(emptied.rows, []);
-  assert.strictEqual(emptied.description, '1◻ 1☍');
+  assert.strictEqual(emptied.description, '1 stopped · 1 managed');
 });
 
 // The attached environment is in the default list whatever its state, so it is neither in the
@@ -183,7 +179,7 @@ test('the attached environment is always in the default list', () => {
 
   const shown = list(fleet, { attached });
   assert.deepStrictEqual(ids(shown.rows), ['stopped', 'managed']);
-  assert.strictEqual(shown.description, '1◻');
+  assert.strictEqual(shown.description, '1 stopped');
   assert.deepStrictEqual(ids(list(fleet, { attached, hiddenShown: true }).rows), ['other']);
 });
 
