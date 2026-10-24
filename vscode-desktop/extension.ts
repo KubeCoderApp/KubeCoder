@@ -183,8 +183,8 @@ function isEnvironment(node: FleetNode): node is Environment {
 // no edit tracking (R6) — and the rows are rebuilt from what the store holds at that moment.
 //
 // The root rows are one of the view's two lists, the default or the hidden (lib/env-list.ts), and
-// every render hands the list it drew from to `present`, which carries the view's title and
-// description and the context keys the title's actions and the welcome contents read.
+// every render hands the list it drew from to `present`, which carries the view's description and
+// the context keys the title's actions and the welcome contents read.
 //
 // An environment row carries the bare display name and no description (R13): what the row says
 // beyond its label is its icon, and what it says beyond that is in the hover. Its children are its
@@ -323,8 +323,8 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   }
 }
 
-// What the environment view shows beside its rows, set from the list a render drew: the title and
-// the description on the view's handle, and the two context keys the title's swap and the empty
+// What the environment view shows beside its rows, set from the list a render drew: the
+// description on the view's handle, and the two context keys the title's swap and the empty
 // default list's welcome contents are gated on (lib/views.ts). The view re-renders on every frame,
 // so each is set only when its value moves.
 class EnvironmentsPresentation {
@@ -334,9 +334,6 @@ class EnvironmentsPresentation {
 
   apply(list: EnvironmentList, hiddenShown: boolean): void {
     const view = this.view();
-    if (view.title !== list.title) {
-      view.title = list.title;
-    }
     if (view.description !== list.description) {
       view.description = list.description;
     }

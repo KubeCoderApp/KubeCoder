@@ -114,8 +114,8 @@ and capacity and the four row icons ([timers-view.md](timers-view.md)); that the
 environment view's title, which is the host's reading of the `navigation@` ordinals ([row-actions.md](row-actions.md)),
 and that `openExternal` reaches the operator's own browser on the manual's URL; the environment
 view's two lists as the host draws them — the eye and the Back arrow taking each other's place in
-its title, the title reading `Environments - hidden` over the hidden list, the `7 stopped · 3 managed`
-count after the default list's title, the empty default list's welcome
+its title, the description reading `hidden` after the title over the hidden list and
+`7 stopped · 3 managed` over the default one, the empty default list's welcome
 contents — and the managed badge
 `M`, alone and beside the attached marker `●` on an attached managed row; the "Open
 environment…" pick as the host draws it — its separators, the status beside each item, and

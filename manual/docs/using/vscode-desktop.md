@@ -89,12 +89,13 @@ in the list whoever manages it, because at that point it is yours to look at. Th
 window is attached to is always in the list, whatever its state.
 
 When the list leaves anything out, the dimmed text after the *Environments* title counts what, by
-kind, as in *7 stopped · 3 managed*, and a kind with none left out is not shown. A managed environment counts as managed whatever its status, so a stopped managed
-one is counted once, as managed.
+kind, as in *7 stopped · 3 managed*, and a kind with none left out is not shown. A managed
+environment counts as managed whatever its status, so a stopped managed one is counted once, as
+managed.
 
 **The eye icon** in the Environments title bar, *Show hidden environments*, swaps the list for
-exactly the environments it leaves out: one list, not grouped by status, with the title bar reading
-*Environments - hidden*. A **Back** arrow takes the eye's place there and brings the first list
+exactly the environments it leaves out: one list, not grouped by status, with *hidden* in the
+dimmed text after the title. A **Back** arrow takes the eye's place there and brings the first list
 back. Starting a stopped environment from the second list brings the first one back as well, since
 that is where the environment goes as it starts; a managed environment stays in the second list
 whatever its status, so starting one leaves you there. The rows and their buttons work the same in

@@ -1383,7 +1383,7 @@ test('the view opens on the default list, in natural order, counting what it hid
   const harness = await splitHarness();
   try {
     assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
-    assert.strictEqual(environmentsView(harness).title, 'Environments');
+    assert.deepStrictEqual(environmentsView(harness).titles, []);
     assert.strictEqual(environmentsView(harness).description, '1 stopped · 2 managed');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'some');
@@ -1393,7 +1393,8 @@ test('the view opens on the default list, in natural order, counting what it hid
 });
 
 // Ruling D1: the eye swaps the SAME view to the hidden list — one list, natural order, no grouping
-// by status, the view's title saying which list it is — and Back swaps it back. The context key is
+// by status, the view's description saying which list it is — and Back swaps it back. The title
+// stays the view's own name throughout: the host title-cases it. The context key is
 // what swaps the title's two actions, and nothing is persisted: the next window opens on the default list whatever this one showed.
 test('the eye swaps the view to the hidden list, and Back swaps it back', async () => {
   const harness = await splitHarness();
@@ -1402,8 +1403,7 @@ test('the eye swaps the view to the hidden list, and Back swaps it back', async 
     await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
 
     assert.deepStrictEqual(await labels(harness), HIDDEN_LABELS);
-    assert.strictEqual(environmentsView(harness).title, 'Environments - hidden');
-    assert.strictEqual(environmentsView(harness).description, undefined);
+    assert.strictEqual(environmentsView(harness).description, 'hidden');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
     assert.strictEqual(renders(), 1);
     assert.strictEqual(harness.host.treeViews.length, 3);
@@ -1421,10 +1421,10 @@ test('the eye swaps the view to the hidden list, and Back swaps it back', async 
     await harness.invoke(SHOW_DEFAULT_LIST_COMMAND_ID);
 
     assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
-    assert.strictEqual(environmentsView(harness).title, 'Environments');
     assert.strictEqual(environmentsView(harness).description, '1 stopped · 2 managed');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
     assert.strictEqual(renders(), 2);
+    assert.deepStrictEqual(environmentsView(harness).titles, []);
 
     await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
   } finally {
@@ -1511,14 +1511,14 @@ test('the welcome state waits for the fleet read and goes with the credential', 
 });
 
 // An empty hidden list is no first-run surface: the welcome contents are gated on the default list
-// being shown, and the hidden list's title still says which list the view is on.
+// being shown, and the hidden list's description still says which list the view is on.
 test('an empty hidden list says which list it is', async () => {
   const harness = await fleetHarness([snapshot('env-a', { name: 'alpha' })]);
   try {
     await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
     assert.deepStrictEqual(rows(harness), []);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
-    assert.strictEqual(environmentsView(harness).title, 'Environments - hidden');
+    assert.strictEqual(environmentsView(harness).description, 'hidden');
   } finally {
     await harness.close();
   }
@@ -1539,7 +1539,7 @@ test('a start from the hidden list swaps the view back to the default list', asy
 
     await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
-    assert.strictEqual(environmentsView(harness).title, 'Environments');
+    assert.notStrictEqual(environmentsView(harness).description, 'hidden');
     assert.deepStrictEqual(verbCalls(harness), [
       { method: 'POST', url: '/environments/env-b/start', body: undefined },
       { method: 'POST', url: '/environments/env-a/start', body: undefined },

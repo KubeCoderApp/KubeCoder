@@ -2,8 +2,6 @@ import { test } from 'node:test';
 import * as assert from 'node:assert';
 import type { EnvStatus, Environment } from '../contracts/contracts';
 import {
-  DEFAULT_LIST_TITLE,
-  HIDDEN_LIST_TITLE,
   cleanlyManaged,
   cleanlyStopped,
   environmentList,
@@ -124,17 +122,6 @@ test('the default list hides the cleanly stopped and the cleanly managed, and no
   assert.deepStrictEqual(ids(hidden.rows), ['stopped', 'managed', 'managed-stopped']);
 });
 
-test('the title says which list the view shows', () => {
-  const fleet = [environment('a'), environment('b', { status: 'stopped' })];
-  assert.strictEqual(list(fleet).title, DEFAULT_LIST_TITLE);
-  assert.strictEqual(list(fleet, { hiddenShown: true }).title, HIDDEN_LIST_TITLE);
-  assert.strictEqual(HIDDEN_LIST_TITLE, 'Environments - hidden');
-  // An empty or unread list is still the list it is.
-  assert.strictEqual(list([], { hiddenShown: true }).title, HIDDEN_LIST_TITLE);
-  assert.strictEqual(list([], { loaded: false, hiddenShown: true }).title, HIDDEN_LIST_TITLE);
-  assert.strictEqual(list([], { loaded: false }).title, DEFAULT_LIST_TITLE);
-});
-
 // A stopped managed environment is counted once, under managed, and a kind with none hidden is
 // left out.
 test('the default list description counts what it hides, by kind', () => {
@@ -185,8 +172,8 @@ test('the attached environment is always in the default list', () => {
 
 // --- the hidden list ----------------------------------------------------------------------
 
-// The count rides beside the eye, which the hidden list's header swaps for Back.
-test('the hidden list keeps the fleet order and carries no description', () => {
+// An empty or unread hidden list is still the list it is.
+test('the hidden list keeps the fleet order and is described as hidden', () => {
   const fleet = [
     environment('b', { managedBy: 'pilot' }),
     environment('a', { status: 'stopped' }),
@@ -194,7 +181,9 @@ test('the hidden list keeps the fleet order and carries no description', () => {
   ];
   const hidden = list(fleet, { hiddenShown: true });
   assert.deepStrictEqual(ids(hidden.rows), ['b', 'a', 'c']);
-  assert.strictEqual(hidden.description, undefined);
+  assert.strictEqual(hidden.description, 'hidden');
+  assert.strictEqual(list([], { hiddenShown: true }).description, 'hidden');
+  assert.strictEqual(list([], { loaded: false, hiddenShown: true }).description, 'hidden');
 });
 
 // A start moves an environment off `stopped`, which takes one of the operator's own out of the

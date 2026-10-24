@@ -64,20 +64,19 @@ list, which is where that environment goes as it leaves `stopped` (`startLeavesH
 managed environment stays hidden in any status but `error`, so starting one leaves the view where
 it is, as does a start the controller refused.
 
-The swap renames the view too. `EnvironmentsPresentation` sets `TreeView.title` from the list a
-render drew, only when it moves: `Environments - hidden` over the hidden list, empty or not, and
-`Environments` over the default one — the view's `name` in `package.json`, which
-`test/manifest.test.ts` holds it to, so swapping back restores what the host drew before.
+Which list is shown is said by `TreeView.description` — the dimmed text the host draws after the
+title — which `EnvironmentsPresentation` sets from the list a render drew, only when it moves.
+Over the hidden list it reads `hidden`, empty or not. Over the default list it counts what that
+list hides: `7 stopped · 3 managed` counts the cleanly stopped and the cleanly managed. A kind
+with none hidden is left out, and the description is absent when nothing is hidden. A managed
+environment counts as managed whatever its status, so a cleanly stopped managed one is counted
+once. It is no message line, so it does not hold back the empty default list's welcome.
 
-Over the default list the header also counts what that list hides, in `TreeView.description` —
-the dimmed text the host draws after the title — set the same way: `7 stopped · 3 managed`
-counts the cleanly stopped and the cleanly managed. A kind with none hidden is left out, and the
-description is absent when nothing is hidden. A managed environment counts as managed whatever its
-status, so a cleanly stopped managed one is counted once. It is no message line, so it does not
-hold back the empty default list's welcome. The hidden list carries none: the count belongs beside
-the eye, and that list shows Back instead. It is the view's description rather than the eye's
-label because a title action's text and tooltip are its command's manifest `title`, which the API
-cannot change at runtime — so the eye's tooltip counts nothing either.
+The title itself is never set: it stays the view's `name`, *Environments*, over both lists. The
+host title-cases a view's title — `Environments - hidden` drew as *Environments - Hidden* — and
+draws the description as written. The count is the view's description rather than the eye's label
+because a title action's text and tooltip are its command's manifest `title`, which the API cannot
+change at runtime — so the eye's tooltip counts nothing either.
 
 The rest of the title is [row-actions.md](row-actions.md#the-environment-views-title)'s.
 

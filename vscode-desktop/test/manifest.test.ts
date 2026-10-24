@@ -60,7 +60,6 @@ import {
   environmentContextValue,
 } from '../lib/env-actions';
 import type { OpenActions } from '../lib/env-actions';
-import { DEFAULT_LIST_TITLE } from '../lib/env-list';
 import { rowVerbs } from '../lib/env-pick';
 import type { SessionRow } from '../lib/sessions';
 import {
@@ -199,15 +198,6 @@ test('contributes one activity bar container holding the three views, capacity l
     manifest.contributes.views[VIEW_CONTAINER_ID].map((view) => view.id),
     [ENVIRONMENTS_VIEW_ID, TIMERS_VIEW_ID, CAPACITY_VIEW_ID]
   );
-});
-
-// Swapping back to the default list sets the title the host drew before the swap: the view's own
-// name.
-test('the environment view is named by the default list title', () => {
-  const environments = manifest.contributes.views[VIEW_CONTAINER_ID].find(
-    (view) => view.id === ENVIRONMENTS_VIEW_ID
-  );
-  assert.strictEqual(environments?.name, DEFAULT_LIST_TITLE);
 });
 
 // R7: the view's name is the bare word, and nothing else in the manifest names the view.

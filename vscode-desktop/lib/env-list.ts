@@ -7,7 +7,7 @@
 // window alone and persisted nowhere, so every window opens on the default list.
 //
 // `vscode`-free like the rest of lib/: the attachment comes in as a predicate, and what comes out
-// is the rows, the header's title and description, and the value the welcome contents are gated on.
+// is the rows, the header's description, and the value the welcome contents are gated on.
 
 import type { Environment } from '../contracts/contracts';
 
@@ -42,11 +42,6 @@ export function startLeavesHiddenList(env: Environment): boolean {
   return managingClient(env) === undefined;
 }
 
-// The view's title over each list. The default list's is the view's `name` in package.json, which
-// is what the host draws until the title is first set.
-export const DEFAULT_LIST_TITLE = 'Environments';
-export const HIDDEN_LIST_TITLE = 'Environments - hidden';
-
 // What the empty default list's welcome contents are gated on (package.json `viewsWelcome`):
 // `unloaded` while the window holds no fleet it has read — the welcome claims nothing of a fleet
 // still being fetched — and then whether the default list hides anything, which is what decides
@@ -67,7 +62,6 @@ export interface EnvironmentListInput {
 export interface EnvironmentList {
   // The rows the view shows, in the fleet's order.
   rows: Environment[];
-  title: string;
   // The dimmed text the header draws after the title, or undefined for none.
   description: string | undefined;
   hiddenEnvironments: HiddenEnvironments;
@@ -76,11 +70,11 @@ export interface EnvironmentList {
 // The list the view shows. The environment this window is attached to is always in the default
 // list, whatever its state, and so never in the hidden one.
 //
-// The default list's description counts what it hides by kind — `7 stopped · 3 managed` —
+// The description is what says which list the view shows; the title stays the view's name for both,
+// because the host title-cases it and a lowercase word in it would not survive. The hidden list's
+// reads `hidden`. The default list's counts what it hides by kind — `7 stopped · 3 managed` —
 // leaving out a kind it hides none of, and is absent when it hides nothing. A managed environment
 // counts as managed whatever its status, so a stopped managed one is counted once, under managed.
-// The hidden list carries none: the count sits in the header beside the eye that opens that list,
-// and the hidden list shows Back there instead.
 export function environmentList(input: EnvironmentListInput): EnvironmentList {
   const shown: Environment[] = [];
   const hidden: Environment[] = [];
@@ -105,7 +99,7 @@ export function environmentList(input: EnvironmentListInput): EnvironmentList {
       ? 'some'
       : 'none';
   if (input.hiddenShown) {
-    return { rows: hidden, title: HIDDEN_LIST_TITLE, description: undefined, hiddenEnvironments };
+    return { rows: hidden, description: 'hidden', hiddenEnvironments };
   }
   const counts: string[] = [];
   if (stopped > 0) {
@@ -116,7 +110,6 @@ export function environmentList(input: EnvironmentListInput): EnvironmentList {
   }
   return {
     rows: shown,
-    title: DEFAULT_LIST_TITLE,
     description: counts.length > 0 ? counts.join(' · ') : undefined,
     hiddenEnvironments,
   };
