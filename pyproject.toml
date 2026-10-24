@@ -48,6 +48,7 @@ testpaths = [
     "mcp-server",
     "tunnel-reclaim",
     "tools/contracts_codegen/tests",
+    "tools/doc_links/tests",
     # The manual is not a workspace member, so nothing else here reaches it: this entry is what
     # collects the test that executes the manual image's entrypoint script.
     "manual/tests",

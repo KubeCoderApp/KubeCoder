@@ -40,9 +40,12 @@ projects:
     # --all-packages: the workspace root is package = false, so a plain `uv sync`
     # installs only the root dev group and none of the members.
     setup: cexec python uv sync --all-packages --frozen
+    # The third step is the design docs' dead-link gate: every relative .md link and #anchor in a
+    # Markdown file outside manual/, whose own gate is the `manual` component's strict build.
     lint:
       - cexec python uv run --all-packages ruff check .
       - cexec python uv run --all-packages ruff format --check .
+      - cexec python uv run --all-packages python -m tools.doc_links
     test: cexec python uv run --all-packages pytest
 
   worker:

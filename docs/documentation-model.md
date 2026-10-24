@@ -42,6 +42,8 @@ are identical everywhere; only the *content* differs. There is no rigid per-docu
   checkable. Don't document aspirational or invented conventions. Cite code by **symbol** —
   `server.py`'s `select_north_gate` — never by line number: a line range goes stale on any insertion
   above it and keeps resolving, to the wrong code, so nothing reads as broken.
+- **Links must resolve.** `kc project lint --project root` (`tools/doc_links`) fails on a dead
+  relative `.md` link or `#anchor` in any Markdown file outside `manual/`.
 
 Scope rule: design belongs to the subproject it describes. Design that spans subprojects, or
 describes the system as a whole (the components, the wire surfaces, shared conventions, the
