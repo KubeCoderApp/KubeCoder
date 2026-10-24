@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import * as assert from 'node:assert';
 import type { EnvStatus, Environment } from '../contracts/contracts';
 import {
-  HIDDEN_LIST_MESSAGE,
+  DEFAULT_LIST_TITLE,
+  HIDDEN_LIST_TITLE,
   cleanlyManaged,
   cleanlyStopped,
   environmentList,
@@ -122,40 +123,19 @@ test('the default list hides the cleanly stopped and the cleanly managed, and no
   assert.deepStrictEqual(ids(hidden.rows), ['stopped', 'managed', 'managed-stopped']);
 });
 
-// A stopped managed environment is counted once, under managed.
-test('the message line counts what the default list hides, by kind', () => {
-  const fleet = [
-    environment('a', { status: 'stopped' }),
-    environment('b', { status: 'stopped' }),
-    environment('c', { managedBy: 'pilot' }),
-    environment('d', { status: 'stopped', managedBy: 'pilot' }),
-    environment('e', { status: 'stopped', managedBy: 'mcp' }),
-    environment('f'),
-  ];
-  assert.strictEqual(list(fleet).message, '2 stopped · 3 managed hidden');
-  assert.strictEqual(list([...fleet.slice(0, 2), fleet[5]]).message, '2 stopped hidden');
-  assert.strictEqual(list(fleet.slice(2, 3).concat(fleet[5])).message, '1 managed hidden');
+test('the title says which list the view shows', () => {
+  const fleet = [environment('a'), environment('b', { status: 'stopped' })];
+  assert.strictEqual(list(fleet).title, DEFAULT_LIST_TITLE);
+  assert.strictEqual(list(fleet, { hiddenShown: true }).title, HIDDEN_LIST_TITLE);
+  assert.strictEqual(HIDDEN_LIST_TITLE, 'Environments - hidden');
+  // An empty or unread list is still the list it is.
+  assert.strictEqual(list([], { hiddenShown: true }).title, HIDDEN_LIST_TITLE);
+  assert.strictEqual(list([], { loaded: false, hiddenShown: true }).title, HIDDEN_LIST_TITLE);
+  assert.strictEqual(list([], { loaded: false }).title, DEFAULT_LIST_TITLE);
 });
 
-test('a default list that hides nothing carries no message line', () => {
-  assert.strictEqual(list([environment('a')]).message, undefined);
-  assert.strictEqual(list([]).message, undefined);
-});
-
-// VS Code draws a view's welcome contents only under an empty message line, and the empty default
-// list's welcome is what offers the way into the hidden list.
-test('an empty default list carries no message line, whatever it hides', () => {
-  const emptied = list([
-    environment('a', { status: 'stopped' }),
-    environment('b', { managedBy: 'pilot' }),
-  ]);
-  assert.deepStrictEqual(emptied.rows, []);
-  assert.strictEqual(emptied.hiddenEnvironments, 'some');
-  assert.strictEqual(emptied.message, undefined);
-});
-
-// The attached environment is in the default list whatever its state, so it is neither in the
-// hidden list nor counted.
+// The attached environment is in the default list whatever its state, so it is not in the hidden
+// list.
 test('the attached environment is always in the default list', () => {
   const fleet = [
     environment('stopped', { status: 'stopped' }),
@@ -166,32 +146,24 @@ test('the attached environment is always in the default list', () => {
 
   const shown = list(fleet, { attached });
   assert.deepStrictEqual(ids(shown.rows), ['stopped', 'managed']);
-  assert.strictEqual(shown.message, '1 stopped hidden');
   assert.deepStrictEqual(ids(list(fleet, { attached, hiddenShown: true }).rows), ['other']);
 });
 
 // --- the hidden list ----------------------------------------------------------------------
 
-test('the hidden list keeps the fleet order and reads its own message line', () => {
+test('the hidden list keeps the fleet order', () => {
   const fleet = [
     environment('b', { managedBy: 'pilot' }),
     environment('a', { status: 'stopped' }),
     environment('c', { status: 'stopped', managedBy: 'pilot' }),
   ];
-  const hidden = list(fleet, { hiddenShown: true });
-  assert.deepStrictEqual(ids(hidden.rows), ['b', 'a', 'c']);
-  assert.strictEqual(hidden.message, HIDDEN_LIST_MESSAGE);
-  assert.strictEqual(HIDDEN_LIST_MESSAGE, 'Stopped and managed environments');
-  // An empty hidden list still says which list it is.
-  assert.strictEqual(list([], { hiddenShown: true }).message, HIDDEN_LIST_MESSAGE);
+  assert.deepStrictEqual(ids(list(fleet, { hiddenShown: true }).rows), ['b', 'a', 'c']);
 });
 
 // --- what the welcome contents read -------------------------------------------------------
 
 test('the welcome state is unloaded until a fleet is read, then whether anything is hidden', () => {
   assert.strictEqual(list([], { loaded: false }).hiddenEnvironments, 'unloaded');
-  assert.strictEqual(list([], { loaded: false }).message, undefined);
-  assert.strictEqual(list([], { loaded: false, hiddenShown: true }).message, undefined);
   assert.strictEqual(list([]).hiddenEnvironments, 'none');
   assert.strictEqual(list([environment('a')]).hiddenEnvironments, 'none');
   assert.strictEqual(

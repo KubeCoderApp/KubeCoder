@@ -88,19 +88,14 @@ A managed environment that has gone wrong — errored, in recovery mode, or repo
 in the list whoever manages it, because at that point it is yours to look at. The environment this
 window is attached to is always in the list, whatever its state.
 
-When the list leaves anything out, the line above it counts what, by kind: *4 stopped · 3 managed
-hidden*. A managed environment counts as managed whatever its status, so a stopped managed one is
-counted once, as managed.
-
 **The eye icon** in the Environments title bar, *Show stopped and managed environments*, swaps the
-list for exactly the environments it leaves out: one list, not grouped by status, under the line
-*Stopped and managed environments*. A **Back** arrow takes the eye's place there and brings the
+list for exactly the environments it leaves out: one list, not grouped by status, with the title
+bar reading *Environments - hidden*. A **Back** arrow takes the eye's place there and brings the
 first list back. The rows and their buttons work the same in either. Nothing is remembered: every
 window opens on the first list.
 
 When the first list has nothing to show, the panel reads *No environments are running.*, with a
-**Show stopped and managed environments** button under it where anything is left out; the count
-line gives way to it.
+**Show stopped and managed environments** button under it where anything is left out.
 
 Both lists are in name order — the display name, or the environment id where there is none — with
 the numbers in a name in their order: `dev 2` comes before `dev 10`.

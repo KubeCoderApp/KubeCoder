@@ -1,9 +1,9 @@
 # The environment view's two lists
 
-Which environments the environment view lists, what its message line says about the rest, the
-empty list's welcome, the title's swap between the two lists, and the "Open Environment…" pick that
-reaches every environment. A row's presentation is [environment-rows.md](environment-rows.md), its
-verbs [row-actions.md](row-actions.md).
+Which environments the environment view lists, the empty list's welcome, the title's swap between
+the two lists, and the "Open Environment…" pick that reaches every environment. A row's
+presentation is [environment-rows.md](environment-rows.md), its verbs
+[row-actions.md](row-actions.md).
 
 ## D298 — the default list hides what needs nothing of the operator
 
@@ -31,23 +31,6 @@ cannot silently grow long again. The bot's own environment list (D273) does not 
 half. The capacity view is not filtered at all: it reads its own route, and a managed environment
 holds a node slot like any other ([capacity-view.md](capacity-view.md)).
 
-## The message line
-
-`TreeView.message`, set by `EnvironmentsPresentation` from the list a render drew, and only when it
-moves.
-
-- **The default list** counts what it hides, by kind: `4 stopped · 3 managed hidden`. A managed
-  environment counts as managed whatever its status, so a cleanly stopped managed one is counted
-  once. The line is absent when nothing is hidden, and also when the list shows no row: VS Code
-  draws a view's welcome contents only while its message is empty, and the empty default list's
-  welcome is its way into the hidden list (below).
-- **The hidden list** reads `Stopped and managed environments`, once the window holds a fleet it has
-  read.
-
-The line is a statement and links nowhere. `TreeView.message` is a plain `string` at the
-`engines` floor; its markdown form exists only as a proposed API, which stable VS Code enables per
-machine with a startup flag. The way into the hidden list is the eye.
-
 ## The empty default list's welcome
 
 Two `viewsWelcome` entries on the environment view, beside the first-run ones
@@ -73,8 +56,13 @@ environments*) and the Back arrow (`kubecoderDesktop.showDefaultEnvironments`, `
 `kubecoderDesktop.hiddenListShown`, so the title shows one of them at a time; the ordinal sorts it
 ahead of the `+` (`navigation@1`) and help (`navigation@2`). Both need a ready credential. Neither
 is on the palette: each acts on what the view shows, and the view's title is where it is drawn. A
-window on the hidden list stays on it when the credential drops. The rest of the title is
-[row-actions.md](row-actions.md#the-environment-views-title)'s.
+window on the hidden list stays on it when the credential drops.
+
+The swap renames the view too. `EnvironmentsPresentation` sets `TreeView.title` from the list a
+render drew, only when it moves: `Environments - hidden` over the hidden list, empty or not, and
+`Environments` over the default one — the view's `name` in `package.json`, which
+`test/manifest.test.ts` holds it to, so swapping back restores what the host drew before. The rest
+of the title is [row-actions.md](row-actions.md#the-environment-views-title)'s.
 
 ## Every environment from the palette
 
@@ -85,10 +73,10 @@ a ready credential, as create is, with no button in the title. `runOpenEnvironme
 1. **The fleet as it stood when the pick opened**, the hidden environments included, under three
    separators — `running`, `stopped`, `managed`, in that order — each group in the views' natural
    order ([fleet-state.md](fleet-state.md)), and a group with no member drawing no separator. A
-   managed environment is in `managed` whatever its status, where the message line counts it;
-   `stopped` is an environment of the operator's own that is `stopped`; `running` is every other
-   one, `error` and the transitional states included. That is why each item carries its status as
-   its description, which a tree row does not.
+   managed environment is in `managed` whatever its status; `stopped` is an environment of the
+   operator's own that is `stopped`; `running` is every other one, `error` and the transitional
+   states included. That is why each item carries its status as its description, which a tree row
+   does not.
 2. **The picked environment's row verbs**, read once the environment is re-read from the store — a
    gone one says so. The step lists `environmentRowTokens`, the tokens the row's `contextValue` is
    built from ([row-actions.md](row-actions.md)), each mapped to the command its button or menu

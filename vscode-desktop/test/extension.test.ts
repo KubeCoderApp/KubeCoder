@@ -1330,12 +1330,12 @@ test('the hover is not icon-bearing, so a command off the wire stays text', asyn
 });
 
 // ---------------------------------------------------------------------------------------------
-// The default and hidden lists, the message line and the managed mark (ruling D1)
+// The default and hidden lists, the view's title and the managed mark (ruling D1)
 // ---------------------------------------------------------------------------------------------
 
 // Two environments the default list shows by their own state, one cleanly stopped, two cleanly
-// managed — one of them stopped, which counts once, as managed — and one managed but in error,
-// which is the operator's problem and shown. The labels carry numbers that sort differently as
+// managed — one of them stopped — and one managed but in error, which is the operator's problem
+// and shown. The labels carry numbers that sort differently as
 // plain text, and the hidden list's natural order interleaves its stopped and managed rows.
 const SPLIT_FLEET = {
   items: [
@@ -1365,12 +1365,11 @@ function environmentsView(harness: Harness): RecordedTreeView {
 }
 
 // Whether the host would draw the environment view's welcome contents: VS Code does only while the
-// view has no rows and its message line is empty (`shouldShowWelcome`,
-// src/vs/workbench/browser/parts/views/treeView.ts at the `engines` floor). Which entry it draws is
-// the manifest's `when` clauses over the published keys.
+// view has no rows and its message line, which this extension never sets, is empty
+// (`shouldShowWelcome`, src/vs/workbench/browser/parts/views/treeView.ts at the `engines` floor).
+// Which entry it draws is the manifest's `when` clauses over the published keys.
 function welcomeDrawable(harness: Harness): boolean {
-  const message = environmentsView(harness).message;
-  return rows(harness).length === 0 && (message === undefined || message === '');
+  return rows(harness).length === 0;
 }
 
 // A row's hover, one entry per rendered line.
@@ -1378,13 +1377,13 @@ function hoverLines(item: FakeTreeItem): string[] {
   return (markdownTooltip(item)?.value ?? '').split('  \n');
 }
 
-// V04/V05/V19: the view opens on the default list — what the operator tends — in natural order,
-// and its message line counts what it leaves out, by kind.
-test('the view opens on the default list, in natural order, counting what it hides', async () => {
+// V04/V05: the view opens on the default list — what the operator tends — in natural order, under
+// the view's own name.
+test('the view opens on the default list, in natural order', async () => {
   const harness = await splitHarness();
   try {
     assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
-    assert.strictEqual(environmentsView(harness).message, '1 stopped · 2 managed hidden');
+    assert.strictEqual(environmentsView(harness).title, 'Environments');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'some');
   } finally {
@@ -1393,8 +1392,8 @@ test('the view opens on the default list, in natural order, counting what it hid
 });
 
 // Ruling D1: the eye swaps the SAME view to the hidden list — one list, natural order, no grouping
-// by status — and Back swaps it back. The context key is what swaps the title's two actions, and
-// nothing is persisted: the next window opens on the default list whatever this one showed.
+// by status, the view's title saying which list it is — and Back swaps it back. The context key is
+// what swaps the title's two actions, and nothing is persisted: the next window opens on the default list whatever this one showed.
 test('the eye swaps the view to the hidden list, and Back swaps it back', async () => {
   const harness = await splitHarness();
   try {
@@ -1402,7 +1401,7 @@ test('the eye swaps the view to the hidden list, and Back swaps it back', async 
     await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
 
     assert.deepStrictEqual(await labels(harness), HIDDEN_LABELS);
-    assert.strictEqual(environmentsView(harness).message, 'Stopped and managed environments');
+    assert.strictEqual(environmentsView(harness).title, 'Environments - hidden');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
     assert.strictEqual(renders(), 1);
     assert.strictEqual(harness.host.treeViews.length, 3);
@@ -1420,7 +1419,7 @@ test('the eye swaps the view to the hidden list, and Back swaps it back', async 
     await harness.invoke(SHOW_DEFAULT_LIST_COMMAND_ID);
 
     assert.deepStrictEqual(await labels(harness), DEFAULT_LABELS);
-    assert.strictEqual(environmentsView(harness).message, '1 stopped · 2 managed hidden');
+    assert.strictEqual(environmentsView(harness).title, 'Environments');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), false);
     assert.strictEqual(renders(), 2);
 
@@ -1438,19 +1437,17 @@ test('the eye swaps the view to the hidden list, and Back swaps it back', async 
   }
 });
 
-// The lists, the counts and the welcome state follow the fleet as the rows always have: an
-// environment that stops leaves the default list, one that comes out of error under its manager
-// joins the hidden list, and a default list emptied of everything but what it hides reads `some`.
-test('the lists and the message line follow the fleet', async () => {
+// The lists and the welcome state follow the fleet as the rows always have: an environment that
+// stops leaves the default list, one that comes out of error under its manager joins the hidden
+// list, and a default list emptied of everything but what it hides reads `some`.
+test('the lists follow the fleet', async () => {
   const harness = await splitHarness();
   try {
     harness.controller.stream.push('state', snapshot('env-a', { name: 'KubeCoder-10', status: 'stopped' }));
     await labelsSettle(harness, ['KubeCoder-2', 'pilot-1']);
-    assert.strictEqual(environmentsView(harness).message, '2 stopped · 2 managed hidden');
 
     harness.controller.stream.push('state', snapshot('env-f', { name: 'pilot-1', managedBy: 'pilot' }));
     await labelsSettle(harness, ['KubeCoder-2']);
-    assert.strictEqual(environmentsView(harness).message, '2 stopped · 3 managed hidden');
 
     harness.controller.stream.push('gone', { envId: 'env-b' });
     await labelsSettle(harness, []);
@@ -1464,7 +1461,6 @@ test('the lists and the message line follow the fleet', async () => {
       () => publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY) === 'none',
       'the default list to hide nothing'
     );
-    assert.strictEqual(environmentsView(harness).message, undefined);
   } finally {
     await harness.close();
   }
@@ -1502,29 +1498,27 @@ test('the welcome state waits for the fleet read and goes with the credential', 
 
     await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_ENVIRONMENTS_CONTEXT_KEY), 'unloaded');
-    assert.strictEqual(environmentsView(harness).message, undefined);
   } finally {
     await harness.close();
   }
 });
 
-// An empty hidden list is no first-run surface: the key the welcome contents need is the default
-// list's, and the hidden list's message line still says which list the view is on.
+// An empty hidden list is no first-run surface: the welcome contents are gated on the default list
+// being shown, and the hidden list's title still says which list the view is on.
 test('an empty hidden list says which list it is', async () => {
   const harness = await fleetHarness([snapshot('env-a', { name: 'alpha' })]);
   try {
     await harness.invoke(SHOW_HIDDEN_LIST_COMMAND_ID);
     assert.deepStrictEqual(rows(harness), []);
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
-    assert.strictEqual(environmentsView(harness).message, 'Stopped and managed environments');
-    assert.ok(!welcomeDrawable(harness));
+    assert.strictEqual(environmentsView(harness).title, 'Environments - hidden');
   } finally {
     await harness.close();
   }
 });
 
 // The window's own environment is always shown. The attachment resolves after the first render, so
-// a cleanly stopped one is counted as hidden until it does, and then moves into the default list.
+// a cleanly stopped one is hidden until it does, and then moves into the default list.
 test('the attached environment moves into the default list when the attachment resolves', async () => {
   const harness = await openHarness(
     [connectable('env-a', { status: 'stopped' }), connectable('env-b')],
@@ -1537,7 +1531,6 @@ test('the attached environment moves into the default list when the attachment r
     );
     await labelsSettle(harness, ['env-a', 'env-b']);
 
-    assert.deepStrictEqual(environmentsView(harness).messages, ['1 stopped hidden', undefined]);
     assert.deepStrictEqual(
       harness.host.contexts
         .filter((entry) => entry.key === HIDDEN_ENVIRONMENTS_CONTEXT_KEY)

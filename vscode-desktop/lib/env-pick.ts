@@ -3,10 +3,9 @@
 //
 // The first step lists the fleet under three separators — running, stopped, managed, in that
 // order — each group in the natural order the view's rows are drawn in. A managed environment is
-// in the managed group whatever its status, so it is counted where the view's message line counts
-// it; stopped is an environment of the operator's own that is `stopped`; running is every other
-// one, `error` and the transitional states included. That is why each item carries its status as
-// its description, which a tree row does not (R13).
+// in the managed group whatever its status; stopped is an environment of the operator's own that
+// is `stopped`; running is every other one, `error` and the transitional states included. That is
+// why each item carries its status as its description, which a tree row does not (R13).
 //
 // The second step is the picked environment's row verbs, read off the same tokens its row's
 // `contextValue` is built from (lib/env-actions.ts) and named by the command each one's button or
