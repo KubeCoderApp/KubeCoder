@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 )
 
 // logDepsFor is depsFor with a run log in a fresh temporary directory, a fixed clock and pid, and the
@@ -147,6 +149,34 @@ func TestRunVerbFailFastStillNamesTheLog(t *testing.T) {
 	}
 	if want := "==> alpha: a1 <==\ntrace\nalpha: a1    [FAILED]\n\nexit status: 1\n"; string(data) != want {
 		t.Errorf("log file %q, want %q", data, want)
+	}
+}
+
+// A statement that reopens its stderr by path (`tee /dev/stderr`) writes into a pipe, not the log
+// itself: under the real runner its output still prints under [FAILED], and the log keeps the earlier
+// statement and every header intact, with no hole of NUL bytes.
+func TestRunVerbStatementReopeningStderrKeepsTheLog(t *testing.T) {
+	const probe = "echo probe | tee /dev/stderr >/dev/null; exit 1"
+	d, out, _, dir := logDepsFor(t, "projects:\n  root:\n    lint:\n      - echo first\n      - "+probe+"\n", &fakeRunner{})
+	d.Runner = wexec.OSRunner{}
+	d.Pwd = t.TempDir()
+
+	if code := RunVerb(d, VerbLint, nil, false); code != exitError {
+		t.Fatalf("exit = %d, want %d", code, exitError)
+	}
+	path := filepath.Join(dir, "lint-20261011T020506Z-4242.log")
+	want := "root: echo first    [  OK  ]\n    first\nroot: " + probe + "    [FAILED]\nprobe\nfull output: " + path + "\n"
+	if out.String() != want {
+		t.Errorf("transcript %q, want %q", out.String(), want)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("log file: %v", err)
+	}
+	wantLog := "==> root: echo first <==\nfirst\nroot: echo first    [  OK  ]\n\n" +
+		"==> root: " + probe + " <==\nprobe\nroot: " + probe + "    [FAILED]\n\nexit status: 1\n"
+	if string(data) != wantLog {
+		t.Errorf("log file %q, want %q", data, wantLog)
 	}
 }
 

@@ -124,7 +124,9 @@ func (l *runLog) run(prefix string, spec wexec.Spec) (region, error) {
 
 	fmt.Fprintf(l.f, "==> %s <==\n", prefix)
 	start, _ := l.f.Seek(0, io.SeekCurrent)
-	spec.Output = l.f
+	// Hiding the *os.File makes os/exec hand the child a pipe: a child that reopens /dev/stderr (`tee
+	// /dev/stderr`) would otherwise truncate the log and write behind this offset.
+	spec.Output = struct{ io.Writer }{l.f}
 	_, err := l.d.Runner.Run(spec)
 	end, _ := l.f.Seek(0, io.SeekCurrent)
 	if end > start {
