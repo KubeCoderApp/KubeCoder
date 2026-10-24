@@ -13,8 +13,10 @@ import type * as vscode from 'vscode';
 
 // One `createTreeView` call, as the extension made it — and the handle it was given back. The one
 // host move the extension listens for is driven from here: a view whose visibility changed (the
-// container opened, the section collapsed). `title` is the one the extension last set on the
-// handle, undefined until it sets one, and `titles` every value it set, in order.
+// container opened, the section collapsed). `title` and `description` are the ones the extension
+// last set on the handle, undefined until it sets one, and `titles` and `descriptions` every value
+// it set, in order — a value that moved and moved back within one render's reach is visible only
+// there.
 export interface RecordedTreeView {
   viewId: string;
   options: vscode.TreeViewOptions<unknown>;
@@ -22,6 +24,8 @@ export interface RecordedTreeView {
   visible: boolean;
   title: string | undefined;
   titles: Array<string | undefined>;
+  description: string | undefined;
+  descriptions: Array<string | undefined>;
   onDidChangeVisibility(listener: (event: { visible: boolean }) => void): { dispose(): void };
   setVisible(visible: boolean): void;
   dispose(): void;
@@ -586,6 +590,13 @@ export function createFakeVscode(host: FakeHost): unknown {
           },
           set title(value: string | undefined) {
             recorded.titles.push(value);
+          },
+          descriptions: [],
+          get description(): string | undefined {
+            return recorded.descriptions[recorded.descriptions.length - 1];
+          },
+          set description(value: string | undefined) {
+            recorded.descriptions.push(value);
           },
           onDidChangeVisibility: visibility.event,
           setVisible(visible: boolean): void {

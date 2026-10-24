@@ -94,7 +94,7 @@
       },
       {
         "command": "kubecoderDesktop.showHiddenEnvironments",
-        "title": "Show stopped and managed environments",
+        "title": "Show hidden environments",
         "category": "KubeCoder",
         "icon": "$(eye)"
       },

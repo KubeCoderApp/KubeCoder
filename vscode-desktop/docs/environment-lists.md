@@ -50,9 +50,9 @@ being fetched. Both context keys are published from the render, each only when i
 
 ## The title's swap
 
-The eye (`kubecoderDesktop.showHiddenEnvironments`, `$(eye)`, titled *Show stopped and managed
-environments*) and the Back arrow (`kubecoderDesktop.showDefaultEnvironments`, `$(arrow-left)`,
-*Back*) are two `view/title` entries at `navigation@0` with inverse `when` clauses on
+The eye (`kubecoderDesktop.showHiddenEnvironments`, `$(eye)`, titled *Show hidden environments*)
+and the Back arrow (`kubecoderDesktop.showDefaultEnvironments`, `$(arrow-left)`, *Back*) are two
+`view/title` entries at `navigation@0` with inverse `when` clauses on
 `kubecoderDesktop.hiddenListShown`, so the title shows one of them at a time; the ordinal sorts it
 ahead of the `+` (`navigation@1`) and help (`navigation@2`). Both need a ready credential. Neither
 is on the palette: each acts on what the view shows, and the view's title is where it is drawn. A
@@ -61,8 +61,19 @@ window on the hidden list stays on it when the credential drops.
 The swap renames the view too. `EnvironmentsPresentation` sets `TreeView.title` from the list a
 render drew, only when it moves: `Environments - hidden` over the hidden list, empty or not, and
 `Environments` over the default one — the view's `name` in `package.json`, which
-`test/manifest.test.ts` holds it to, so swapping back restores what the host drew before. The rest
-of the title is [row-actions.md](row-actions.md#the-environment-views-title)'s.
+`test/manifest.test.ts` holds it to, so swapping back restores what the host drew before.
+
+Over the default list the header also counts what that list hides, in `TreeView.description` —
+the dimmed text the host draws after the title — set the same way: `7◻ 3☍` is seven cleanly
+stopped environments and three cleanly managed ones. A kind with none hidden is left out, and the
+description is absent when nothing is hidden. A managed environment counts as managed whatever its
+status, so a cleanly stopped managed one is counted once. It is no message line, so it does not
+hold back the empty default list's welcome. The hidden list carries none: the count belongs beside
+the eye, and that list shows Back instead. It is the view's description rather than the eye's
+label because a title action's text and tooltip are its command's manifest `title`, which the API
+cannot change at runtime — so the eye's tooltip counts nothing either.
+
+The rest of the title is [row-actions.md](row-actions.md#the-environment-views-title)'s.
 
 ## Every environment from the palette
 

@@ -88,11 +88,16 @@ A managed environment that has gone wrong — errored, in recovery mode, or repo
 in the list whoever manages it, because at that point it is yours to look at. The environment this
 window is attached to is always in the list, whatever its state.
 
-**The eye icon** in the Environments title bar, *Show stopped and managed environments*, swaps the
-list for exactly the environments it leaves out: one list, not grouped by status, with the title
-bar reading *Environments - hidden*. A **Back** arrow takes the eye's place there and brings the
-first list back. The rows and their buttons work the same in either. Nothing is remembered: every
-window opens on the first list.
+When the list leaves anything out, the dimmed text after the *Environments* title counts what, by
+kind: *7◻ 3☍* is seven stopped environments and three managed ones, and a kind with none left out
+is not shown. A managed environment counts as managed whatever its status, so a stopped managed
+one is counted once, as managed.
+
+**The eye icon** in the Environments title bar, *Show hidden environments*, swaps the list for
+exactly the environments it leaves out: one list, not grouped by status, with the title bar reading
+*Environments - hidden*. A **Back** arrow takes the eye's place there and brings the first list
+back. The rows and their buttons work the same in either. Nothing is remembered: every window opens
+on the first list.
 
 When the first list has nothing to show, the panel reads *No environments are running.*, with a
 **Show stopped and managed environments** button under it where anything is left out.

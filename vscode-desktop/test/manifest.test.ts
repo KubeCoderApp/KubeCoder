@@ -493,7 +493,7 @@ test('the eye reads as the hidden list it shows, and the arrow as Back', () => {
     (manifest.contributes.commands || []).map((entry) => [entry.command, entry])
   );
   for (const [command, title] of [
-    [SHOW_HIDDEN_LIST_COMMAND_ID, 'Show stopped and managed environments'],
+    [SHOW_HIDDEN_LIST_COMMAND_ID, 'Show hidden environments'],
     [SHOW_DEFAULT_LIST_COMMAND_ID, 'Back'],
   ]) {
     const entry = titles.get(command);

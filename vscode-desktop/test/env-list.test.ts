@@ -4,6 +4,8 @@ import type { EnvStatus, Environment } from '../contracts/contracts';
 import {
   DEFAULT_LIST_TITLE,
   HIDDEN_LIST_TITLE,
+  MANAGED_MARK,
+  STOPPED_MARK,
   cleanlyManaged,
   cleanlyStopped,
   environmentList,
@@ -134,8 +136,42 @@ test('the title says which list the view shows', () => {
   assert.strictEqual(list([], { loaded: false }).title, DEFAULT_LIST_TITLE);
 });
 
-// The attached environment is in the default list whatever its state, so it is not in the hidden
-// list.
+// A stopped managed environment is counted once, under managed, and a kind with none hidden is
+// left out.
+test('the default list description counts what it hides, by kind', () => {
+  const fleet = [
+    environment('a', { status: 'stopped' }),
+    environment('b', { status: 'stopped' }),
+    environment('c', { managedBy: 'pilot' }),
+    environment('d', { status: 'stopped', managedBy: 'pilot' }),
+    environment('e', { status: 'stopped', managedBy: 'mcp' }),
+    environment('f'),
+  ];
+  assert.strictEqual(list(fleet).description, '2◻ 3☍');
+  assert.strictEqual(list([...fleet.slice(0, 2), fleet[5]]).description, '2◻');
+  assert.strictEqual(list(fleet.slice(2, 3).concat(fleet[5])).description, '1☍');
+  assert.strictEqual(STOPPED_MARK, '\u25fb');
+  assert.strictEqual(MANAGED_MARK, '\u260d');
+});
+
+test('a default list that hides nothing carries no description', () => {
+  assert.strictEqual(list([environment('a')]).description, undefined);
+  assert.strictEqual(list([]).description, undefined);
+});
+
+// The count is no message line, so it does not stand between the empty default list and its
+// welcome contents.
+test('an empty default list still counts what it hides', () => {
+  const emptied = list([
+    environment('a', { status: 'stopped' }),
+    environment('b', { managedBy: 'pilot' }),
+  ]);
+  assert.deepStrictEqual(emptied.rows, []);
+  assert.strictEqual(emptied.description, '1◻ 1☍');
+});
+
+// The attached environment is in the default list whatever its state, so it is neither in the
+// hidden list nor counted.
 test('the attached environment is always in the default list', () => {
   const fleet = [
     environment('stopped', { status: 'stopped' }),
@@ -146,18 +182,22 @@ test('the attached environment is always in the default list', () => {
 
   const shown = list(fleet, { attached });
   assert.deepStrictEqual(ids(shown.rows), ['stopped', 'managed']);
+  assert.strictEqual(shown.description, '1◻');
   assert.deepStrictEqual(ids(list(fleet, { attached, hiddenShown: true }).rows), ['other']);
 });
 
 // --- the hidden list ----------------------------------------------------------------------
 
-test('the hidden list keeps the fleet order', () => {
+// The count rides beside the eye, which the hidden list's header swaps for Back.
+test('the hidden list keeps the fleet order and carries no description', () => {
   const fleet = [
     environment('b', { managedBy: 'pilot' }),
     environment('a', { status: 'stopped' }),
     environment('c', { status: 'stopped', managedBy: 'pilot' }),
   ];
-  assert.deepStrictEqual(ids(list(fleet, { hiddenShown: true }).rows), ['b', 'a', 'c']);
+  const hidden = list(fleet, { hiddenShown: true });
+  assert.deepStrictEqual(ids(hidden.rows), ['b', 'a', 'c']);
+  assert.strictEqual(hidden.description, undefined);
 });
 
 // --- what the welcome contents read -------------------------------------------------------
