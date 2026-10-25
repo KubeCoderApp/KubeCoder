@@ -63,7 +63,9 @@ D274):
 **and** `dev-latest`, `<n>` the build number. Its last stage writes the eight the chart deploys into
 KubeCoderDeploy's `main` as one commit, `ci: image pins from KubeCoder/Build-Main #<n>`: `dev-<n>`
 into `config/dev/values.yaml`, and `prd-<n>` into `config/prd/values.yaml`, a forward reference to a
-tag only a promotion creates. Argo syncing that commit to `kubecoder-dev` is what rolls dev:
+tag only a promotion creates. The same commit writes `kubecoderBuild` into both files, the build's
+number and the KubeCoder commit it built, and KubeCoderDeploy's `kc project test` loads each
+stage's controller config with `load_config` at that commit. Argo syncing that commit to `kubecoder-dev` is what rolls dev:
 Build-Main deploys nothing, and neither stage deploys from `dev-latest`. `kubecoder-claude-shim` is
 built but never pinned, since nothing the chart deploys mounts it
 ([uv-workspace.md](../conventions/uv-workspace.md)).

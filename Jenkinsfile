@@ -435,26 +435,32 @@ pipeline {
         // commit is what rolls dev. prd follows only when KubeCoder/Promote-PRD retags `dev-<n>`
         // as `prd-<n>` and fast-forwards `prd` to the commit, which is why the prd pins are
         // written now, as a forward reference. claude-shim is built above but not pinned: the
-        // chart carries no reference to it.
+        // chart carries no reference to it. kubecoderBuild names the build and the commit it built
+        // from: KubeCoderDeploy's `kc project test` loads each stage's controller config with that
+        // commit's load_config, and a build number alone maps to no commit in git.
         stage('Write image pins') {
             steps {
-                container('k8s') {
-                    script {
-                        String n = "${currentBuild.number}"
+                script {
+                    String n = "${currentBuild.number}"
+                    // In the agent's own container, which checked the workspace out and owns it.
+                    String revision = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                    container('k8s') {
                         cicd.writeVersionPins(repo: 'pvginkel/KubeCoderDeploy', message: "ci: image pins from KubeCoder/Build-Main #${n}", pins: [
                             'config/dev/values.yaml': [
                                 'images.controller': ":dev-${n}", 'images.bot': ":dev-${n}", 'images.mcp': ":dev-${n}",
                                 'images.ingress': ":dev-${n}", 'images.manual': ":dev-${n}",
                                 'controllerConfig.images.worker': "registry:5000/kubecoder-worker:dev-${n}",
                                 'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:dev-${n}",
-                                'images.tunnelReclaim': "registry:5000/kubecoder-tunnel-reclaim:dev-${n}"
+                                'images.tunnelReclaim': "registry:5000/kubecoder-tunnel-reclaim:dev-${n}",
+                                'kubecoderBuild.number': n, 'kubecoderBuild.revision': revision
                             ],
                             'config/prd/values.yaml': [
                                 'images.controller': ":prd-${n}", 'images.bot': ":prd-${n}", 'images.mcp': ":prd-${n}",
                                 'images.ingress': ":prd-${n}", 'images.manual': ":prd-${n}",
                                 'controllerConfig.images.worker': "registry:5000/kubecoder-worker:prd-${n}",
                                 'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:prd-${n}",
-                                'images.tunnelReclaim': "registry:5000/kubecoder-tunnel-reclaim:prd-${n}"
+                                'images.tunnelReclaim': "registry:5000/kubecoder-tunnel-reclaim:prd-${n}",
+                                'kubecoderBuild.number': n, 'kubecoderBuild.revision': revision
                             ]
                         ])
                     }
