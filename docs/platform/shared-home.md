@@ -15,13 +15,18 @@ owns the tree — it is the only component that sees the share root
 ([storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md), which is also where
 the per-project `<slug>/envs/<hash>` nesting of D122 is described).
 
+The one other pod on that claim is KubeCoderDeploy's `claude-home-backup` CronJob, enabled on prd
+alone (`claudeHomeBackup.enabled`). It mounts the claim read-only at the subPath
+`system/home/.claude`, so it sees the shared home's `~/.claude` and nothing else
+(`chart/templates/claude-home-backup.yaml`).
+
 An env pod gets no PVC and no share root. It `hostPath`-mounts exactly what it is handed: the shared
 home, its own env folder's subdirectories, and — when its project declares a shared repo — that
 project's clone. Everything sensitive that is *not* the home therefore stays off the low-trust env
 pod by construction rather than by a check.
 
-The dataset is Terraform-owned and carries an **80 G ZFS quota** on prd (D052), the `zfs_quota` of
-KubeCoderDeploy's `config/prd/terraform.tfvars` ([stages.md](../operations/stages.md)). The PV's
+The dataset is Terraform-owned and carries a **ZFS quota** (D052), the `zfs_quota` of each stage's
+`config/<stage>/terraform.tfvars` in KubeCoderDeploy ([stages.md](../operations/stages.md)). The PV's
 `size` is Kubernetes capacity accounting only; the quota is the real bound.
 
 ## What sharing one home means
