@@ -317,8 +317,8 @@ def test_read_file_refuses_a_tail_with_a_range_before_the_controller(
     assert seen == []
 
 
-# A successor of the pinned 128 KB refusal, for the read that names no range: it stays
-# all-or-nothing, so a write of what it returned never drops the file's tail.
+# A read that names no range stays all-or-nothing, so a write of what it returned never drops the
+# file's tail.
 def test_read_file_refuses_a_whole_read_over_128_kb_with_its_line_count() -> None:
     at_cap = b"x\n" * (CAP // 2)
     whole = _read(at_cap).structuredContent
@@ -354,7 +354,6 @@ def _row(number: int, width: int = 100) -> str:
     return f"{number}: {number:>{width - 1}}\n"
 
 
-# The other successor of the pinned 128 KB refusal: a range of a file over the cap now reads.
 def test_read_file_reads_a_range_of_a_file_over_128_kb() -> None:
     content = _large()
 
