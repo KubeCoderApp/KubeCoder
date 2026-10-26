@@ -997,6 +997,8 @@ def make_context(
     enrollments: Any | None = None,
     timer_clock: Any | None = None,
     webhook_transport: httpx.AsyncBaseTransport | None = None,
+    usage_transport: httpx.AsyncBaseTransport | None = None,
+    usage_clock: Any | None = None,
     booting: bool = False,
 ) -> ControllerContext:
     """A wired controller context over the fakes. ``booting=True`` composes it as the process has
@@ -1041,6 +1043,7 @@ def make_context(
         TunnelReservationService,
     )
     from kubecoder_controller.upgrade_roll import UpgradeRollService
+    from kubecoder_controller.usage import CREDENTIALS_PATH, UsagePoller
     from kubecoder_controller.webhooks import WebhookSender
     from kubecoder_controller.worker_client import WorkerClient
 
@@ -1292,6 +1295,17 @@ def make_context(
         reconcile=reconciler.reconcile,
     )
 
+    # 251 — the usage poll, wired as the production root (context.py) over the shared home of the
+    # temp share. Omitted, its transport refuses every call, so no test reaches the endpoint.
+    usage_http_client = httpx.AsyncClient(
+        transport=usage_transport or httpx.MockTransport(_no_usage_endpoint)
+    )
+    usage = UsagePoller(
+        Path(config.storage.home_mount_path) / CREDENTIALS_PATH,
+        usage_http_client,
+        **({} if usage_clock is None else {"clock": usage_clock}),
+    )
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -1326,6 +1340,7 @@ def make_context(
         timer_scheduler=timer_scheduler,
         standalone_runs=standalone_runs,
         timer_loop=timer_loop,
+        usage=usage,
         env_service=env_service,
         image_digests=image_digests,
         tunnel_service=tunnel_service,
@@ -1337,7 +1352,12 @@ def make_context(
         http_client=None,
         notifications=notifications,
         webhook_http_client=webhook_http_client,
+        usage_http_client=usage_http_client,
     )
+
+
+def _no_usage_endpoint(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("a composed test context has no usage endpoint", request=request)
 
 
 @dataclass

@@ -60,6 +60,10 @@ from .controller_api import (
     TimerLogRecord,
     TimerRunning,
     TimerSuccess,
+    UsageReading,
+    UsageStaleReason,
+    UsageWindow,
+    UsageWindowName,
 )
 from .environment import (
     Capabilities,
@@ -220,6 +224,10 @@ __all__ = [
     "TimerLogRecord",
     "TimerRunning",
     "TimerSuccess",
+    "UsageReading",
+    "UsageStaleReason",
+    "UsageWindow",
+    "UsageWindowName",
     # environment
     "Capabilities",
     "CapacityExemptCapability",

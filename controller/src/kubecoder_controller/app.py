@@ -82,6 +82,7 @@ from kubecoder_contracts import (
     TimerLog,
     TimerLogRecord,
     TunnelStatus,
+    UsageReading,
 )
 
 from .auth import (
@@ -158,6 +159,9 @@ async def _unprojectable_problem(context: ControllerContext, env_id: str) -> Pro
 def create_app(context: ControllerContext) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # 251 — the usage poll touches no environment, so its first poll runs at once rather than
+        # behind the warm or the boot upgrade roll.
+        context.usage.start()
         # Warm the env cache + start the watch threads (blocking k8s list → off-thread).
         await anyio.to_thread.run_sync(context.watch.start)
         # 105 — the tunnel-reservation reaper: a one-shot startup kick (R2 delayed delete + the
@@ -241,6 +245,7 @@ def create_app(context: ControllerContext) -> FastAPI:
                 await context.notifications.stop()
             if context.executor is not None:
                 context.executor.shutdown(wait=False)
+            await context.usage.stop()
             for client in (
                 context.http_client,
                 context.worker_http_client,
@@ -248,6 +253,7 @@ def create_app(context: ControllerContext) -> FastAPI:
                 context.notifications_http_client,
                 context.webhook_http_client,
                 context.project_worker_http_client,
+                context.usage_http_client,
             ):
                 if client is not None:
                     await client.aclose()
@@ -384,6 +390,12 @@ def create_app(context: ControllerContext) -> FastAPI:
         # the same reason: there is no fleet-wide session route for a client to reconcile against.
         frames = await context.fleet_stream_hub.open(principal.name)
         return StreamingResponse(frames, media_type="text/event-stream")
+
+    @app.get("/usage", response_model=UsageReading, dependencies=operator_only)
+    async def get_usage() -> UsageReading:
+        # 251 — the Claude subscription's usage as the poll last read it. Only the poll calls the
+        # endpoint; this route never does. Operator-only, as the fleet stream: any named client.
+        return context.usage.reading
 
     async def hold_op(
         response: Response, env_id: str, env: Environment, wait: EnvWait, wait_ms: int

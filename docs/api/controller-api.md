@@ -1484,6 +1484,53 @@ the allocatable and committed figures and `null` usage fields — "no reading", 
 
 ---
 
+## Usage — the Claude subscription's limits (read-only)
+
+### `GET /usage` — the five-hour and weekly usage, as the controller last read it
+```jsonc
+{ "takenAt": "2026-10-26T19:51:20Z",  // when the endpoint answered these figures; null while this controller process has had no answer
+  "stale": false,                     // false only when the latest poll got an answer
+  "staleReason": null,                // why the latest poll got none (below); null exactly when stale is false
+  "windows": [
+    { "window": "five_hour", "share": 0.08, "resetsAt": "2026-10-26T21:00:00Z" },
+    { "window": "seven_day", "share": 0.77, "resetsAt": "2026-10-29T10:00:00Z" } ] }
+```
+
+The figures are the Claude subscription's, from its OAuth usage endpoint
+(`GET https://api.anthropic.com/api/oauth/usage`), and **only the controller's poll calls it**: once
+when the controller starts, then every 10 minutes. The route never calls the endpoint — it answers
+what the latest poll left, always `200` — and the reading lives in memory only, so a controller
+restart starts again at `no-reading-yet`. Any named client may read it; an env principal is refused
+with `403 forbidden`.
+
+`windows` holds one entry per window the endpoint answered with an object, `five_hour` then
+`seven_day`; a window it answered `null` for is left out, so either may be missing. `window` is the
+endpoint's own key. `share` is the window's use as a fraction — the endpoint's percent ÷ 100,
+unclamped, so it may pass `1`. `resetsAt` is UTC, to the whole second. The reading carries no status
+or severity and no per-model window. A **stale** reading keeps the last answered `takenAt` and
+`windows`; with no answer yet, `takenAt` is `null` and `windows` is empty.
+
+`staleReason` is one of a closed set:
+
+| `staleReason` | The latest poll |
+|---|---|
+| `no-reading-yet` | has not finished: the first poll since the controller started |
+| `no-credential` | found the credential file missing or unreadable, or holding no access token, and made no call |
+| `token-expired` | found the access token past its `expiresAt` and made no call |
+| `token-rejected` | was refused by the endpoint: `401` or `403` |
+| `rate-limited` | was answered `429` |
+| `endpoint-error` | failed any other way: unreachable, timed out, any other status, or a body the controller cannot read |
+
+The access token is the shared home's `.claude/.credentials.json`'s, read afresh on every poll: the
+controller never writes that file and never refreshes the token, so a token past its `expiresAt`
+stays `token-expired` until a running `claude` refreshes the file, and the next poll picks that up.
+Nothing of the credential appears in any answer. A **failed call** — `token-rejected`,
+`rate-limited`, `endpoint-error` — backs the next one off: the interval doubles from 10 minutes up to
+an hour, a `Retry-After` asking for longer is waited out, and the first answered call brings it back
+to 10 minutes. A poll that makes no call is no failure and keeps the 10-minute cadence.
+
+---
+
 ## Timers — per-project scheduled prompts
 
 A **timer** is a prompt the controller runs on a schedule. It belongs to a **project**, not to an

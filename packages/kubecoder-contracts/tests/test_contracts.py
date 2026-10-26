@@ -117,6 +117,10 @@ from kubecoder_contracts import (
     ToolchainSelector,
     TunnelState,
     TunnelStatus,
+    UsageReading,
+    UsageStaleReason,
+    UsageWindow,
+    UsageWindowName,
     WorkerEnvConfig,
     WorkerGithub,
     WorkerPreamble,
@@ -4931,3 +4935,76 @@ def test_a_prompt_run_outcome_carries_exactly_one_record_and_keeps_its_nulls_pre
     for records in ({}, {"success": success, "failure": failure}):
         with pytest.raises(ValidationError, match="exactly one of success / failure"):
             PromptRunOutcome(run_id="0f1e2d3c4b5a6978", repo="o/n", **records)
+
+
+# --- the subscription's usage (slice 251) -----------------------------------------------------
+
+
+def test_usage_reading_serialises_camel_case_with_its_reason_present() -> None:
+    reading = UsageReading(
+        taken_at=datetime(2026, 10, 26, 19, 51, 20, tzinfo=UTC),
+        stale=False,
+        stale_reason=None,
+        windows=[
+            UsageWindow(
+                window=UsageWindowName.five_hour,
+                share=0.08,
+                resets_at=datetime(2026, 10, 26, 21, tzinfo=UTC),
+            )
+        ],
+    )
+    wire = reading.model_dump(mode="json", by_alias=True)
+    assert wire == {
+        "takenAt": "2026-10-26T19:51:20Z",
+        "stale": False,
+        "staleReason": None,
+        "windows": [{"window": "five_hour", "share": 0.08, "resetsAt": "2026-10-26T21:00:00Z"}],
+    }
+    assert UsageReading.model_validate(wire) == reading
+
+
+def test_usage_reading_with_no_reading_yet_round_trips() -> None:
+    wire = {"takenAt": None, "stale": True, "staleReason": "no-reading-yet", "windows": []}
+    assert UsageReading.model_validate(wire).model_dump(mode="json", by_alias=True) == wire
+
+
+@pytest.mark.parametrize(
+    ("stale", "reason"), [(True, None), (False, UsageStaleReason.rate_limited)]
+)
+def test_usage_reading_carries_a_reason_exactly_when_stale(
+    stale: bool, reason: UsageStaleReason | None
+) -> None:
+    with pytest.raises(ValidationError, match="exactly when the reading is stale"):
+        UsageReading(taken_at=None, stale=stale, stale_reason=reason, windows=[])
+
+
+def test_usage_vocabularies_are_closed() -> None:
+    assert [w.value for w in UsageWindowName] == ["five_hour", "seven_day"]
+    assert [r.value for r in UsageStaleReason] == [
+        "no-reading-yet",
+        "no-credential",
+        "token-expired",
+        "token-rejected",
+        "rate-limited",
+        "endpoint-error",
+    ]
+    with pytest.raises(ValidationError):
+        UsageWindow.model_validate(
+            {"window": "seven_day_opus", "share": 0.1, "resetsAt": "2026-10-29T10:00:00Z"}
+        )
+    with pytest.raises(ValidationError):
+        UsageReading.model_validate(
+            {"takenAt": None, "stale": True, "staleReason": "unknown", "windows": []}
+        )
+
+
+def test_usage_window_carries_no_status() -> None:
+    with pytest.raises(ValidationError):
+        UsageWindow.model_validate(
+            {
+                "window": "five_hour",
+                "share": 0.08,
+                "resetsAt": "2026-10-26T21:00:00Z",
+                "severity": "normal",
+            }
+        )

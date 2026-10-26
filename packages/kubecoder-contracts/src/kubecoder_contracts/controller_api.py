@@ -612,3 +612,50 @@ class TimerGone(CamelModel):
     no longer exists. The whole payload, as `EnvironmentGone` is for an env."""
 
     timer_id: str
+
+
+class UsageWindowName(StrEnum):
+    """A usage window `GET /usage` reports, by the OAuth usage endpoint's own key."""
+
+    five_hour = "five_hour"
+    seven_day = "seven_day"
+
+
+class UsageStaleReason(StrEnum):
+    """Why a usage reading is stale: the outcome of the latest poll, which got no answer."""
+
+    no_reading_yet = "no-reading-yet"
+    no_credential = "no-credential"
+    token_expired = "token-expired"
+    token_rejected = "token-rejected"
+    rate_limited = "rate-limited"
+    endpoint_error = "endpoint-error"
+
+
+class UsageWindow(CamelModel):
+    """One window of a usage reading: its share used, as a fraction (the endpoint's percent ÷ 100,
+    unclamped), and when it resets, in UTC to the whole second."""
+
+    window: UsageWindowName
+    share: float
+    resets_at: AwareDatetime
+
+
+class UsageReading(CamelModel):
+    """`GET /usage`'s `200`: the Claude subscription's usage as the controller's poll last read it.
+
+    `takenAt` is when the endpoint answered the figures `windows` carries, `null` while this
+    controller process has had no answer. A stale reading keeps the last answered `takenAt` and
+    `windows`, and `staleReason` says why the latest poll got no answer; it is `null` exactly when
+    the reading is fresh."""
+
+    taken_at: AwareDatetime | None
+    stale: bool
+    stale_reason: UsageStaleReason | None
+    windows: list[UsageWindow]
+
+    @model_validator(mode="after")
+    def _reason_iff_stale(self) -> UsageReading:
+        if self.stale != (self.stale_reason is not None):
+            raise ValueError("staleReason is set exactly when the reading is stale")
+        return self

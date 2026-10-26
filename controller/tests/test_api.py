@@ -3964,3 +3964,98 @@ def test_file_routes_answer_their_refusals_as_problems(
         resp = client.get(url, params=params, headers=AUTH)
         assert (resp.status_code, resp.json()["type"]) == (status, slug), (url, params)
         assert resp.headers["content-type"] == "application/problem+json"
+
+
+# --- slice 251: GET /usage — the subscription's usage as the poll last read it ------------------
+
+USAGE_ENDPOINT_BODY = json.loads(
+    (Path(__file__).parent / "fixtures" / "usage_endpoint_response.json").read_text()
+)
+USAGE_TAKEN_AT = datetime(2026, 10, 26, 19, 51, 20, 524890, tzinfo=UTC)
+
+
+def _usage_app(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> tuple[Any, list[httpx.Request]]:
+    """The wired app over a usage endpoint answering the captured response, with a credential in
+    the shared home of the temp share; every request the endpoint gets is recorded."""
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=USAGE_ENDPOINT_BODY)
+
+    built = build_controller_app(
+        metadata_store=metadata_store,
+        config=config,
+        settings=settings,
+        usage_transport=httpx.MockTransport(handle),
+        usage_clock=lambda: USAGE_TAKEN_AT,
+    )
+    credentials = Path(built.config.storage.home_mount_path) / ".claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True, exist_ok=True)
+    credentials.write_text(
+        json.dumps({"claudeAiOauth": {"accessToken": "sk-ant-oat01-x", "expiresAt": 4102444800000}})
+    )
+    return built, requests
+
+
+def test_usage_answers_no_reading_yet_before_the_first_poll(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V02: always 200 with the reading; with none, takenAt null and the reason.
+    built, requests = _usage_app(config, settings, metadata_store)
+    resp = TestClient(built.app).get("/usage", headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "takenAt": None,
+        "stale": True,
+        "staleReason": "no-reading-yet",
+        "windows": [],
+    }
+    assert requests == []
+
+
+def test_usage_answers_the_poll_s_reading_and_never_calls_the_endpoint(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01 on the captured response; V06: the route reads what the poll took and calls nothing.
+    built, requests = _usage_app(config, settings, metadata_store)
+    asyncio.run(built.context.usage.poll_once())
+    client = TestClient(built.app)
+    for headers in (AUTH, {"Authorization": "Bearer mcp-test-token"}, AUTH):
+        resp = client.get("/usage", headers=headers)
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "takenAt": "2026-10-26T19:51:20Z",
+            "stale": False,
+            "staleReason": None,
+            "windows": [
+                {"window": "five_hour", "share": 0.08, "resetsAt": "2026-10-26T21:00:00Z"},
+                {"window": "seven_day", "share": 0.77, "resetsAt": "2026-10-29T10:00:00Z"},
+            ],
+        }
+    assert len(requests) == 1
+
+
+def test_usage_without_a_bearer_is_401(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    built, _ = _usage_app(config, settings, metadata_store)
+    resp = TestClient(built.app).get("/usage")
+    assert resp.status_code == 401
+    assert resp.json()["type"] == "unauthenticated"
+
+
+def test_the_lifespan_polls_the_usage_at_start(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06: the first poll runs when the controller starts — the next would be 10 minutes on.
+    built, requests = _usage_app(config, settings, metadata_store)
+    with parked_watch(built.context.watch), TestClient(built.app) as client:
+        deadline = time.monotonic() + 5
+        while built.context.usage.reading.taken_at is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        body = client.get("/usage", headers=AUTH).json()
+    assert (body["takenAt"], body["stale"]) == ("2026-10-26T19:51:20Z", False)
+    assert len(requests) == 1

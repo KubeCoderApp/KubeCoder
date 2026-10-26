@@ -744,6 +744,24 @@ def test_client_opens_the_fleet_stream_and_an_env_principal_cannot(
     assert frames[0] == b'event: gone\ndata: {"envId":"%s"}\n\n' % ENV_ID.encode()
 
 
+def test_any_client_reads_the_usage_and_an_env_principal_cannot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 251 V02: the usage is the fleet stream's kind of read — every named client may, an
+    # env-scoped principal is refused, its own env's `read` notwithstanding.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    refused = client.get("/usage", headers=_bearer(_env_token(ENV_ID)))
+    assert refused.status_code == 403 and refused.json()["type"] == "forbidden"
+    assert client.get("/usage", headers=_bearer("no-dot-here")).status_code == 401
+    assert client.get("/usage", headers=BOT).status_code == 200
+    assert client.get("/usage", headers=MCP).status_code == 200
+
+
 # --- slice 182b: named client principals (registry, identity, empty-registry deny) -------
 
 

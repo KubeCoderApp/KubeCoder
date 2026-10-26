@@ -58,6 +58,7 @@ from .tunnel_reservations import (
     TunnelReservationService,
 )
 from .upgrade_roll import UpgradeRollService
+from .usage import CREDENTIALS_PATH, USAGE_TIMEOUT_SECONDS, UsagePoller
 from .watch import WatchLoop
 from .webhooks import WebhookSender
 from .worker_client import WorkerClient
@@ -130,6 +131,8 @@ class ControllerContext:
     # 237 — runs a prompt asked for through `POST /prompt-runs`, on the same runner.
     standalone_runs: StandaloneRunService
     timer_loop: TimerLoop
+    # 251 — the Claude subscription's usage, polled off the OAuth usage endpoint from the lifespan.
+    usage: UsagePoller
     env_service: EnvironmentService | None = None
     # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
     # ``None`` in tests, whose fake reclaim client owns no connection pool.
@@ -149,6 +152,7 @@ class ControllerContext:
     notifications: NotificationSubscriptionManager | None = None
     notifications_http_client: httpx.AsyncClient | None = None
     webhook_http_client: httpx.AsyncClient | None = None
+    usage_http_client: httpx.AsyncClient | None = None
 
     def readiness(self) -> tuple[bool, dict[str, bool]]:
         """``/readyz`` truth: config loaded (always, since we got here), k8s reachable, the
@@ -436,6 +440,10 @@ def build_context(
 
     file_service = FileService(config, metadata_store, store, storage, env_service.hold_tree)
 
+    # 251 — the usage poll reads the shared home's credential file and never writes it.
+    usage_http_client = httpx.AsyncClient(timeout=USAGE_TIMEOUT_SECONDS)
+    usage = UsagePoller(Path(config.storage.home_mount_path) / CREDENTIALS_PATH, usage_http_client)
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -470,6 +478,7 @@ def build_context(
         timer_scheduler=timer_scheduler,
         standalone_runs=standalone_runs,
         timer_loop=timer_loop,
+        usage=usage,
         env_service=env_service,
         tunnel_reclaim_client=tunnel_reclaim_client,
         image_digests=image_digests,
@@ -485,4 +494,5 @@ def build_context(
         notifications=notifications,
         notifications_http_client=notifications_http_client,
         webhook_http_client=webhook_http_client,
+        usage_http_client=usage_http_client,
     )
