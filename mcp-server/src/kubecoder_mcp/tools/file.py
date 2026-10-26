@@ -4,8 +4,10 @@
 arguments, defaults and limits, the argument names snake_case like every fleet tool's, over the
 surface-① file routes (``docs/api/controller-api.md`` § Files). Each names its ``env`` where
 gitblit names a repo (D153), and none takes a ``revision``: the files are the env's working tree as
-its dev container sees it, running or stopped. The tools are text: ``read_file`` refuses a file
-over gitblit's 128 KB or one that is not UTF-8 text, both of which the raw-bytes REST read serves.
+its dev container sees it, running or stopped. The tools are text: ``read_file`` reads a file
+whole up to gitblit's 128 KB, or a line range or a tail of one up to ①'s 16 MiB with the answer
+capped at 2,000 lines and 128 KB, and refuses one that is not UTF-8 text, which the raw-bytes REST
+read serves.
 Replies follow D265: list, read and find return their data; write and delete are terse.
 """
 
@@ -15,7 +17,8 @@ from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 from kubecoder_contracts import FileFindResult, FileListing
 
@@ -24,6 +27,7 @@ from .environment import Env
 from .errors import call_controller
 
 READ_FILE_MAX_BYTES = 128 * 1024
+READ_FILE_MAX_LINES = 2000
 LIST_LIMIT_DEFAULT = 100
 LIST_LIMIT_MAX = 1000
 FIND_LIMIT_DEFAULT = 50
@@ -45,10 +49,16 @@ Offset = Annotated[int, Field(ge=0, description="Results to skip for pagination.
 
 
 class FileText(BaseModel):
-    """The ``read_file`` read: the numbered lines asked for, and the whole file's hash."""
+    """The ``read_file`` read: the numbered lines, the whole file's hash and line count, and
+    whether a range or a tail was cut at a limit — camelCase, as list and find reply."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
     content: str
     sha256: str
+    total_count: int
+    limit_hit: bool
+    line_cut: bool
 
 
 class WrittenFile(BaseModel):
@@ -76,15 +86,52 @@ def _decode_text(raw: bytes) -> str | None:
         return None
 
 
-def _numbered(text: str, start: int | None, end: int | None) -> str:
-    """Lines ``start``..``end`` (1-based, inclusive) of ``text``, each as ``N: line`` ending in a
-    newline — gitblit's ``read_file`` content. A range past the last line is empty."""
+def _lines(text: str) -> list[str]:
+    """``text`` split on newline, a final newline ending the last line rather than opening
+    another."""
     lines = text.split("\n")
     if lines[-1] == "":
-        lines.pop()  # a final newline ends the last line rather than opening another
-    first = start or 1
-    last = len(lines) if end is None else min(end, len(lines))
-    return "".join(f"{number}: {lines[number - 1]}\n" for number in range(first, last + 1))
+        lines.pop()
+    return lines
+
+
+def _numbered(number: int, line: str) -> str:
+    """One line as gitblit's ``read_file`` content holds it: ``N: line`` ending in a newline."""
+    return f"{number}: {line}\n"
+
+
+def _cut_line(number: int, line: str, keep_end: bool) -> str:
+    """Line ``number``, over the byte cap on its own, numbered and cut to fit it: its start, or
+    its end when ``keep_end``, on a character boundary."""
+    budget = READ_FILE_MAX_BYTES - len(_numbered(number, "").encode())
+    raw = line.encode()
+    kept = raw[len(raw) - budget :] if keep_end else raw[:budget]
+    # A byte slice of valid UTF-8 is invalid only in the one character it splits.
+    return _numbered(number, kept.decode("utf-8", errors="ignore"))
+
+
+def _capped(lines: list[str], first: int, last: int, keep_end: bool) -> tuple[str, bool, bool]:
+    """Lines ``first``..``last`` (1-based, inclusive) of ``lines``, numbered and cut to
+    ``READ_FILE_MAX_LINES`` lines and ``READ_FILE_MAX_BYTES`` of content — from the range's start,
+    or from its end when ``keep_end``. Returns the content, whether it was cut, and whether its one
+    line was cut because that line alone is over the byte cap."""
+    numbers = range(first, last + 1)
+    kept: list[str] = []
+    size = 0
+    for number in reversed(numbers) if keep_end else numbers:
+        if len(kept) == READ_FILE_MAX_LINES:
+            break
+        rendered = _numbered(number, lines[number - 1])
+        cost = len(rendered.encode())
+        if size + cost > READ_FILE_MAX_BYTES:
+            if not kept:
+                return _cut_line(number, lines[number - 1], keep_end), True, True
+            break
+        kept.append(rendered)
+        size += cost
+    if keep_end:
+        kept.reverse()
+    return "".join(kept), len(kept) < len(numbers), False
 
 
 def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
@@ -135,23 +182,41 @@ def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 ge=1, description="1-based ending line (inclusive). Omit to read to end of file."
             ),
         ] = None,
+        tail_lines: Annotated[
+            int | None,
+            Field(
+                ge=1,
+                description="Read the last N lines of the file. Not with `start_line`/`end_line`.",
+            ),
+        ] = None,
     ) -> FileText:
         r"""Read a text file in an environment's `/work`, whether the environment is running or
-        stopped. Returns `{content, sha256}`: `content` has line numbers prefixed (e.g.
-        `"1: line\n2: line\n"`), 1-indexed, holding the lines `start_line`..`end_line` asked for or
-        the whole file; `sha256` is the hash of the whole file's bytes — pass it as `write_file`'s
-        `expected_sha256` to guard a later write. Maximum file size is 128 KB: a larger file is a
-        `file-too-large` error even when a line range is asked for. A file that is not UTF-8 text
-        is a `not-text` error. Either can be read as raw bytes through the controller's REST route
-        `GET /environments/{env}/file?path=<path>`. A directory is a `not-a-file` error."""
-        read = await call_controller(controller.read_file(env, path))
-        if len(read.content) > READ_FILE_MAX_BYTES:
-            raise _refused(
-                "file-too-large",
-                f"`{path}` in env '{env}' is {len(read.content)} bytes, over read_file's "
-                f"{READ_FILE_MAX_BYTES}-byte (128 KB) cap, which a line range does not lift — "
-                f"{_rest_read(env)}.",
+        stopped. Returns `{content, sha256, totalCount, limitHit, lineCut}`: `content` has the
+        file's own line numbers prefixed (e.g. `"1: line\n2: line\n"`), 1-indexed; `sha256` is the
+        hash of the whole file's bytes, whatever was read — pass it as `write_file`'s
+        `expected_sha256` to guard a later write; `totalCount` counts the file's lines.
+
+        A read that names no range returns the whole file, however many lines, up to 128 KB; a
+        larger file is a `file-too-large` error giving its line count. Since `write_file` replaces
+        the whole file, write back only what a whole read returned.
+
+        A line range (`start_line`..`end_line`) or a tail (`tail_lines`, the last N lines) reads a
+        file of any size up to 16 MiB, and its answer holds at most 2,000 lines and 128 KB of
+        `content`. Past either limit it is cut there and `limitHit` is true: a range keeps its
+        start, so page on from the line after the last one returned, and a tail keeps the file's
+        end. A line over 128 KB on its own comes back cut, as the answer's only line, with
+        `lineCut` true: its start for a range, its end for a tail. `tail_lines` together with a
+        range is an error.
+
+        A file that is not UTF-8 text is a `not-text` error; read it as raw bytes through the
+        controller's REST route `GET /environments/{env}/file?path=<path>`. A directory is a
+        `not-a-file` error."""
+        if tail_lines is not None and (start_line is not None or end_line is not None):
+            raise ToolError(
+                "pass either `tail_lines` or `start_line`/`end_line`, not both — a tail is the "
+                "file's last lines, a range the lines between two numbers."
             )
+        read = await call_controller(controller.read_file(env, path))
         text = _decode_text(read.content)
         if text is None:
             raise _refused(
@@ -159,7 +224,32 @@ def register_file_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 f"`{path}` in env '{env}' is not UTF-8 text, and read_file returns text only — "
                 f"{_rest_read(env)}.",
             )
-        return FileText(content=_numbered(text, start_line, end_line), sha256=read.sha256)
+        lines = _lines(text)
+        if tail_lines is not None:
+            content, limit_hit, line_cut = _capped(
+                lines, max(1, len(lines) - tail_lines + 1), len(lines), keep_end=True
+            )
+        elif start_line is not None or end_line is not None:
+            last = len(lines) if end_line is None else min(end_line, len(lines))
+            content, limit_hit, line_cut = _capped(lines, start_line or 1, last, keep_end=False)
+        elif len(read.content) > READ_FILE_MAX_BYTES:
+            raise _refused(
+                "file-too-large",
+                f"`{path}` in env '{env}' is {len(read.content)} bytes and {len(lines)} lines, "
+                f"over read_file's {READ_FILE_MAX_BYTES}-byte (128 KB) cap on a whole-file read — "
+                f"ask for a line range with `start_line`/`end_line`, or the last lines with "
+                f"`tail_lines`; either answers at most {READ_FILE_MAX_LINES} lines and 128 KB.",
+            )
+        else:
+            content = "".join(_numbered(number, line) for number, line in enumerate(lines, 1))
+            limit_hit = line_cut = False
+        return FileText(
+            content=content,
+            sha256=read.sha256,
+            total_count=len(lines),
+            limit_hit=limit_hit,
+            line_cut=line_cut,
+        )
 
     @mcp.tool()
     async def find_files(
