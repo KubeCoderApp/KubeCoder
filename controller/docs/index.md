@@ -29,8 +29,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   every route with its auth class and whether it answers synchronously or 202s, which five take the
   optional `wait`/`waitMs` pair, including the two state streams, the headless-drive and
   project-command proxies, the client-credential and enrollment routes, the two timer families and
-  a timer's run log, the prompt-run route, the env file routes, `kill`, `restart`, `rename` and
-  `repos/cleanup`.
+  a timer's run log, the prompt-run route, the env file routes, the usage route, `kill`, `restart`,
+  `rename` and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
   named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
   a handler, the default-deny self-action guard, why the open surface is wider than the routes this
@@ -57,11 +57,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   `detail` as operator-facing copy, and validate-synchronously-then-record-async.
 - [architecture/wiring.md](architecture/wiring.md) — the composition root: `build_context` as the
   only place collaborators are constructed, the request → service → infrastructure layering with the
-  current module inventory — the held-response `EnvWaitService` among them — the six async `httpx`
+  current module inventory — the held-response `EnvWaitService` among them — the seven async `httpx`
   clients across four timeout regimes, the webhook client among them, and the two synchronous ones.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
-  startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
-  departure detector's arming and the stop of every env on a timer overflow lease, notifications,
+  startup sequence and why each step sits where it does (the usage poll first, then the watch,
+  tunnel reaper, stuck-env then the departure detector's arming and the stop of every env on a timer overflow lease, notifications,
   the SSH host-identity loop, then the upgrade roll
   spawned behind the socket bind, and the timer loop behind the roll, its boot pass over both kinds
   of lost run), the three kinds of
@@ -309,7 +309,13 @@ changing. Plan-writers assemble a slice's required reading from here.
   is a fault and says so), the enrollment channel
   that is env-less, coalesced by request id and seeded on connect so no parked request is stranded,
   the session channel that carries an env's whole session set on a frame of its own rather than on
-  the projection (D233), and the timer channel fed from the timer store's commits.
+  the projection (D233), the timer channel fed from the timer store's commits, and the usage channel
+  the poll feeds and gates, seeded from the poll's own reading.
+- [surfaces/usage.md](surfaces/usage.md) — the Claude subscription's usage poll behind `GET /usage`
+  and the fleet stream's usage channel: a fixed 10-minute poll of the OAuth usage endpoint on the
+  shared credential's access token, never refreshed and never from session frames (D299), what a
+  poll reads of the credential and keeps out of every log, the body it accepts, the backoff and
+  `Retry-After`, and the change gate that feeds the channel.
 - [surfaces/env-state-stream.md](surfaces/env-state-stream.md) — surface ①'s per-env pushed
   environment state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed
   from the reconciler's chokepoint and its own whole-`Environment` change gate, the rename and

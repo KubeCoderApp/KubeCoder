@@ -68,12 +68,16 @@ name the fix:
   ([session-conversation.md](session-conversation.md)).
 - An `env_vars` token on the headless start that is not `NAME=VALUE`, or whose NAME is under the
   reserved `KUBECODER_` prefix; the message names the offending token and the rule it broke.
+- `read_file`'s `tail_lines` together with `start_line` or `end_line`.
 
-All four live in `tools/session.py` — see [session tools](session-tools.md). `read_file` refuses
-after its ① read instead, because only the bytes can tell: a file over 128 KB is
-`adapter refused the request [file-too-large]: …` whatever line range was asked for, and one that is
-not UTF-8 text, or holds a NUL byte, `[not-text]`. Both messages name the ① route that serves the
-raw bytes, up to ①'s own 16 MiB cap. `create_timer` also
+The first four live in `tools/session.py` — see [session tools](session-tools.md); the last in
+`tools/file.py`. `read_file`'s other refusals come after its ① read, because only the bytes can
+tell, in this order: a file that is not UTF-8 text, or holds a NUL byte, is
+`adapter refused the request [not-text]: …` on every kind of read, its message naming the ① route
+that serves the raw bytes; then a read naming no range of a file over 128 KB is `[file-too-large]`,
+its message giving the file's bytes and lines and naming `start_line`/`end_line` and `tail_lines`.
+A range or a tail is never refused for its size below ①'s own 16 MiB cap, whose `file-too-large`
+passes through `call_controller` like any ① refusal. `create_timer` also
 refuses before calling, though not with a `ToolError` of its own: an `at` with no UTC offset fails
 the contracts `CreateTimerRequest`'s own validation as the tool builds the body. Every other timer
 rule is ①'s, and reaches the caller through `call_controller`. The conversation

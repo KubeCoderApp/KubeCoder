@@ -559,13 +559,14 @@ The fifth family reads and writes the files in an environment's `/work`, running
 `error`, or with no pod at all: the files are read straight from the environment's storage, and
 nothing is started for it. The tools follow the gitblit MCP server's file tools — the same names,
 arguments, defaults and limits — so a client that knows those knows these, except that the argument
-names are snake_case like every other tool's here. Each names its environment in `env`, and none
+names are snake_case like every other tool's here, and that `read_file` also reads a tail and cuts a
+long range at its limits rather than refusing it. Each names its environment in `env`, and none
 takes a revision: what you read is the working tree as it is now.
 
 | Tool | Does |
 | --- | --- |
 | `list_files` | the files and directories in one directory: `path` (default `/work`), `offset`, `limit` (default 100, at most 1000) |
-| `read_file` | a text file's content, its lines numbered, and its hash — the whole file, or only lines `start_line` to `end_line` |
+| `read_file` | a text file's content, its lines numbered, and its hash — the whole file, only lines `start_line` to `end_line`, or the last `tail_lines` lines |
 | `find_files` | the files whose path matches a glob, `path_pattern`: `offset`, `limit` (default 50, at most 200) |
 | `write_file` | write a whole text file, `content` — overwrite it, or create it with any missing folders — optionally guarded by `expected_sha256` |
 | `delete_file` | delete one file |
@@ -588,12 +589,22 @@ it fails with `conflict` naming the file: which shared repositories it mounts ca
   straight to the other file tools, and a directory's ends with `/`. A link lists as a directory
   when it leads to one. `totalCount` counts every entry and `limitHit` says more remain past this
   page: page on with `offset`. A path that is not a directory is a `not-a-directory` error.
-- `read_file` returns `{content, sha256}`. `content` is one line per line of the file, each
-  `N: text` and ending in a newline, numbered from 1; with a range, only those lines, and a range
-  past the end is empty. `sha256` is always the hash of the whole file. A file over 128 KB is a
-  `file-too-large` error even when you ask for a few lines, and one that is not UTF-8 text — or
-  holds a NUL byte — is `not-text`. Both errors name KubeCoder's REST route that serves the raw
-  bytes, up to 16 MiB, to a client holding a KubeCoder credential. A directory is `not-a-file`.
+- `read_file` returns `{content, sha256, totalCount, limitHit, lineCut}`. `content` is one line per
+  line of the file, each `N: text` and ending in a newline, numbered from 1 as in the file; with a
+  range, only those lines, and a range past the end is empty. `sha256` is always the hash of the
+  whole file, and `totalCount` its number of lines. **A read with no range** returns the whole
+  file, however many lines, up to 128 KB; a larger file is a `file-too-large` error that gives its
+  size and line count — ask for a range or a tail instead. **A range** (`start_line` to
+  `end_line`) **or a tail** (`tail_lines`, the file's last N lines) reads a file of any size up to
+  16 MiB and answers at most 2,000 lines and 128 KB of `content`, the `N: ` prefixes counted,
+  whichever comes first. Past either limit the answer is cut there and `limitHit` is true: a range
+  keeps its start, so page on from the line after the last one returned, and a tail keeps the
+  file's end. A single line over 128 KB on its own comes back cut, as the answer's only line, with
+  `lineCut` true — its start for a range, its end for a tail. `tail_lines` together with a range is
+  an error. A file over 16 MiB is `file-too-large` on every kind of read; below that, one that is
+  not UTF-8 text — or holds a NUL byte — is `not-text` on every kind of read, and the error names
+  KubeCoder's REST route that serves the raw bytes, up to 16 MiB, to a client holding a KubeCoder
+  credential. A directory is `not-a-file`.
 - `find_files` returns `{pattern, files, totalCount, limitHit, skipped, truncated}`, `files` in path
   order. The pattern is matched against the absolute paths of files, not directories: `*` is any
   characters but `/`, `**` any characters, `/` included, `?` one character other than `/`, `{a,b}`
@@ -616,7 +627,8 @@ it fails with `conflict` naming the file: which shared repositories it mounts ca
 **Guard a write with the hash you read.** Pass the `sha256` a `read_file` returned as
 `expected_sha256`, and `write_file` writes only if the file still holds exactly those bytes; if it
 has changed since, or is gone, the call fails with `conflict` and nothing is written. Read it again
-and retry. Without `expected_sha256` the write is unconditional.
+and retry. Without `expected_sha256` the write is unconditional. `write_file` replaces the whole
+file, so edit from a read with no range: a range or a tail holds only part of it.
 
 **Writes and deletes wait for the environment to settle.** While the environment is being created,
 started, restarted or reset, and once it is being deleted, `write_file` and `delete_file` fail with

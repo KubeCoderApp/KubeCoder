@@ -22,7 +22,9 @@ module rather than being filed under whichever surface came first.
   (`CreatePromptRunRequest`, the `PromptRunAccepted` answer, and the `PromptRunOutcome` body a run's
   webhook is delivered), the env file routes (`FileEntry`, the `FileListing` page and the
   `FileFindResult` page, and `CONTENT_SHA256_HEADER`, the name of the header a read's and a write's
-  content hash rides), and the fleet stream's five non-`Environment` frame payloads —
+  content hash rides), the subscription's usage (`UsageReading`, `GET /usage`'s body and the `usage`
+  frame's payload, with its `UsageWindow` entries and the closed `UsageWindowName` and
+  `UsageStaleReason` vocabularies), and the fleet stream's five non-`Environment` frame payloads —
   `EnvironmentGone` (`{envId}`), `EnvironmentSessions` (`{envId, sessions}`), `AgentNotification`
   (`{envId, message}`), `PendingClientEnrollment` and `TimerGone` (`{timerId}`), each carrying the
   fact and nothing a client already holds.

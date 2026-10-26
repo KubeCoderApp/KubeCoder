@@ -3,8 +3,9 @@
 `GET /stream` — one subscription carrying the controller's projection of **every** environment, so a
 fleet-wide client holds one connection however many envs exist and re-reads nothing. `FleetStreamHub`
 (`fleet_stream.py`) is the fan-out; its environment frames come from the reconciler's chokepoint
-([change-reconciler.md](change-reconciler.md)) and its timer frames from the timer store's commits
-([store.md](../timers/store.md)), so this surface observes nothing itself. The routes, payloads and status
+([change-reconciler.md](change-reconciler.md)), its timer frames from the timer store's commits
+([store.md](../timers/store.md)) and its usage frames from the usage poll ([usage.md](usage.md)), so
+this surface observes nothing itself. The routes, payloads and status
 codes are the contract's (`../../../docs/api/controller-api.md`, §`GET /stream`); this doc is the
 mechanism behind them.
 
@@ -18,14 +19,15 @@ Every frame rides one `event:`-tagged SSE stream, and the `: keepalive` interval
 `KEEPALIVE_SECONDS` **imported** from `env_state_stream` — one definition, because the two streams
 sit behind one ingress and a drift between them would be a drift against one read timeout.
 
-## Five channels, five policies
+## Six channels, six policies
 
 `state` and `gone` are the **state channel**: coalescing, unidentified, never replayed.
 `notification` is the **notification channel**: ordered, identified, replayed. `enrollment` is the
 **enrollment channel**: not env-keyed, coalescing by request id, and seeded on connect. `sessions` is
 the **session channel**: env-keyed and coalescing like the state channel, but seeded like the
 enrollment one. `timer` and `timer-gone` are the **timer channel**: keyed and coalescing by timer id,
-and seeded on connect like the session channel. They ride one
+and seeded on connect like the session channel. `usage` is the **usage channel**: one value rather
+than one per key, latest-wins, and seeded on connect. They ride one
 subscription because a client wants one connection, not because they behave alike — the policy split
 is the point, and it is what keeps a snapshot a later fetch could recover from being paid for like a
 fact no fetch can.
@@ -136,6 +138,30 @@ environments, so the channel holds no env-keyed slot and a `gone` frame says not
 
 Within one drain pass the timer frames follow the state and session frames and precede the enrollment
 and notification ones.
+
+## The usage channel
+
+The Claude subscription's usage reading, whole, whenever the [usage poll](usage.md)'s reading
+changes. It is one fleet-wide value, so it is keyed by nothing.
+
+- **The poll is its feed and its gate.** `UsagePoller` calls `publish_usage` with each reading that
+  changed, so this hub keeps neither a gate nor a copy of the reading for the channel. The call
+  writes one slot per subscriber and wakes it, the O(1) shape of `publish`.
+- **One slot per subscriber**, `UsageReading | None`, latest-wins: a subscriber that stops draining
+  is handed the newest reading, not each one it missed.
+- **Unidentified and never replayed**, on the state channel's rule (D024).
+- **Seeded on connect from the poll's own reading.** `current_usage` is a getter wired at
+  composition, as `pending_enrollments` is — both roots assign it the poll's `reading`, a hub with
+  nothing wired onto it seeds no usage frame, and a both-roots test pins the wiring. It is read under
+  the registration lock, so it must neither block nor take that lock. Seeding from the poll rather
+  than from the last published reading is what gives a connecting subscriber the latest `takenAt`,
+  though a poll that moved only `takenAt` published nothing. The poll holds its reading before it
+  publishes, with no `await` between, so a subscriber seeded with the older reading is already
+  registered for the publish, and one connecting concurrently with it coalesces in its slot: one
+  frame, not two.
+
+Within one drain pass the usage frame goes **first**, ahead of the state frames, so on a composed
+controller every subscriber's first frame is its usage seed.
 
 ## The notification channel: a bounded in-memory log
 

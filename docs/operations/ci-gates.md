@@ -72,7 +72,8 @@ never sees: `Environment`, `EnvStatus`, `PortType`, `EnvironmentGone`, `Environm
 `Timer`, `TimerGone`, `CapacityView`, the
 repo-discovery and enrollment bodies and the list envelopes (`EnvironmentListResponse` and the
 generic `ListResponse[T]`) all produce a `.d.ts` diff and zero Go diff. The fleet stream's
-`AgentNotification` and `PendingClientEnrollment` are in neither closure and produce no diff at all — note that surface ③'s similarly named `AgentNotificationForward` **is** a Go root
+`AgentNotification` and `PendingClientEnrollment`, and the usage models `GET /usage` and the `usage`
+frame carry, are in neither closure and produce no diff at all — note that surface ③'s similarly named `AgentNotificationForward` **is** a Go root
 and does.
 
 **The root pytest suite mirrors the front half of this gate**, so drift that reaches an emitted

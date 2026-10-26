@@ -56,8 +56,8 @@ untouched: the seeded entry is invalidated by the same `(mtime, size)` rule as o
 derived, so the first read after a restart re-parses only where the transcript actually moved.
 Transcript location comes from the same single resolution site every
 transcript reader uses (`transcriptPath`/`encodeCwd`, D041) — exactly one component in the system
-knows Claude's on-disk layout, and it is this one (R9: the controller never reads the home folder;
-the title travels north on the wire view instead).
+knows where Claude keeps its transcripts, and it is this one (the controller never reads them; the
+title travels north on the wire view instead).
 
 ## One derivation, every surface
 

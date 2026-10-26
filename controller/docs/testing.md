@@ -40,8 +40,8 @@ An **endless** SSE route cannot be driven that way at all: both `TestClient` and
 `conftest.py`'s `drive_sse` drives the ASGI interface directly instead — it collects a requested
 number of frames, can publish a change from a per-frame callback, and then delivers `http.disconnect`,
 so the route's teardown is exercised on the real departure path. Its `on_open` hook fires once the
-response has started, which is after the route attached its subscriber: that is how a stream opening
-with no frame of its own — the fleet stream — is given its first change to carry. A refusal answered before the first
+response has started, which is after the route attached its subscriber: that is how the fleet stream,
+which opens with no `state` frame, is given its first change to carry. A refusal answered before the first
 byte comes back through the same call, one frame long.
 
 Most of these tests route through the shipped app builder, so the helper the bot depends on is

@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 60 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 62 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the three open redirects have their own doc,
@@ -30,7 +30,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `GET /environments/{envId}` | one environment snapshot; optional `wait=ready\|settled` + `waitMs` hold it until the env is there | operator · env `read` (D184) | `200`, `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
 | `GET /environments/{envId}/state` | that snapshot **pushed**: an SSE stream carrying the whole `Environment` on connect and on every change ([env-state-stream.md](../surfaces/env-state-stream.md)) | operator · env `read` | `200` `text/event-stream`, or before the first byte `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
 | `GET /environments/{envId}/image-drift` | the live pod's digest-composed containers whose tag now resolves to another digest (`stale`) or got no answer (`unchecked`), asked of the registry at the call under the bring-up's 5 s budget, nothing cached (D274) | operator · env `read` | `200` `ImageDrift`, both lists empty with no pod; `404` / `503 environment-unreadable` as the snapshot |
-| `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `sessions` / `notification` / `enrollment` / `timer` / `timer-gone` frames, no env snapshot on connect — though the enrollment, session and timer channels are seeded ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
+| `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `sessions` / `notification` / `enrollment` / `timer` / `timer-gone` / `usage` frames, no env snapshot on connect — though the enrollment, session, timer and usage channels are seeded ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
 | `POST /environments` | create from an `owner/Name` repo, optionally managed by the caller and named, and schedule bring-up; optional `wait`, `waitMs` | operator | `202` + `Location` |
 | `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator · env `stop` | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |
@@ -157,7 +157,7 @@ file is present and unreadable, ahead of any `404`.
 | --- | --- | --- | --- |
 | `POST /prompt-runs` | run one prompt now, as a timer's run, with no timer; its outcome goes to the optional `webhookUrl` alone ([prompt-runs.md](../timers/prompt-runs.md)) | operator | `202` `PromptRunAccepted`, `422` on a rule of the request |
 
-## Repos, profiles, capacity, catalog, logs
+## Repos, profiles, capacity, usage, catalog, logs
 
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |
@@ -165,6 +165,7 @@ file is present and unreadable, ahead of any `404`.
 | `GET /repos/recent` | the operator's recents MRU | operator | `200` |
 | `GET /profiles` | the configured profiles with their dev-container memory limit | operator | `200` |
 | `GET /capacity` | the node's allocatable, measured and committed memory, each env's share, and the admission count against the node's cap | operator | `200` `CapacityView` |
+| `GET /usage` | the Claude subscription's five-hour and weekly usage as the controller's poll last read it; the route never calls the endpoint ([usage.md](../surfaces/usage.md)) | operator | `200` `UsageReading`, always |
 | `GET /catalog` | the deploy-time services/toolchains/secret-names/profiles view `kc catalog` reads, the secrets every env already receives marked (D182) | open | `200`, always |
 | `GET /logs/{envId}` | redirect to the env's container logs in Headlamp (D171) | open | `307`, or a bare `404` |
 

@@ -190,7 +190,10 @@ family, logging out both sides.
 D061 makes this a live-verification hazard specifically: every env pod shares the one ZFS home, so
 all envs share a single `~/.claude/.credentials.json` and two concurrent envs driving Claude auth
 can rotation-race that one file. Keep a single signed-in env for auth-dependent flows rather than
-juggling several.
+juggling several. The controller reads the same file for the subscription's usage and never
+refreshes it, so it is no party to that race — and it is why `GET /usage` goes `token-expired` once
+no `claude` anywhere has refreshed the token: run any `claude` turn in an env, and the next poll
+reads fresh ([usage.md](../../controller/docs/surfaces/usage.md)).
 
 ## Wire proof is not UX proof
 

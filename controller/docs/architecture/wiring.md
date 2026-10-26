@@ -33,8 +33,8 @@ than memorising the roster:
 - **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
   the SSH host-identity service and its loop, the prompt runner every run goes through, the timer
   scheduler and its loop, the upgrade roll, the
-  pod-alive observer, the last-Ready watermark observer, the departure detector and the notification
-  manager;
+  pod-alive observer, the last-Ready watermark observer, the departure detector, the notification
+  manager and the usage poll;
 - **the process's shutdown mark** — one `ShutdownMark` per context, armed from uvicorn's signal
   handler and read by the stuck-env pass ([startup-and-daemons.md](startup-and-daemons.md));
 - **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
@@ -64,7 +64,7 @@ the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the env files `fil
 `Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
 `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,
-`timer_scheduler.py`, beside `shutdown.py` — the one-way mark the first of them reads;
+`timer_scheduler.py` and `usage.py` (`UsagePoller`, the subscription's usage poll), beside `shutdown.py` — the one-way mark the first of them reads;
 and the outbound `webhooks.py` `WebhookSender`, which delivers a prompt run's outcome, and the
 `change_reconciler.py` `ChangeReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
 two hubs the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub`
@@ -88,7 +88,7 @@ That last group is where a reinvented helper is most likely to appear. A path un
 object name, a label selector or a memory comparison already has exactly one derivation — use it,
 because a second one drifts and the drift only shows up on a live cluster.
 
-## Six `httpx` clients, four timeout regimes
+## Seven `httpx` clients, four timeout regimes
 
 The controller keeps long-lived clients on the context rather than opening one per call, and the
 split between them is **timeouts**, not tidiness. A single shared client cannot serve a 15-second
@@ -102,6 +102,7 @@ request and a ten-minute build.
 | `notifications_http_client` | the per-env worker notification SSE subscriptions | `STREAM_TIMEOUT` |
 | `project_worker_http_client` | `kc project setup/build/test/lint` | `PROJECT_COMMAND_TIMEOUT` — 5 s connect, **600 s read** |
 | `webhook_http_client` | a prompt run's webhook delivery ([prompt-runs.md](../timers/prompt-runs.md)) | `ATTEMPT_TIMEOUT` — 10 s, passed on each attempt |
+| `usage_http_client` | the usage poll's call to the OAuth usage endpoint ([usage.md](../surfaces/usage.md)) | `USAGE_TIMEOUT_SECONDS = 15.0` |
 
 The two long regimes exist for opposite reasons. **`STREAM_TIMEOUT`'s 60 s read** is roughly three
 times the worker's 20-second heartbeat, so a quiet-but-alive stream survives the gap between

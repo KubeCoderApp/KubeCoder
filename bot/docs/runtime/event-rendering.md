@@ -1,7 +1,7 @@
 # Rendering the controller's pushed state
 
 `EventRenderer` (`events.py`) is what a frame off the [fleet subscription](fleet-subscription.md)
-does to Telegram. It is **not** a PTB handler — it has seven entry points, one per frame kind:
+does to Telegram. It is **not** a PTB handler — it has seven entry points, one per frame kind it renders:
 `handle_state`, `handle_gone`, `handle_sessions`, `handle_notification`, `handle_enrollment`,
 `handle_timer` and `handle_timer_gone` — plus `seed`, the one entry point no frame drives (below).
 

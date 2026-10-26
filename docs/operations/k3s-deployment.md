@@ -193,7 +193,9 @@ the full list is [config-model.md](../../controller/docs/config/config-model.md#
 overlay mountpoints
 ([shared-home-provisioning.md](../../controller/docs/state/shared-home-provisioning.md)). Put into it
 the **Anthropic credential** — `~/.claude/.credentials.json`, from logging Claude Code in once and
-copying the file in; there is no configuration for it and every env pod reads this one file — a **git
+copying the file in; there is no configuration for it, every env pod reads this one file, and the
+controller reads its access token for the subscription's usage, never writing the file
+([usage.md](../../controller/docs/surfaces/usage.md)) — a **git
 identity** (`GIT_USER_NAME` / `GIT_USER_EMAIL` in the profile's `env:`, or a `.gitconfig`), and, if
 `controllerConfig.codeTunnel.enabled`, the **VS Code tunnel device login**: a one-time device flow
 whose token lands in `.vscode-cli-shared/` and is shared by every tunnel.

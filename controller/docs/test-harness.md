@@ -35,19 +35,26 @@ to `make_context`.
   storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
   supplied one. Every optional seam — `core_v1`, `metrics_v1`, `repo_items`, `git`,
   `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `stuck_env_clock`, `executor`,
-  `fleet_hub`, `reclaim_client`, `enrollments`, `timer_clock`, `webhook_transport` — falls through
-  to the production default when omitted, so a test overrides one seam without opting out of the real composition.
-  `registry` is the exception: omitted, the digest lookups run against an empty `FakeRegistry`, so
-  no test reaches the network.
+  `fleet_hub`, `reclaim_client`, `enrollments`, `timer_clock`, `webhook_transport`, `usage_clock` —
+  falls through to the production default when omitted, so a test overrides one seam without opting
+  out of the real composition. `registry` and `usage_transport` are the exceptions: omitted, the
+  digest lookups run against an empty `FakeRegistry` and every call of the usage poll fails as
+  unreachable, so no test reaches the network.
   `timer_clock` is the one clock of the timers, the prompt runner, the timer scheduler and the
   prompt runs: the moment a create stamps, the `now` a pass reads, which a test drives through
   `timer_scheduler.tick_once()`, and a run's `endedAt`. `webhook_transport` is the transport the
   webhook client rides, so a test answers a prompt run's deliveries in process; omitted, a delivery
-  rides httpx's own transport, as in production. `enrollments`
+  rides httpx's own transport, as in production. `usage_transport` answers the
+  [usage poll](surfaces/usage.md)'s call to the endpoint in process, and `usage_clock` is the poll's
+  clock — the `now` a token's `expiresAt` is held against and a reading's `takenAt`; the poll calls
+  out only once a test has written a credential into the temp share's shared home, since none is
+  seeded. `enrollments`
   is how a test narrows the pending enrollment set — a fake clock to age a request past its TTL, a
   capacity of one to reach the cap —
   and it is assigned onto the fleet hub here exactly as the production root does, so a recording hub
-  sees the same connect seed a real subscriber gets. **`booting=`** is not one of those seams: it
+  sees the same connect seed a real subscriber gets. The usage poll is wired onto the hub the same
+  way — its `publish=` the hub's `publish_usage`, the hub's `current_usage` its reading — so a
+  composed `/stream` connect opens with the usage frame, `no-reading-yet` until a poll has run. **`booting=`** is not one of those seams: it
   picks which *moment* of the lifespan is composed. The default composes a **booted** controller,
   closing the [departure detector](lifecycle/departure.md)'s boot window exactly where the
   lifespan closes it, because a test driving the composed hook has no lifespan to close it and a

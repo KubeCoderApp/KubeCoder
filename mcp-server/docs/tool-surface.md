@@ -49,9 +49,14 @@ Two things carry the human-readable half:
 
 The file family copies the gitblit MCP server's file tools rather than inventing a vocabulary: the
 tool names, the arguments — their names snake_case like every other tool's (`start_line`,
-`end_line`, `path_pattern`, and its own `expected_sha256`) — the defaults, the limits a larger
-`limit` is clamped to, and `read_file`'s 128 KB cap and numbered lines. It names an `env`
-where gitblit names a repo and takes no `revision`: the files are the env's working tree.
+`end_line`, `path_pattern`, and its own `expected_sha256` and `tail_lines`) — the defaults, the
+limits a larger `limit` is clamped to, and `read_file`'s numbered lines and 128 KB cap. Where
+gitblit refuses any read over that cap, `read_file` refuses only a whole read: a range or a tail
+reads a file up to ①'s 16 MiB and is cut at 2,000 lines (`READ_FILE_MAX_LINES`) or 128 KB of
+returned content, the line-number prefixes counted, whichever comes first. A read with no range
+stays all-or-nothing because `write_file` replaces the whole file, so a read → edit → write never
+drops a tail it was never shown. It names an `env` where gitblit names a repo and takes no
+`revision`: the files are the env's working tree.
 
 The server itself also carries `instructions` (`server.py`'s `SERVER_INSTRUCTIONS`) — the orientation the client sees
 before any tool: what the server is for, that every environment, session and project tool names its
@@ -108,8 +113,11 @@ reply shape, because the description is all a caller reads before it calls.
   `get_timer_log` returns `{record, started_at, ended_at, text}`: which record's run, that record's
   two times, and the run's whole condensed log, its lines joined by newlines as `get_session_log`
   joins them, null when the run left none. `record` defaults to the later of the two records.
-  `read_file` is the rule's own "read file": `{content, sha256}`, the numbered lines asked for and
-  the whole file's hash, which guards a later `write_file`.
+  `read_file` is the rule's own "read file": `{content, sha256, totalCount, limitHit, lineCut}`,
+  camelCase as the lists' replies are — the numbered lines asked for, the whole file's hash, which
+  guards a later `write_file`, the file's line count, whether a range or a tail was cut at a cap,
+  and whether its one line was, being over 128 KB on its own (its start kept for a range, its end
+  for a tail).
 - **Lists.** `list_environments` returns `{items, unprojectable}`. An item is a headline: env id,
   name, the client that manages the environment (`managed_by`, null for none), repo, status,
   status reason, setup's overall state with the names of the steps that failed, each open issue's

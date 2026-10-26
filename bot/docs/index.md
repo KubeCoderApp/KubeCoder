@@ -52,8 +52,9 @@ controller.
 - [runtime/fleet-subscription.md](runtime/fleet-subscription.md) — the one long-lived connection to
   `GET /stream`: subscribe-then-fetch, every failure a reconnect at a bounded backoff, frames
   dispatched in arrival order on one task (D142) instead of ids and locks, the four edits a new frame
-  kind takes and the fallthrough-free ladder that makes a missed one reach nothing, the three channels
-  the controller seeds on connect, and why the bot keeps no cursor.
+  kind takes and the fallthrough-free ladder that makes a missed one reach nothing, the kind it drops
+  unlogged, the three channels it renders that the controller seeds on connect, and why the bot keeps
+  no cursor.
 - [runtime/fleet-view.md](runtime/fleet-view.md) — the fleet the bot holds and what it decides a
   change means: the replacing silent seed, the three alerts an observation fires — an arrival at
   error, a repo cleanup pending on arrival at running, a restart read off the pod's own facts — and
