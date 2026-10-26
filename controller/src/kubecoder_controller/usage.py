@@ -172,7 +172,7 @@ class UsagePoller:
         self._clock = clock
         self._sleep = sleep
         self._reading = NO_READING_YET
-        self._failures = 0
+        self._backoff = POLL_INTERVAL_SECONDS
         self._task: asyncio.Task[None] | None = None
 
     @property
@@ -229,7 +229,7 @@ class UsagePoller:
         except ValueError as exc:
             logger.warning("usage endpoint answered a body this cannot read: %s", exc)
             return self._failed(UsageStaleReason.endpoint_error, response)
-        self._failures = 0
+        self._backoff = POLL_INTERVAL_SECONDS
         reading = UsageReading(taken_at=taken_at, stale=False, stale_reason=None, windows=windows)
         return self._settle(reading, POLL_INTERVAL_SECONDS)
 
@@ -242,8 +242,8 @@ class UsagePoller:
         )
 
     def _failed(self, reason: UsageStaleReason, response: httpx.Response | None) -> PollOutcome:
-        self._failures += 1
-        delay = min(POLL_INTERVAL_SECONDS * 2**self._failures, MAX_BACKOFF_SECONDS)
+        self._backoff = min(self._backoff * 2, MAX_BACKOFF_SECONDS)
+        delay = self._backoff
         if response is not None:
             asked = retry_after_seconds(response, self._clock())
             if asked is not None:

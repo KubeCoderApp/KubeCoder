@@ -277,6 +277,17 @@ def test_the_backoff_doubles_to_an_hour_and_an_answer_brings_it_back(harness: Ha
     assert harness.poll()[1] == 2 * POLL_INTERVAL_SECONDS
 
 
+def test_the_backoff_stays_an_hour_however_long_the_calls_fail(harness: Harness) -> None:
+    async def fail(times: int) -> list[float]:
+        return [(await harness.poller.poll_once()).delay for _ in range(times)]
+
+    harness.endpoint.queue(*(_answer(500) for _ in range(1100)))
+    assert set(asyncio.run(fail(1100))[2:]) == {MAX_BACKOFF_SECONDS}
+    harness.endpoint.queue(_answer(403))
+    assert harness.poll()[1] == MAX_BACKOFF_SECONDS
+    assert harness.poller.reading.stale_reason == UsageStaleReason.token_rejected
+
+
 def test_a_longer_retry_after_is_waited_out(harness: Harness) -> None:
     harness.endpoint.queue(_answer(429, {"Retry-After": "7200"}))
     changed, delay = harness.poll()
