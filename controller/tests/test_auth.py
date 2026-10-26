@@ -738,10 +738,14 @@ def test_client_opens_the_fleet_stream_and_an_env_principal_cannot(
         context.fleet_stream_hub.forget(ENV_ID)
 
     context.fleet_stream_hub.publish(ENV_ID, context.store.get(ENV_ID))
-    status, headers, frames = asyncio.run(drive_sse(app, "/stream", headers=BOT, on_open=depart))
+    status, headers, frames = asyncio.run(
+        drive_sse(app, "/stream", headers=BOT, want=2, on_open=depart)
+    )
     assert status == 200
     assert headers["content-type"].startswith("text/event-stream")
-    assert frames[0] == b'event: gone\ndata: {"envId":"%s"}\n\n' % ENV_ID.encode()
+    # The first frame is the usage channel's connect seed (slice 251).
+    assert frames[0].startswith(b"event: usage\ndata: ")
+    assert frames[1] == b'event: gone\ndata: {"envId":"%s"}\n\n' % ENV_ID.encode()
 
 
 def test_any_client_reads_the_usage_and_an_env_principal_cannot(

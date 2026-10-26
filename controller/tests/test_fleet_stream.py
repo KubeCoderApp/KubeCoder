@@ -6,7 +6,8 @@ coalescing per env, the departure frame, the notification channel's opposite pol
 ordered, replayed from a controller-held cursor), the enrollment channel's third one (not
 env-keyed, seeded on connect from what is still parked), the session channel's fourth (env-keyed
 and coalescing like the state one, seeded on connect like the enrollment one) and the timer
-channel's fifth (keyed by timer id, fed the whole set and seeded with it) — are here.
+channel's fifth (keyed by timer id, fed the whole set and seeded with it) and the usage channel's
+sixth (one latest-wins slot, seeded from the poll's current reading) — are here.
 """
 
 from __future__ import annotations
@@ -36,12 +37,17 @@ from kubecoder_contracts import (
     SshdCapability,
     Storage,
     Timer,
+    UsageReading,
+    UsageStaleReason,
+    UsageWindow,
+    UsageWindowName,
 )
 from kubecoder_controller.client_credentials import IssuedCredential
 from kubecoder_controller.client_enrollment import PendingEnrollments
 from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.testing import session_view
+from kubecoder_controller.usage import NO_READING_YET
 
 ENV_A = "pvginkel-da-abc"
 ENV_B = "pvginkel-kc-def"
@@ -922,5 +928,95 @@ def test_the_timer_seed_and_a_concurrent_change_are_one_frame(tmp_path: Path) ->
         assert _payload(await anext(stream))["title"] == "after"
         assert await _quiet(stream)
         await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+# --- the usage channel (slice 251) ------------------------------------------------------
+
+
+def _reading(share: float = 0.08, *, stale_reason: UsageStaleReason | None = None) -> UsageReading:
+    return UsageReading(
+        taken_at=datetime(2026, 10, 26, 19, 51, 20, tzinfo=UTC),
+        stale=stale_reason is not None,
+        stale_reason=stale_reason,
+        windows=[
+            UsageWindow(
+                window=UsageWindowName.five_hour,
+                share=share,
+                resets_at=datetime(2026, 10, 26, 21, tzinfo=UTC),
+            )
+        ],
+    )
+
+
+def test_a_usage_reading_rides_its_own_frame_whole_and_unidentified(tmp_path: Path) -> None:
+    # V03/V04: `usage` carries the reading as `GET /usage` answers it, to every subscriber, with
+    # no `id:` and so no cursor to resume from.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        streams = [await hub.open(BOT), await hub.open("mcp")]
+        hub.publish_usage(_reading())
+        for stream in streams:
+            frame = await anext(stream)
+            assert set(_fields(frame)) == {"event", "data"}
+            assert _kind(frame) == "usage"
+            assert _payload(frame) == _reading().model_dump(mode="json", by_alias=True)
+            await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_subscriber_is_seeded_with_the_current_usage_reading_on_connect(tmp_path: Path) -> None:
+    # V04: the seed is the poll's reading as it stands, "no reading yet" included, before any
+    # further change.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.current_usage = lambda: NO_READING_YET
+        stream = await hub.open(BOT)
+        frame = await anext(stream)
+        assert _kind(frame) == "usage"
+        assert _payload(frame) == {
+            "takenAt": None,
+            "stale": True,
+            "staleReason": "no-reading-yet",
+            "windows": [],
+        }
+        assert await _quiet(stream)
+
+    asyncio.run(scenario())
+
+
+def test_a_pending_usage_reading_coalesces_latest_wins(tmp_path: Path) -> None:
+    # V04: one slot per subscriber — one that has not drained is caught up with the newest
+    # reading, not backfilled with each one it missed.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_usage(_reading(0.08))
+        hub.publish_usage(_reading(0.08, stale_reason=UsageStaleReason.rate_limited))
+        hub.publish_usage(_reading(0.09))
+
+        assert _payload(await anext(stream)) == _reading(0.09).model_dump(
+            mode="json", by_alias=True
+        )
+        assert await _quiet(stream)
+
+    asyncio.run(scenario())
+
+
+def test_the_usage_seed_and_a_concurrent_publish_are_one_frame(tmp_path: Path) -> None:
+    # V04: the seed is taken under the registration lock, so a reading published while the
+    # subscriber attaches lands in the seeded slot — latest wins, one frame, never the older seed.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        held = [_reading(0.08)]
+        hub.current_usage = lambda: held[0]
+        stream = await hub.open(BOT)
+        held[0] = _reading(0.09)
+        hub.publish_usage(held[0])
+
+        assert _payload(await anext(stream))["windows"][0]["share"] == 0.09
+        assert await _quiet(stream)
 
     asyncio.run(scenario())

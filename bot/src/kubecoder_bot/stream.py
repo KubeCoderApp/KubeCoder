@@ -76,6 +76,10 @@ _FRAME_MODELS: dict[str, type[Frame]] = {
     "timer-gone": TimerGone,
 }
 
+# Kinds the stream carries that the bot has no use for: dropped unparsed, and without the warning a
+# kind this build does not know gets. The controller sends `usage` on every connect.
+_IGNORED_KINDS = frozenset({"usage"})
+
 
 class Backoff:
     """Bounded exponential backoff: doubles from ``base`` to ``cap``, reset to base on a successful
@@ -192,8 +196,8 @@ class FleetSubscriber:
             # (``api/controller-api.md``, §``GET /stream``).
 
     async def _deliver(self, name: str | None, data: list[str]) -> None:
-        """Hand one complete frame to the renderer. A frame kind this build does not know, and one
-        whose payload does not validate, are skipped without dropping the stream.
+        """Hand one complete frame to the renderer. A frame kind this build ignores or does not
+        know, and one whose payload does not validate, are skipped without dropping the stream.
 
         Every member of :data:`Frame` has its **own** branch and the ladder ends without a
         fallthrough: a kind added to :data:`_FRAME_MODELS` without a branch here reaches no handler
@@ -220,6 +224,8 @@ class FleetSubscriber:
 
     @staticmethod
     def _parse(name: str, raw: str) -> Frame | None:
+        if name in _IGNORED_KINDS:
+            return None
         model = _FRAME_MODELS.get(name)
         if model is None:
             logger.warning("ignoring unknown fleet-stream frame kind %r", name)

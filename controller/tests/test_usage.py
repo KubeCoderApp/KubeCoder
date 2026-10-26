@@ -1,5 +1,6 @@
 """The usage poll (slice 251): the reading it builds off the OAuth usage endpoint, its cadence, its
-backoff and its staleness, over a recording transport and a controllable clock — no network.
+backoff, its staleness and the changes it publishes, over a recording transport and a controllable
+clock — no network.
 
 The endpoint's answer is ``fixtures/usage_endpoint_response.json``, a captured live response that
 holds no secret.
@@ -103,15 +104,19 @@ class Harness:
         self.clock = Clock()
         self.endpoint = Endpoint()
         self.path = _credentials(tmp_path)
+        self.published: list[UsageReading] = []
         self.poller = UsagePoller(
             self.path,
             httpx.AsyncClient(transport=httpx.MockTransport(self.endpoint.handle)),
+            publish=self.published.append,
             clock=self.clock,
         )
 
     def poll(self) -> tuple[bool, float]:
-        outcome = asyncio.run(self.poller.poll_once())
-        return outcome.changed, outcome.delay
+        """One poll: whether it published a reading, and the delay it asked for."""
+        before = len(self.published)
+        delay = asyncio.run(self.poller.poll_once())
+        return len(self.published) > before, delay
 
 
 @pytest.fixture
@@ -279,7 +284,7 @@ def test_the_backoff_doubles_to_an_hour_and_an_answer_brings_it_back(harness: Ha
 
 def test_the_backoff_stays_an_hour_however_long_the_calls_fail(harness: Harness) -> None:
     async def fail(times: int) -> list[float]:
-        return [(await harness.poller.poll_once()).delay for _ in range(times)]
+        return [await harness.poller.poll_once() for _ in range(times)]
 
     harness.endpoint.queue(*(_answer(500) for _ in range(1100)))
     assert set(asyncio.run(fail(1100))[2:]) == {MAX_BACKOFF_SECONDS}
@@ -490,6 +495,31 @@ def test_going_stale_changing_reason_and_going_fresh_are_changes(harness: Harnes
     assert not harness.poller.reading.stale
 
 
+def test_a_change_is_published_once_the_poll_holds_it(tmp_path: Path) -> None:
+    # V03: the reading handed to the stream is the one `GET /usage` answers from that moment — held
+    # before the publish, which is what a subscriber seeded from the held reading relies on.
+    endpoint = Endpoint()
+    endpoint.queue(httpx.Response(200, json=ENDPOINT_BODY), _answer(429))
+    seen: list[tuple[UsageReading, UsageReading]] = []
+    poller = UsagePoller(
+        _credentials(tmp_path),
+        httpx.AsyncClient(transport=httpx.MockTransport(endpoint.handle)),
+        publish=lambda reading: seen.append((reading, poller.reading)),
+        clock=Clock(),
+    )
+
+    async def twice() -> None:
+        await poller.poll_once()
+        await poller.poll_once()
+
+    asyncio.run(twice())
+    assert [published.stale_reason for published, _ in seen] == [
+        None,
+        UsageStaleReason.rate_limited,
+    ]
+    assert all(published is held for published, held in seen)
+
+
 # --- the loop ---------------------------------------------------------------------------------
 
 
@@ -512,6 +542,7 @@ def test_the_loop_polls_at_once_then_sleeps_each_poll_s_delay(tmp_path: Path) ->
         poller = UsagePoller(
             _credentials(tmp_path),
             httpx.AsyncClient(transport=httpx.MockTransport(endpoint.handle)),
+            publish=lambda _reading: None,
             clock=clock,
             sleep=sleep,
         )
@@ -547,6 +578,7 @@ def test_a_poll_that_raises_does_not_end_the_loop(
         poller = UsagePoller(
             tmp_path / "absent",
             httpx.AsyncClient(transport=httpx.MockTransport(Endpoint().handle)),
+            publish=lambda _reading: None,
             sleep=sleep,
         )
         poller.start()

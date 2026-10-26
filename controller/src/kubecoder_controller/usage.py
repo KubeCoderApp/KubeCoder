@@ -141,17 +141,10 @@ def changed(before: UsageReading, after: UsageReading) -> bool:
     return before.model_dump(exclude={"taken_at"}) != after.model_dump(exclude={"taken_at"})
 
 
-@dataclass(frozen=True)
-class PollOutcome:
-    # Whether this poll's reading differs from the one before it (:func:`changed`).
-    changed: bool
-    # Seconds until the next poll.
-    delay: float
-
-
 class UsagePoller:
-    """Polls the usage endpoint every 10 minutes from :meth:`start`, the first poll at once, and
-    holds the latest :class:`UsageReading`.
+    """Polls the usage endpoint every 10 minutes from :meth:`start`, the first poll at once, holds
+    the latest :class:`UsageReading`, and hands each reading that :func:`changed` to ``publish``
+    (the fleet stream's ``usage`` channel) the moment it is held.
 
     A failed call keeps the last windows, marks the reading stale and backs off: the interval
     doubles from 10 minutes up to an hour, and a ``Retry-After`` asking for longer is waited out;
@@ -164,11 +157,13 @@ class UsagePoller:
         credentials_path: Path,
         http_client: httpx.AsyncClient,
         *,
+        publish: Callable[[UsageReading], None],
         clock: Callable[[], datetime] = _utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._credentials_path = credentials_path
         self._http = http_client
+        self._publish = publish
         self._clock = clock
         self._sleep = sleep
         self._reading = NO_READING_YET
@@ -197,13 +192,14 @@ class UsagePoller:
     async def _loop(self) -> None:
         while True:
             try:
-                delay = (await self.poll_once()).delay
+                delay = await self.poll_once()
             except Exception:  # noqa: BLE001 — a poll failure must never kill the loop
                 logger.exception("usage poll raised")
                 delay = POLL_INTERVAL_SECONDS
             await self._sleep(delay)
 
-    async def poll_once(self) -> PollOutcome:
+    async def poll_once(self) -> float:
+        """One poll; the seconds until the next."""
         token = await asyncio.to_thread(read_access_token, self._credentials_path)
         if token is None:
             return self._settle(self._stale(UsageStaleReason.no_credential), POLL_INTERVAL_SECONDS)
@@ -241,7 +237,7 @@ class UsagePoller:
             windows=self._reading.windows,
         )
 
-    def _failed(self, reason: UsageStaleReason, response: httpx.Response | None) -> PollOutcome:
+    def _failed(self, reason: UsageStaleReason, response: httpx.Response | None) -> float:
         self._backoff = min(self._backoff * 2, MAX_BACKOFF_SECONDS)
         delay = self._backoff
         if response is not None:
@@ -250,7 +246,7 @@ class UsagePoller:
                 delay = max(delay, asked)
         return self._settle(self._stale(reason), delay)
 
-    def _settle(self, reading: UsageReading, delay: float) -> PollOutcome:
+    def _settle(self, reading: UsageReading, delay: float) -> float:
         before = self._reading
         self._reading = reading
         if before.stale_reason != reading.stale_reason:
@@ -258,4 +254,9 @@ class UsagePoller:
                 logger.info("usage reading fresh")
             else:
                 logger.warning("usage reading stale: %s", reading.stale_reason.value)
-        return PollOutcome(changed=changed(before, reading), delay=delay)
+        # Held first, then published, with no await between: the fleet stream seeds a connecting
+        # subscriber from :attr:`reading`, so one seeded with the reading before this one is already
+        # registered for this publish, and none is handed this one twice.
+        if changed(before, reading):
+            self._publish(reading)
+        return delay

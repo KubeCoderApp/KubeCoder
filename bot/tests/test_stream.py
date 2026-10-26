@@ -9,6 +9,7 @@ loop whose production job is to run forever.
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import httpx
 import pytest
@@ -275,6 +276,27 @@ def test_an_unknown_frame_kind_is_ignored(controller) -> None:
         assert len(d.rec.of("sendMessage")) == 1
 
     drive(controller, body)
+
+
+def test_a_usage_frame_is_dropped_without_a_warning(controller, caplog) -> None:
+    # Slice 251 V11: the controller sends `usage` on every connect and on each change of the
+    # reading, and the bot has no use for it — it reaches no handler, and unlike a kind this build
+    # does not know it logs nothing.
+    usage = '{"takenAt":null,"stale":true,"staleReason":"no-reading-yet","windows":[]}'
+
+    async def body(d) -> None:
+        lines = [
+            *("event: usage", f"data: {usage}", ""),
+            *("event: tomorrow", "data: {}", ""),
+            *state_frame_lines(_failed_env("e-1")),
+        ]
+        await _consume(d, FakeStream(lines))
+        assert len(d.rec.of("sendMessage")) == 1
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_bot.stream"):
+        drive(controller, body)
+    warned = [r.getMessage() for r in caplog.records if r.name == "kubecoder_bot.stream"]
+    assert warned == ["ignoring unknown fleet-stream frame kind 'tomorrow'"]
 
 
 def test_the_seed_runs_with_the_stream_open_and_before_any_frame(controller) -> None:  # V03/V10

@@ -576,6 +576,7 @@ def test_every_timer_write_rides_the_fleet_stream_as_a_read_answers_it(
 
     async def scenario() -> None:
         stream = await context.fleet_stream_hub.open("bot")
+        assert _frame(await anext(stream))[0] == "usage"  # the connect seed (slice 251)
         fleet = _create(client)
         assert _frame(await anext(stream)) == (
             "timer",
@@ -606,6 +607,7 @@ def test_the_timers_on_the_share_seed_a_subscriber_on_connect(
 
     async def scenario() -> None:
         stream = await context.fleet_stream_hub.open("bot")
+        assert _frame(await anext(stream))[0] == "usage"  # the connect seed (slice 251)
         assert _frame(await anext(stream)) == (
             "timer",
             context.timers.project(seeded).model_dump(mode="json", by_alias=True),
@@ -930,6 +932,7 @@ def test_a_fired_one_off_is_retired_a_week_after_its_last_run_and_publishes_its_
 
     async def scenario() -> None:
         stream = await context.fleet_stream_hub.open("bot")
+        assert _frame(await anext(stream))[0] == "usage"  # the connect seed (slice 251)
         assert _frame(await anext(stream))[0] == "timer"  # the seed
         assert service.retire(ended + ONE_OFF_RETENTION - timedelta(seconds=1)) == []
         assert service.get("0a1b2c3d").last_success == _success(ended)

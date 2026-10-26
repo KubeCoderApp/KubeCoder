@@ -1303,8 +1303,10 @@ def make_context(
     usage = UsagePoller(
         Path(config.storage.home_mount_path) / CREDENTIALS_PATH,
         usage_http_client,
+        publish=fleet_stream_hub.publish_usage,
         **({} if usage_clock is None else {"clock": usage_clock}),
     )
+    fleet_stream_hub.current_usage = lambda: usage.reading
 
     return ControllerContext(
         settings=settings,

@@ -80,6 +80,17 @@ timer the hub holds, which is the session channel's rule:
   lock, so frames follow commit order and a write needs no wiring of its own. The hub's own gate
   picks out the timers that moved, and a timer missing from the set is a departure.
 - **A departure drops the timer from the seed** and rides the wire once, as ``timer-gone``.
+
+A sixth kind rides it too — **usage frames** (``event: usage``, slice 251): the Claude
+subscription's usage reading, as ``GET /usage`` answers it, whenever the poll's reading changes. It
+holds one value rather than one per key:
+
+- **The poll is its feed and its gate** (:class:`~kubecoder_controller.usage.UsagePoller`): it calls
+  :meth:`FleetStreamHub.publish_usage` with each reading that changed, so this hub keeps no gate of
+  its own for the channel.
+- **One latest-wins slot per subscriber**, seeded on connect from the poll's current reading
+  (:attr:`FleetStreamHub.current_usage`) under the registration lock, which is what makes the seed
+  and a concurrent publish one frame.
 """
 
 from __future__ import annotations
@@ -99,6 +110,7 @@ from kubecoder_contracts import (
     SessionView,
     Timer,
     TimerGone,
+    UsageReading,
 )
 
 from .client_enrollment import EnrollmentRequest
@@ -146,6 +158,11 @@ def _timer_gone_frame(timer_id: str) -> bytes:
     return b"event: timer-gone\ndata: " + payload.encode() + b"\n\n"
 
 
+def _usage_frame(reading: UsageReading) -> bytes:
+    """One SSE frame carrying the usage reading, as ``GET /usage`` answers it."""
+    return b"event: usage\ndata: " + reading.model_dump_json(by_alias=True).encode() + b"\n\n"
+
+
 def _notification_frame(entry_id: int, note: AgentNotification) -> bytes:
     """The one frame kind carrying an ``id:`` — its position in the log, which is what the
     controller-held cursor records."""
@@ -178,6 +195,12 @@ def _no_pending_enrollments() -> Sequence[EnrollmentRequest]:
     return ()
 
 
+def _no_usage_reading() -> UsageReading | None:
+    """The default :attr:`FleetStreamHub.current_usage` — a hub nobody wired a usage poll onto
+    seeds a connecting subscriber with no usage frame."""
+    return None
+
+
 class _Subscriber:
     """One attached client: its per-env coalescing slots, its position in the notification log, and
     the loop-bound event that wakes its generator.
@@ -201,9 +224,21 @@ class _Subscriber:
 
     ``timers`` is the fifth channel's slot, keyed by timer id and read the way ``pending`` is: a
     ``Timer`` to send, ``None`` for a deletion.
+
+    ``usage`` is the sixth channel's one slot: the reading to send, ``None`` when none is pending.
     """
 
-    __slots__ = ("client", "cursor", "enrollments", "loop", "pending", "sessions", "timers", "wake")
+    __slots__ = (
+        "client",
+        "cursor",
+        "enrollments",
+        "loop",
+        "pending",
+        "sessions",
+        "timers",
+        "usage",
+        "wake",
+    )
 
     def __init__(self, loop: asyncio.AbstractEventLoop, client: str, cursor: int) -> None:
         self.loop = loop
@@ -213,6 +248,7 @@ class _Subscriber:
         self.enrollments: dict[str, EnrollmentRequest] = {}
         self.sessions: dict[str, list[SessionView]] = {}
         self.timers: dict[str, Timer | None] = {}
+        self.usage: UsageReading | None = None
         self.wake = asyncio.Event()
 
 
@@ -252,6 +288,10 @@ class FleetStreamHub:
         self.pending_enrollments: Callable[[], Sequence[EnrollmentRequest]] = (
             _no_pending_enrollments
         )
+        # The usage poll's current reading, wired at composition like ``pending_enrollments``: the
+        # poll holds the reading and this hub seeds from it. Called under this hub's lock, so it
+        # must neither block nor take that lock.
+        self.current_usage: Callable[[], UsageReading | None] = _no_usage_reading
 
     # --- the reconciler's side ----------------------------------------------------------
 
@@ -331,6 +371,18 @@ class FleetStreamHub:
         for sub in subs:
             self._wake(sub)
 
+    def publish_usage(self, reading: UsageReading) -> None:
+        """Hand a changed usage reading to every subscriber's one usage slot, latest-wins.
+
+        The poll calls it with each reading that changed, from the event loop, and it is O(1) per
+        subscriber like :meth:`publish`, whether or not anyone is draining."""
+        with self._lock:
+            subs = list(self._subs)
+            for sub in subs:
+                sub.usage = reading
+        for sub in subs:
+            self._wake(sub)
+
     def publish_notification(self, env_id: str, message: str) -> None:
         """Append one agent notification to the log and wake every subscriber.
 
@@ -378,12 +430,13 @@ class FleetStreamHub:
             sub = _Subscriber(loop, client, cursor)
             self._subs.add(sub)
             replay = bool(self._log) and self._log[-1][0] > cursor
-            # The session and timer seeds ride the registration lock rather than a read after it:
-            # both live in this hub, so seed and register are one atomic step and a value published
-            # concurrently lands in the same slot — latest wins, one frame.
+            # The session, timer and usage seeds ride the registration lock rather than a read
+            # after it, so seed and register are one atomic step and a value published concurrently
+            # lands in the same slot — latest wins, one frame.
             sub.sessions.update(self._last_sessions)
             sub.timers.update(self._last_timers)
-            seeded = bool(sub.sessions or sub.timers)
+            sub.usage = self.current_usage()
+            seeded = bool(sub.sessions or sub.timers) or sub.usage is not None
         # Read AFTER registration, so a request parked between the two reaches this subscriber
         # through its slot as well as through this snapshot — same request id, so one frame.
         seed = self.pending_enrollments()
@@ -417,7 +470,10 @@ class FleetStreamHub:
                     session_sets, sub.sessions = sub.sessions, {}
                     timer_changes, sub.timers = sub.timers, {}
                     announced, sub.enrollments = sub.enrollments, {}
+                    usage, sub.usage = sub.usage, None
                     missed = [entry for entry in self._log if entry[0] > sub.cursor]
+                if usage is not None:
+                    yield _usage_frame(usage)
                 for env_id, env in drained.items():
                     yield _state_frame(env) if env is not None else _gone_frame(env_id)
                 # After the state channel's, so a projection this pass carries precedes the session

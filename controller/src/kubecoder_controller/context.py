@@ -440,9 +440,15 @@ def build_context(
 
     file_service = FileService(config, metadata_store, store, storage, env_service.hold_tree)
 
-    # 251 — the usage poll reads the shared home's credential file and never writes it.
+    # 251 — the usage poll reads the shared home's credential file and never writes it. It feeds
+    # the fleet stream's `usage` channel, which seeds a connecting subscriber from its reading.
     usage_http_client = httpx.AsyncClient(timeout=USAGE_TIMEOUT_SECONDS)
-    usage = UsagePoller(Path(config.storage.home_mount_path) / CREDENTIALS_PATH, usage_http_client)
+    usage = UsagePoller(
+        Path(config.storage.home_mount_path) / CREDENTIALS_PATH,
+        usage_http_client,
+        publish=fleet_stream_hub.publish_usage,
+    )
+    fleet_stream_hub.current_usage = lambda: usage.reading
 
     return ControllerContext(
         settings=settings,

@@ -9,8 +9,9 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1849,6 +1850,13 @@ def test_state_stream_of_an_unreadable_record_is_a_retryable_fault_not_a_404(
     assert headers["content-type"].startswith("text/event-stream")
 
 
+def _past_the_usage_seed(frames: list[bytes]) -> list[bytes]:
+    """A composed-root ``/stream`` connect's frames after its first, which is the usage channel's
+    connect seed (slice 251)."""
+    assert frames[0].startswith(b"event: usage\ndata: ")
+    return frames[1:]
+
+
 def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -1867,7 +1875,7 @@ def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
             built.context.fleet_stream_hub.publish(env_id, env)
 
     def delete_the_second(index: int) -> None:
-        if index == 2:
+        if index == 3:
             built.context.fleet_stream_hub.forget("netide-thing-def")
 
     status, headers, frames = asyncio.run(
@@ -1875,7 +1883,7 @@ def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
             built.app,
             "/stream",
             headers=AUTH,
-            want=3,
+            want=4,
             on_open=publish_both,
             on_frame=delete_the_second,
         )
@@ -1883,7 +1891,7 @@ def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
 
     assert status == 200
     assert headers["content-type"].startswith("text/event-stream")
-    first, second, gone = frames
+    first, second, gone = _past_the_usage_seed(frames)
     assert first.startswith(b"event: state\ndata: ")
     assert json.loads(first.removeprefix(b"event: state\ndata: "))["envId"] == "pvginkel-da-abc"
     assert json.loads(second.removeprefix(b"event: state\ndata: "))["envId"] == "netide-thing-def"
@@ -1908,11 +1916,11 @@ def test_the_fleet_stream_seeds_a_connecting_client_with_every_envs_session_set(
     )
     built.context.fleet_stream_hub.publish_sessions("netide-thing-def", [])
 
-    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH, want=2))
+    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH, want=3))
 
     assert status == 200
     seeded = {}
-    for frame in frames:
+    for frame in _past_the_usage_seed(frames):
         assert frame.startswith(b"event: sessions\ndata: ")
         payload = json.loads(frame.removeprefix(b"event: sessions\ndata: "))
         seeded[payload["envId"]] = [s["title"] for s in payload["sessions"]]
@@ -1933,18 +1941,19 @@ def test_the_fleet_stream_resumes_notifications_at_the_clients_own_position(
         built.context.fleet_stream_hub.publish_notification(env_id, "hello <b>op</b>")
 
     status, _headers, frames = asyncio.run(
-        drive_sse(built.app, "/stream", headers=AUTH, on_open=notify)
+        drive_sse(built.app, "/stream", headers=AUTH, want=2, on_open=notify)
     )
     assert status == 200
-    head, _, payload = frames[0].partition(b"\ndata: ")
+    head, _, payload = _past_the_usage_seed(frames)[0].partition(b"\ndata: ")
     assert head == b"event: notification\nid: 1"
     assert json.loads(payload) == {"envId": env_id, "message": "hello <b>op</b>"}
 
     # Emitted with nobody attached — the log holds it, and the reconnect is handed it.
     built.context.fleet_stream_hub.publish_notification(env_id, "while away")
-    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH))
+    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH, want=2))
     assert status == 200
-    assert json.loads(frames[0].partition(b"\ndata: ")[2])["message"] == "while away"
+    note = _past_the_usage_seed(frames)[0]
+    assert json.loads(note.partition(b"\ndata: ")[2])["message"] == "while away"
 
     # The position lives on the share under the client's name (`test-token` is the `bot` client),
     # so the next connect is owed nothing and no other client inherited the reads.
@@ -3661,11 +3670,11 @@ def test_a_parked_enrollment_is_announced_on_the_fleet_stream(
         parked.update(_enroll(client, "laptop"))
 
     status, _headers, frames = asyncio.run(
-        drive_sse(built.app, "/stream", headers=AUTH, on_open=park_a_request)
+        drive_sse(built.app, "/stream", headers=AUTH, want=2, on_open=park_a_request)
     )
 
     assert status == 200
-    head, _, payload = frames[0].partition(b"\ndata: ")
+    head, _, payload = _past_the_usage_seed(frames)[0].partition(b"\ndata: ")
     assert head == b"event: enrollment"
     assert json.loads(payload) == {
         "requestId": parked["requestId"],
@@ -3686,19 +3695,26 @@ def test_a_client_attaching_while_a_request_is_parked_is_handed_it(
     client = TestClient(built.app)
     ticket = _enroll(client, "laptop")
 
-    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH))
+    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH, want=2))
 
     assert status == 200
-    payload = json.loads(frames[0].partition(b"\ndata: ")[2])
+    payload = json.loads(_past_the_usage_seed(frames)[0].partition(b"\ndata: ")[2])
     assert payload["requestId"] == ticket["requestId"]
 
     # Answered, it is settled: the next attach is owed nothing, so no second prompt is raised.
     deny = client.post(f"/clients/enrollments/{ticket['requestId']}/deny", headers=AUTH)
     assert deny.status_code == 204
     _status, _headers, frames = asyncio.run(
-        drive_sse(built.app, "/stream", headers=AUTH, on_open=lambda: _enroll(client, "desktop"))
+        drive_sse(
+            built.app,
+            "/stream",
+            headers=AUTH,
+            want=2,
+            on_open=lambda: _enroll(client, "desktop"),
+        )
     )
-    assert json.loads(frames[0].partition(b"\ndata: ")[2])["name"] == "desktop"
+    announced = _past_the_usage_seed(frames)[0]
+    assert json.loads(announced.partition(b"\ndata: ")[2])["name"] == "desktop"
 
 
 # --- env files (slice 245): the env's /work straight off the share ------------------------------
@@ -3975,7 +3991,11 @@ USAGE_TAKEN_AT = datetime(2026, 10, 26, 19, 51, 20, 524890, tzinfo=UTC)
 
 
 def _usage_app(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    clock: Callable[[], datetime] = lambda: USAGE_TAKEN_AT,
 ) -> tuple[Any, list[httpx.Request]]:
     """The wired app over a usage endpoint answering the captured response, with a credential in
     the shared home of the temp share; every request the endpoint gets is recorded."""
@@ -3990,7 +4010,7 @@ def _usage_app(
         config=config,
         settings=settings,
         usage_transport=httpx.MockTransport(handle),
-        usage_clock=lambda: USAGE_TAKEN_AT,
+        usage_clock=clock,
     )
     credentials = Path(built.config.storage.home_mount_path) / ".claude" / ".credentials.json"
     credentials.parent.mkdir(parents=True, exist_ok=True)
@@ -4059,3 +4079,37 @@ def test_the_lifespan_polls_the_usage_at_start(
         body = client.get("/usage", headers=AUTH).json()
     assert (body["takenAt"], body["stale"]) == ("2026-10-26T19:51:20Z", False)
     assert len(requests) == 1
+
+
+def test_the_fleet_stream_carries_the_usage_reading_as_the_route_answers_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V03/V04 at the composed root: a connect is seeded with what `GET /usage` answers now — its
+    # latest `takenAt` included, though the poll that moved only that published nothing — and the
+    # poll's next change rides one unidentified frame, again exactly as the route answers.
+    now = [USAGE_TAKEN_AT]
+    built, _requests = _usage_app(config, settings, metadata_store, clock=lambda: now[0])
+    usage = built.context.usage
+    asyncio.run(usage.poll_once())
+    now[0] += timedelta(minutes=10)
+    asyncio.run(usage.poll_once())
+    client = TestClient(built.app)
+    held = client.get("/usage", headers=AUTH).json()
+    assert (held["takenAt"], held["stale"]) == ("2026-10-26T20:01:20Z", False)
+    credentials = Path(built.config.storage.home_mount_path) / ".claude" / ".credentials.json"
+    polls: list[asyncio.Task[float]] = []
+
+    def lose_the_credential(_index: int) -> None:
+        credentials.unlink()
+        polls.append(asyncio.get_running_loop().create_task(usage.poll_once()))
+
+    status, _headers, frames = asyncio.run(
+        drive_sse(built.app, "/stream", headers=AUTH, want=2, on_frame=lose_the_credential)
+    )
+
+    assert status == 200
+    (seed_head, _, seed), (change_head, _, change) = (f.partition(b"\ndata: ") for f in frames)
+    assert (seed_head, json.loads(seed)) == (b"event: usage", held)
+    stale = client.get("/usage", headers=AUTH).json()
+    assert (stale["takenAt"], stale["staleReason"]) == ("2026-10-26T20:01:20Z", "no-credential")
+    assert (change_head, json.loads(change)) == (b"event: usage", stale)

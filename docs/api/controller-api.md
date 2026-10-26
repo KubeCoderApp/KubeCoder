@@ -913,7 +913,8 @@ One connection carrying the controller's projection of **every** environment: th
 `Environment` as a frame whenever that env's projection changes, a frame saying so when an env is
 gone, and — each on its own policy — the agent notifications no fetch of that state could hand a
 client back, the client-enrollment requests waiting for an operator's answer, each env's whole
-Claude Code session set whenever it changes, and every timer whenever it changes. `text/event-stream`; a `: keepalive` comment line every
+Claude Code session set whenever it changes, every timer whenever it changes, and the Claude
+subscription's usage reading whenever it changes. `text/event-stream`; a `: keepalive` comment line every
 20s keeps an idle stream inside the ingress's read timeout. This is how a fleet-wide client — the bot, a dashboard — holds the fleet
 without polling: it keeps the state it was last pushed and re-reads nothing.
 
@@ -934,16 +935,18 @@ Each frame's kind is its SSE `event:` field; its `data:` is one line of compact 
 | `sessions` | `EnvironmentSessions` — `{ "envId": "…", "sessions": [ <session view>, … ] }` | this env's whole Claude Code session set, both kinds |
 | `timer` | `Timer` — the same JSON `GET /timers/{timerId}` returns | this timer, whole |
 | `timer-gone` | `TimerGone` — `{ "timerId": "…" }` | the timer no longer exists |
+| `usage` | `UsageReading` — the same JSON `GET /usage` returns | the subscription's usage reading, whole |
 
 `state` and `gone` are the **state channel**, under the policy below. `notification` is the
 **notification channel**, under the opposite one — [The notification channel](#the-notification-channel).
 `enrollment` is the **enrollment channel**, under a third — [The enrollment channel](#the-enrollment-channel).
 `sessions` is the **session channel**, under a fourth — [The session channel](#the-session-channel).
 `timer` and `timer-gone` are the **timer channel**, under a fifth — [The timer channel](#the-timer-channel).
+`usage` is the **usage channel**, under a sixth — [The usage channel](#the-usage-channel).
 
-- **Nothing on connect.** The **state channel** opens carrying no snapshot (the enrollment, session
-  and timer channels do not share this — each is seeded); the client's own `GET /environments` is
-  its reconcile.
+- **Nothing on connect.** The **state channel** opens carrying no snapshot (the enrollment, session,
+  timer and usage channels do not share this — each is seeded); the client's own `GET /environments`
+  is its reconcile.
   **Subscribe first, then fetch** — a change landing between the two is not lost, because a `state`
   frame carries full state and is idempotent, so that frame and the fetch converge in either order.
   A `gone` frame does **not** have that symmetry: it carries no state to re-apply, so a fetch
@@ -1081,6 +1084,24 @@ and pushes nothing.
   alone.
 - **A forced stop is a change of `lastForcedStop`**, pushed in a frame of its own ahead of the frame
   recording the run's end, which a slow drain can coalesce it into.
+
+### The usage channel
+
+The Claude subscription's [usage reading](#usage--the-claude-subscriptions-limits-read-only), pushed
+whenever it changes, as the same `UsageReading` `GET /usage` answers at that moment. Only the
+controller's poll changes it, so at most one frame follows each poll. The reading **changes** when
+anything but `takenAt` differs from the one before: a window's `share` or `resetsAt`, a window
+appearing or leaving, `stale` or `staleReason` — so going stale, and fresh again, is a change. A poll
+that moves only `takenAt` pushes nothing, so the `takenAt` a client holds off this channel can be
+older than the route's.
+
+- **One value, latest-wins.** A subscriber holds one pending reading rather than a queue: one that
+  stops draining is handed the newest reading, not each one it missed.
+- **Unidentified and never replayed.** No `id:` field, no cursor, no resume — the state channel's
+  rule ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+- **Seeded on connect.** A subscriber attaching is sent the reading as the route answers it then,
+  `takenAt` included — `no-reading-yet` too — before any further change. The seed and a reading
+  published concurrently are **one** frame, not two.
 
 ---
 
@@ -1501,7 +1522,8 @@ The figures are the Claude subscription's, from its OAuth usage endpoint
 when the controller starts, then every 10 minutes. The route never calls the endpoint — it answers
 what the latest poll left, always `200` — and the reading lives in memory only, so a controller
 restart starts again at `no-reading-yet`. Any named client may read it; an env principal is refused
-with `403 forbidden`.
+with `403 forbidden`. A client holding [`GET /stream`](#get-stream--the-fleet-state-stream-sse) is
+pushed each change of the reading instead ([The usage channel](#the-usage-channel)).
 
 `windows` holds one entry per window the endpoint answered with an object, `five_hour` then
 `seven_day`; a window it answered `null` for is left out, so either may be missing. `window` is the
