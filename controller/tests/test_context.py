@@ -7,11 +7,13 @@ a stale watch is exercised without monkeypatching ``WatchLoop.is_alive``.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import Manifest
+from kubecoder_contracts import Manifest, UsageStaleReason
 from kubecoder_controller.config import CodeTunnelConfig, ControllerConfig, Settings
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.metadata import MetadataStore
@@ -26,6 +28,7 @@ from .conftest import (
     make_context,
     parked_watch,
     seed_secret_catalog,
+    storage_aligned_config,
 )
 
 ENV_ID = "pvginkel-da-abc"
@@ -324,6 +327,28 @@ def test_both_composition_roots_wire_the_enrollment_seed_to_the_pending_set(
     for context in (production, test_root):
         parked = context.enrollments.park("laptop", replaces_existing=False)
         assert context.fleet_stream_hub.pending_enrollments() == (parked,)
+
+
+def test_both_composition_roots_wire_the_usage_seed_to_the_poll(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, tmp_path: Path
+) -> None:
+    # Slice 251: the usage seed is the same kind of assigned seam — the hub's default
+    # ``_no_usage_reading`` seeds nothing, so a root that forgot the wiring connects every
+    # subscriber without the reading until it next changes, with the whole suite green (V04). Both
+    # roots must bind it to the poll's reading as it stands, not a copy taken at wiring. The share
+    # is the temp dir, which holds no credential, so the poll makes no call.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    config = storage_aligned_config(config, tmp_path / "zfs")
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    production = build_context(settings, config, k8s)
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+
+    for context in (production, test_root):
+        asyncio.run(context.usage.poll_once())
+        assert context.usage.reading.stale_reason is UsageStaleReason.no_credential
+        assert context.fleet_stream_hub.current_usage() is context.usage.reading
 
 
 def test_both_composition_roots_wire_one_shutdown_mark_to_the_stuck_env_pass(
