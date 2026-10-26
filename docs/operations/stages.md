@@ -13,7 +13,7 @@ own `config/<stage>/` directory there plus an entry in Argo's application regist
 | | `kubecoder@dev` | `kubecoder@prd` |
 | --- | --- | --- |
 | Namespace | `kubecoder-dev` | `kubecoder-prd` |
-| ZFS dataset | `zpool5/kubecoder-dev`, 20G quota | `zpool5/kubecoder`, 80G quota |
+| ZFS dataset | `zpool5/kubecoder-dev`, 20G quota | `zpool5/kubecoder`, 120G quota |
 | Host path behind the controller's `/zfs` | `/zpool5/kubecoder-dev` | `/zpool5/kubecoder` |
 | Base URL | `https://kubecoder-dev.home` | `https://kubecoder.home` |
 | KubeCoderDeploy branch Argo syncs | `main` | `prd` |
@@ -50,8 +50,8 @@ size, and `terraform/storage.tf` creates them:
 ```hcl
 # config/dev/terraform.tfvars          # config/prd/terraform.tfvars
 zfs_dataset = "kubecoder-dev"          zfs_dataset = "kubecoder"
-zfs_quota   = "20G"                    zfs_quota   = "80G"
-zfs_size    = "20Gi"                   zfs_size    = "80Gi"
+zfs_quota   = "20G"                    zfs_quota   = "120G"
+zfs_size    = "20Gi"                   zfs_size    = "120Gi"
 ```
 
 **prd keeps the bare `kubecoder` name** rather than becoming `kubecoder-prd`, because
