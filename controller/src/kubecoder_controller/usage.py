@@ -81,8 +81,8 @@ def read_access_token(path: Path) -> AccessToken | None:
 
 def parse_windows(body: Any) -> list[UsageWindow]:
     """The reading's windows out of the endpoint's ``200`` body, ``five_hour`` then ``seven_day``;
-    a window answered ``null`` is left out. Raises ``ValueError`` naming the first field it cannot
-    read."""
+    a window answered ``null``, or with a ``null`` ``resets_at``, is left out. Raises
+    ``ValueError`` naming the first field it cannot read and the value it holds."""
     if not isinstance(body, dict):
         raise ValueError("the body is not an object")
     windows: list[UsageWindow] = []
@@ -93,19 +93,21 @@ def parse_windows(body: Any) -> list[UsageWindow]:
         if entry is None:
             continue
         if not isinstance(entry, dict):
-            raise ValueError(f"{name.value} is not an object")
+            raise ValueError(f"{name.value} is not an object: {entry!r}")
         utilization = entry.get("utilization")
         if isinstance(utilization, bool) or not isinstance(utilization, int | float):
-            raise ValueError(f"{name.value}.utilization")
+            raise ValueError(f"{name.value}.utilization: {utilization!r}")
         resets = entry.get("resets_at")
+        if resets is None:
+            continue
         if not isinstance(resets, str):
-            raise ValueError(f"{name.value}.resets_at")
+            raise ValueError(f"{name.value}.resets_at: {resets!r}")
         try:
             resets_at = datetime.fromisoformat(resets)
         except ValueError:
-            raise ValueError(f"{name.value}.resets_at") from None
+            raise ValueError(f"{name.value}.resets_at: {resets!r}") from None
         if resets_at.tzinfo is None:
-            raise ValueError(f"{name.value}.resets_at")
+            raise ValueError(f"{name.value}.resets_at: {resets!r}")
         windows.append(
             UsageWindow(
                 window=name,

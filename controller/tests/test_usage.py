@@ -171,9 +171,20 @@ def test_the_call_carries_the_bearer_and_the_verified_headers(harness: Harness) 
     assert request.headers["Accept"] == "application/json"
 
 
-def test_a_window_answered_null_is_left_out(harness: Harness) -> None:
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda body: body.update(five_hour=None),
+        lambda body: body["five_hour"].update(resets_at=None),
+    ],
+    ids=["window-null", "resets-at-null"],
+)
+def test_a_window_answered_null_is_left_out(
+    harness: Harness, mutate: Callable[[dict[str, Any]], Any]
+) -> None:
+    # KC-207: while no five-hour window is open the endpoint answers `resets_at: null` for it.
     body = copy.deepcopy(ENDPOINT_BODY)
-    body["five_hour"] = None
+    mutate(body)
     harness.endpoint.queue(httpx.Response(200, json=body))
     harness.poll()
     assert harness.poller.reading.windows == [SEVEN_DAY]
@@ -195,7 +206,6 @@ def test_the_share_is_not_clamped(harness: Harness) -> None:
         lambda body: body.update(five_hour=[]),
         lambda body: body["five_hour"].update(utilization="8"),
         lambda body: body["five_hour"].update(utilization=None),
-        lambda body: body["five_hour"].update(resets_at=None),
         lambda body: body["five_hour"].update(resets_at="tomorrow"),
         lambda body: body["five_hour"].update(resets_at="2026-10-26T21:00:00"),
     ],
@@ -204,7 +214,6 @@ def test_the_share_is_not_clamped(harness: Harness) -> None:
         "window-not-an-object",
         "utilization-a-string",
         "utilization-null",
-        "resets-at-null",
         "resets-at-unparseable",
         "resets-at-naive",
     ],
@@ -222,6 +231,16 @@ def test_a_body_this_cannot_read_is_an_endpoint_error(
     assert (reading.stale, reading.stale_reason) == (True, UsageStaleReason.endpoint_error)
     assert reading.windows == [FIVE_HOUR, SEVEN_DAY]
     assert (changed, delay) == (True, 2 * POLL_INTERVAL_SECONDS)
+
+
+def test_the_warning_names_the_value_this_cannot_read(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = copy.deepcopy(ENDPOINT_BODY)
+    body["five_hour"]["resets_at"] = "tomorrow"
+    harness.endpoint.queue(httpx.Response(200, json=body))
+    harness.poll()
+    assert "five_hour.resets_at: 'tomorrow'" in caplog.text
 
 
 def test_a_body_that_is_not_json_is_an_endpoint_error(harness: Harness) -> None:
