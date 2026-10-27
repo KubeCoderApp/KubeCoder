@@ -37,7 +37,6 @@ import {
   SHOW_SSH_ACTIONS_SETTING,
   SHOW_TUNNEL_ACTIONS_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
-  START_PENDING_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
   TIMERS_VIEW_ID,
@@ -200,8 +199,8 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   private hiddenShown = false;
   // Whether the store holds a fleet the window has read: set by the seed, dropped by the clear.
   private loaded = false;
-  // The environments a start this window sent is still unanswered for. Each one's row shows a
-  // spinner where its Start was (lib/env-actions.ts).
+  // The environments a start this window sent is still unanswered for. Each one's row spins in
+  // place of its status icon and offers no second Start (lib/env-row.ts, lib/env-actions.ts).
   private readonly startsPending = new Set<string>();
 
   constructor(
@@ -235,7 +234,7 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     this.refresh();
   }
 
-  // A start press went to the controller: the row's Start gives way to a spinner until it answers.
+  // A start press went to the controller: the row spins until it answers.
   startPressed(env: Environment): void {
     this.startsPending.add(env.envId);
     this.refresh();
@@ -288,7 +287,7 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     // host has nothing to recognize the row it was already showing by — selection and expansion
     // would reset under a fleet that is merely moving.
     item.id = environment.envId;
-    item.iconPath = themeIcon(statusIcon(environment));
+    item.iconPath = themeIcon(statusIcon(environment, this.startPending(environment.envId)));
     // Which buttons the host draws on this row, and which of its verbs the row's right-click
     // menu carries (R16). An environment and the sessions under it are rows in the same view, so
     // the kind marker leading this value is what keeps an environment's buttons off its children
@@ -2210,9 +2209,6 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(START_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
       verbs.lifecycle('start', node)
     ),
-    // The spinner a pending start shows in Start's place: the start is already with the
-    // controller, so there is nothing for a press to do.
-    vscode.commands.registerCommand(START_PENDING_COMMAND_ID, () => undefined),
     vscode.commands.registerCommand(RETRY_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
       verbs.lifecycle('retry', node)
     ),

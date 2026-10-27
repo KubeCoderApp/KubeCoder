@@ -82,14 +82,19 @@ Two rules bind that table rather than sitting inside it:
 - **Kill and Retry are never in the context menu.** They are in the slot's own space precisely so
   they are visible, which is what keeps the strip narrow rather than four buttons wide.
 
-**A Start the controller has not answered is a spinner.** The controller takes a while to accept a
-start, so from the press until its answer the row carries `startPending` in place of `start`, and
-the slot draws `kubecoderDesktop.startPending` — `$(loading~spin)`, *Starting Environment…*, a
-command that does nothing — where the play button was. The set of environments with a start in
-flight is the window's own, held by `FleetTree` beside the list it shows; `EnvironmentVerbs` marks
-the press as it goes out and clears it on the answer, accepted or refused. Only Start gives way: a
-status the stream moves mid-press changes the slot as it always does, and Retry, which posts the
-same route, keeps its button.
+**A Start the controller has not answered leaves the slot.** The controller takes a while to
+accept a start, so from the press until its answer the row carries no `start` token, and the row's
+status icon spins instead ([environment-rows.md](environment-rows.md#the-status-icon)) — a second
+press could only post the same start again. The set of environments with a start in flight is the
+window's own, held by `FleetTree` beside the list it shows; `EnvironmentVerbs` marks the press as it
+goes out and clears it on the answer, accepted or refused. Only Start gives way: a status the stream
+moves mid-press changes the slot as it always does, and Retry, which posts the same route, is not
+tracked.
+
+The progress is the icon's and not a button's for two reasons. A row's inline buttons are drawn only
+while the row is hovered or selected, so a spinner there is invisible to an operator who moved the
+mouse away; and a `~spin` icon on a menu entry spins the whole action button, hover background and
+all, rather than the glyph inside it.
 
 ## The context menu is gated, verb for verb as the bot is
 
@@ -112,9 +117,9 @@ alone.
 then the context menu — and `environmentContextValue` is the kind marker followed by it. The
 "Open Environment…" pick's second step reads the same list, each token mapped to the command its
 button or menu entry runs, so it offers what the row offers at that status and nothing else
-([environment-lists.md](environment-lists.md#every-environment-from-the-palette)). The pending
-start's spinner is no verb, so the pick leaves it out — and with it the Start it stands in for. The manifest test
-holds the pick to the host's match of the row's `contextValue`.
+([environment-lists.md](environment-lists.md#every-environment-from-the-palette)) — no Start while
+one is pending, as on the row. The manifest test holds the pick to the host's match of the row's
+`contextValue`.
 
 ## A press is re-checked against the fleet as it stands
 

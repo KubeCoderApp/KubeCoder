@@ -209,7 +209,7 @@ test('the verbs are the row verbs its status offers, in the row order', () => {
   }
 });
 
-// A pending start's spinner is no verb: the pick offers neither it nor the Start it stands in for.
+// A pending start takes Start off the row, and so off the pick.
 test('a pending start leaves Start out of the verbs', () => {
   assert.deepStrictEqual(
     rowVerbs(environment('env-a', { status: 'stopped' }), OPEN_ON, true).map(

@@ -42,7 +42,6 @@ import {
   SHOW_TUNNEL_ACTIONS_SETTING,
   UPDATE_MANIFEST_URL_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
-  START_PENDING_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
   TIMERS_VIEW_ID,
@@ -56,7 +55,6 @@ import {
   CREATE_SESSION_TOKEN,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
-  START_PENDING_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
   TUNNEL_OPEN_TOKEN,
   environmentContextValue,
@@ -162,7 +160,6 @@ const OPEN_VERBS = [
 const ROW_VERBS = [
   ...OPEN_VERBS,
   START_ENVIRONMENT_COMMAND_ID,
-  START_PENDING_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
@@ -278,7 +275,6 @@ test('contributes the title verbs, the credential commands and the row verbs', (
       CLEAR_CREDENTIAL_COMMAND_ID,
       ...OPEN_VERBS,
       START_ENVIRONMENT_COMMAND_ID,
-      START_PENDING_COMMAND_ID,
       RETRY_ENVIRONMENT_COMMAND_ID,
       STOP_ENVIRONMENT_COMMAND_ID,
       KILL_ENVIRONMENT_COMMAND_ID,
@@ -656,11 +652,6 @@ test('an environment row carries the lifecycle slot inline and the rest in the o
       group: 'inline@5',
     },
     {
-      command: START_PENDING_COMMAND_ID,
-      when: environmentRowWhen(START_PENDING_TOKEN),
-      group: 'inline@5',
-    },
-    {
       command: RETRY_ENVIRONMENT_COMMAND_ID,
       when: environmentRowWhen('retry'),
       group: 'inline@5',
@@ -931,16 +922,15 @@ test('the manifest matches a row value into the button set that status calls for
   }
 });
 
-// A start this window sent and the controller has not answered: the spinner stands where Start
-// was and nothing else moves. On any status but `stopped` the slot carries no Start to replace.
-test('the manifest matches a pending start into the spinner in Start\'s place', () => {
+// A start this window sent and the controller has not answered: Start is off the row, so it cannot
+// be pressed twice, and nothing else moves. On any status but `stopped` there is no Start to take.
+test('the manifest matches a pending start into a row without Start', () => {
   assert.deepStrictEqual(
     buttonsOn(
       ENVIRONMENTS_VIEW_ID,
       environmentContextValue(environment({ status: 'stopped' }), OPEN_ON, true)
     ),
     [
-      START_PENDING_COMMAND_ID,
       RESET_ENVIRONMENT_COMMAND_ID,
       DELETE_ENVIRONMENT_COMMAND_ID,
       RENAME_ENVIRONMENT_COMMAND_ID,
@@ -953,16 +943,6 @@ test('the manifest matches a pending start into the spinner in Start\'s place', 
     ),
     [KILL_ENVIRONMENT_COMMAND_ID, DELETE_ENVIRONMENT_COMMAND_ID, RENAME_ENVIRONMENT_COMMAND_ID]
   );
-});
-
-// The spinner is the one inline button that is no verb: it reads as the start under way, and wears
-// the host's spinning icon.
-test('the pending start reads as starting and spins', () => {
-  const contributed = (manifest.contributes.commands || []).find(
-    (entry) => entry.command === START_PENDING_COMMAND_ID
-  );
-  assert.strictEqual(contributed && contributed.title, 'Starting Environment…');
-  assert.strictEqual(contributed && contributed.icon, '$(loading~spin)');
 });
 
 // R17/R18/R19/R22, matched by the host rather than compared to itself: the same table
@@ -1093,12 +1073,6 @@ test('no clause matches a token inside a longer word', () => {
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' restart'), [
     RESTART_ENVIRONMENT_COMMAND_ID,
   ]);
-  // The spinner's token starts with `start`: a Start clause matching inside it would draw the play
-  // button beside the spinner.
-  assert.deepStrictEqual(
-    buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' ' + START_PENDING_TOKEN),
-    [START_PENDING_COMMAND_ID]
-  );
   // The open tokens are camelCase pairs sharing a prefix, so each clause has to match its own
   // token alone: `sshNew` must not draw the arrow `sshHere` does. Since P3 no row emits one half
   // without the other, so these two values are probes rather than row shapes.
@@ -1129,8 +1103,7 @@ test('Open Environment is a palette command and no title action', () => {
 
 // D232 for the pick's second step, matched by the host: the verbs it offers on an environment are
 // exactly the buttons and menu entries the manifest's raw clauses draw on that environment's row,
-// in the row's order, each labelled with the title the row's tooltip or menu entry reads. The one
-// button it leaves out is the spinner a pending start shows, which is no verb.
+// in the row's order, each labelled with the title the row's tooltip or menu entry reads.
 test('the pick offers the verbs the host draws on the row, under their titles', () => {
   const titles = new Map(
     (manifest.contributes.commands || []).map((entry) => [entry.command, entry.title])
@@ -1174,10 +1147,7 @@ test('the pick offers the verbs the host draws on the row, under their titles', 
             JSON.stringify(open);
           assert.deepStrictEqual(
             verbs.map((verb) => verb.command),
-            buttonsOn(
-              ENVIRONMENTS_VIEW_ID,
-              environmentContextValue(env, open, startPending)
-            ).filter((command) => command !== START_PENDING_COMMAND_ID),
+            buttonsOn(ENVIRONMENTS_VIEW_ID, environmentContextValue(env, open, startPending)),
             name
           );
           for (const verb of verbs) {

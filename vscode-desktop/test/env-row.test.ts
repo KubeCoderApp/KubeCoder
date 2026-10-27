@@ -46,7 +46,7 @@ function lines(env: Environment): string[] {
 test('every status carries its own icon and colour', () => {
   const seen = (
     ['provisioning', 'running', 'stopping', 'stopped', 'starting', 'deleting', 'error'] as const
-  ).map((status) => statusIcon(environment({ status })));
+  ).map((status) => statusIcon(environment({ status }), false));
 
   assert.deepStrictEqual(seen, [
     { icon: 'tools', color: 'charts.blue' },
@@ -64,7 +64,7 @@ test('every status carries its own icon and colour', () => {
 test('a running env carrying a warning takes the warning icon', () => {
   const env = environment({ issues: [{ severity: 'warning', title: 'the worker is stale' }] });
 
-  assert.deepStrictEqual(statusIcon(env), { icon: 'warning', color: 'charts.yellow' });
+  assert.deepStrictEqual(statusIcon(env, false), { icon: 'warning', color: 'charts.yellow' });
 });
 
 // Warnings only. An `error` entry on a running env is the bot's own carve-out — the ⚠️ swap is
@@ -77,8 +77,24 @@ test('only a warning displaces a running icon, and only on a running env', () =>
     issues: [{ severity: 'warning', title: 'dead weight' }],
   });
 
-  assert.deepStrictEqual(statusIcon(erroring), { icon: 'vm-running', color: 'charts.green' });
-  assert.deepStrictEqual(statusIcon(stopped), { icon: 'vm-outline', color: 'disabledForeground' });
+  assert.deepStrictEqual(statusIcon(erroring, false), { icon: 'vm-running', color: 'charts.green' });
+  assert.deepStrictEqual(
+    statusIcon(stopped, false),
+    { icon: 'vm-outline', color: 'disabledForeground' }
+  );
+});
+
+// A start this window sent and the controller has not answered spins the stopped row in its own
+// grey. Once the stream moves the env off `stopped`, its new status's icon takes over.
+test('a pending start spins a stopped row in the stopped grey', () => {
+  assert.deepStrictEqual(statusIcon(environment({ status: 'stopped' }), true), {
+    icon: 'loading~spin',
+    color: 'disabledForeground',
+  });
+  assert.deepStrictEqual(statusIcon(environment({ status: 'starting' }), true), {
+    icon: 'play-circle',
+    color: 'charts.blue',
+  });
 });
 
 // --- the resource identity ----------------------------------------------------------------

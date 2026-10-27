@@ -124,7 +124,8 @@ The row is the environment's name, with an icon for its status. Hovering it show
 - **Open in Headlamp**, where the deployment offers a logs link.
 
 A running environment carrying a warning takes the warning icon, so a row never looks healthy while
-its hover reports a problem.
+its hover reports a problem. After you press **Start**, the stopped icon spins until the controller
+has accepted the start, and the row offers no second Start meanwhile.
 
 The row of the environment **this window is attached to** carries a coloured dot beside its name,
 and loses **both** open buttons for the transport it is attached over — this window already has that
@@ -142,7 +143,7 @@ Left to right, and only the ones that apply:
 | --- | --- |
 | **Open over SSH** / **in a New Window** | opens the environment [over SSH](../behavior/ssh.md), here or in a new window |
 | **Open over the Tunnel** / **in a New Window** | the same, over [the tunnel](../behavior/tunnel.md) |
-| **Start** / **Stop** / **Kill** / **Retry** | one slot, following the status — Stop on a running environment, Start on a stopped one, Kill mid-transition, and both Retry and Kill on an errored one; after you press Start, a spinner stands in its place until the controller has accepted the start |
+| **Start** / **Stop** / **Kill** / **Retry** | one slot, following the status — Stop on a running environment, Start on a stopped one, Kill mid-transition, and both Retry and Kill on an errored one |
 | **Create Session** | starts a Claude session, on a running environment |
 | **Open Files over SMB** | opens the environment's `/work` in your file manager, on a running environment where this KubeCoder serves the share ([reaching an environment's files](files.md)) — on Windows, once the share has answered |
 

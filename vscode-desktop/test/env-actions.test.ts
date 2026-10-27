@@ -4,7 +4,6 @@ import {
   CREATE_SESSION_TOKEN,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
-  START_PENDING_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
   TUNNEL_OPEN_TOKEN,
   confirmation,
@@ -176,13 +175,13 @@ test('the row tokens are the context value after its kind marker', () => {
   ]);
 });
 
-// A start this window sent and the controller has not answered swaps Start for the spinner's token
-// and touches nothing else. Only Start gives way: a status that moved under the press offers what
-// it always does.
-test('a pending start stands in for Start and for nothing else', () => {
+// A start this window sent and the controller has not answered takes Start off the row and touches
+// nothing else. Only Start gives way: a status that moved under the press offers what it always
+// does.
+test('a pending start takes Start off the row and nothing else', () => {
   assert.strictEqual(
     environmentContextValue(environment({ status: 'stopped' }), OPEN_ON, true),
-    ENVIRONMENT_ROW_CONTEXT + ' ' + START_PENDING_TOKEN + ' reset delete rename'
+    ENVIRONMENT_ROW_CONTEXT + ' reset delete rename'
   );
   const statuses: EnvStatus[] = [
     'provisioning',

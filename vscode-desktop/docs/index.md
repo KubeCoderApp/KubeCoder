@@ -38,14 +38,14 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   list hides under a title that never changes, nothing persisted, and the "Open Environment…"
   pick: every environment under three separators, then the picked one's row verbs.
 - [environment-rows.md](environment-rows.md) — the bare label and the stable row id, the status
-  icon and its one warning override, the hover as the bot's card minus the SSH and SMB lines and every
-  length budget plus the managing client, why the hover is not an icon-bearing string, and the two
-  synthetic `resourceUri` schemes one decoration provider serves — the attached marker and managed
-  badge, and the muted session row.
+  icon with its one warning override and the pending start's spinner, the hover as the bot's card
+  minus the SSH and SMB lines and every length budget plus the managing client, why the hover is
+  not an icon-bearing string, and the two synthetic `resourceUri` schemes one decoration provider
+  serves — the attached marker and managed badge, and the muted session row.
 - [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved
   button order, D232's rule that status decides what the row offers, the lifecycle slot per status
-  with its two-button `error` state and the spinner a pending start shows, the context menu gated
-  verb for verb as the bot's is, the stale-press re-check, the same tokens read off the row by the
+  with its two-button `error` state and a pending start leaving it, the context menu gated verb for
+  verb as the bot's is, the stale-press re-check, the same tokens read off the row by the
   "Open Environment…" pick, the confirmations and what each names, the create picker, and the view
   title's actions with the help verb's controller-derived URL.
 - [samba-open.md](samba-open.md) — the folder button's three gates, the URL each platform's opener

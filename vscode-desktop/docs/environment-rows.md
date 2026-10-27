@@ -33,6 +33,12 @@ One icon per status, tinted from the theme's chart colours:
 reports a problem. An `error`-severity entry does not displace it, and no other status is
 displaced at all. Recovery mode is a hover rider, not an icon.
 
+**One window-local state**: a `stopped` environment this window has sent a start for, which the
+controller has not yet answered, spins — `loading~spin` in the stopped `disabledForeground`, since
+the environment has not moved yet. The answer, accepted or refused, puts the status icon back, and
+a stream frame moving the environment off `stopped` mid-press shows its new status's icon at once.
+Only the environment view's rows read it: the capacity view's rows take the status-only icon.
+
 The capacity view's per-environment rows reach the status-only icon through the same function, so
 the environment and capacity views never draw one environment with two different icons.
 

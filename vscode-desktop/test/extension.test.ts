@@ -48,7 +48,6 @@ import {
   SHOW_DEFAULT_LIST_COMMAND_ID,
   SHOW_HIDDEN_LIST_COMMAND_ID,
   START_ENVIRONMENT_COMMAND_ID,
-  START_PENDING_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
   TIMERS_VIEW_ID,
@@ -62,7 +61,6 @@ import {
   SHARE_PROBE_NOTICE_MS,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
-  START_PENDING_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
   TUNNEL_OPEN_TOKEN,
 } from '../lib/env-actions';
@@ -122,7 +120,6 @@ test('activation registers every contributed command', async () => {
         OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
         OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
         START_ENVIRONMENT_COMMAND_ID,
-        START_PENDING_COMMAND_ID,
         RETRY_ENVIRONMENT_COMMAND_ID,
         STOP_ENVIRONMENT_COMMAND_ID,
         KILL_ENVIRONMENT_COMMAND_ID,
@@ -159,7 +156,7 @@ test('every registration is disposed with the extension context', async () => {
       harness.host.commands.map((entry) => entry.disposals),
       harness.host.commands.map(() => 1)
     );
-    assert.strictEqual(harness.host.commands.length, 27);
+    assert.strictEqual(harness.host.commands.length, 26);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -1567,10 +1564,12 @@ test('a start from the hidden list swaps the view back to the default list', asy
   }
 });
 
-// The confirm a start waits on is not instant, so the row shows it is under way: the spinner stands
-// where Start was from the press until the controller answers. An accepted start then swaps the
-// view back to the default list; a refused one puts Start back where it was.
-test('a start in flight shows a spinner in Start\'s place until the controller answers', async () => {
+// The confirm a start waits on is not instant, so the row shows it is under way: from the press
+// until the controller answers, its icon spins in the stopped grey and it offers no second Start.
+// An accepted start then swaps the view back to the default list; a refused one puts the stopped
+// icon and Start back.
+test('a start in flight spins the row until the controller answers', async () => {
+  const pending = ENVIRONMENT_ROW_CONTEXT + ' reset delete rename';
   const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })]);
   try {
     await showHidden(harness);
@@ -1580,11 +1579,10 @@ test('a start in flight shows a spinner in Start\'s place until the controller a
       () => asked(harness, '/environments/env-a/start') === 1,
       'the start to reach the controller'
     );
-    await contextSettle(
-      harness,
-      'env-a',
-      ENVIRONMENT_ROW_CONTEXT + ' ' + START_PENDING_TOKEN + ' reset delete rename'
-    );
+    await contextSettle(harness, 'env-a', pending);
+    const spinning = (await items(harness))[0];
+    assert.strictEqual(spinning.iconPath?.id, 'loading~spin');
+    assert.strictEqual(spinning.iconPath?.color?.id, 'disabledForeground');
     assert.strictEqual(publishedContext(harness.host, HIDDEN_LIST_CONTEXT_KEY), true);
 
     harness.controller.release();
@@ -1604,15 +1602,12 @@ test('a start in flight shows a spinner in Start\'s place until the controller a
     await showHidden(refused);
     refused.controller.hold.add('/environments/env-a/start');
     const press = refused.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(refused, 'env-a'));
-    await contextSettle(
-      refused,
-      'env-a',
-      ENVIRONMENT_ROW_CONTEXT + ' ' + START_PENDING_TOKEN + ' reset delete rename'
-    );
+    await contextSettle(refused, 'env-a', pending);
     refused.controller.release();
     await press;
     assert.strictEqual(refused.host.errors.length, 1);
     await contextSettle(refused, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
+    assert.strictEqual((await items(refused))[0].iconPath?.id, 'vm-outline');
   } finally {
     await refused.close();
   }

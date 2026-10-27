@@ -51,11 +51,6 @@ export const SSH_OPEN_NEW_TOKEN = 'sshNew';
 export const TUNNEL_OPEN_TOKEN = 'tunnelHere';
 export const TUNNEL_OPEN_NEW_TOKEN = 'tunnelNew';
 
-// The token that stands in for `start` while a start the operator pressed waits on the controller:
-// its button is a spinner, so the press shows it is in hand and cannot be made twice. Only `start`
-// gives way to it — a status that moves under the press changes the slot as it always does.
-export const START_PENDING_TOKEN = 'startPending';
-
 export type OpenToken =
   | typeof SSH_OPEN_TOKEN
   | typeof SSH_OPEN_NEW_TOKEN
@@ -66,7 +61,6 @@ export type OpenToken =
 export type RowToken =
   | OpenToken
   | LifecycleVerb
-  | typeof START_PENDING_TOKEN
   | typeof CREATE_SESSION_TOKEN
   | typeof SAMBA_TOKEN
   | ContextMenuVerb;
@@ -240,15 +234,14 @@ function instruct(what: string): ShareAccess {
 // One token per verb the row offers, in the order the row carries them: the inline slots left to
 // right, then the context menu (vscode-desktop/docs/row-actions.md). The row's `contextValue` is
 // built from these, and so is the "Open environment…" pick's second step (lib/env-pick.ts).
-// `startPending` is whether a start this window sent for the environment is still unanswered.
+// `startPending` is whether a start this window sent for the environment is still unanswered: the
+// row offers no second Start while it is, and its icon spins instead (env-row.ts).
 export function environmentRowTokens(
   env: Environment,
   open: OpenActions,
   startPending: boolean
 ): RowToken[] {
-  const slot = lifecycleSlot(env.status).map((verb) =>
-    verb === 'start' && startPending ? START_PENDING_TOKEN : verb
-  );
+  const slot = lifecycleSlot(env.status).filter((verb) => !(verb === 'start' && startPending));
   const tokens: RowToken[] = [...openTokens(env, open), ...slot];
   if (env.status === 'running') {
     tokens.push(CREATE_SESSION_TOKEN);

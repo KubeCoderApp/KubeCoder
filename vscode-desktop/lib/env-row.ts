@@ -87,7 +87,14 @@ export function statusRowIcon(status: EnvStatus): RowIcon {
 // (`_env_icon`, bot/src/kubecoder_bot/render.py:998): a running env carrying a warning takes the
 // warning icon its hover's `Warning:` line leads with, so the row cannot read healthy while the
 // hover reports a problem. Every other status keeps its own icon.
-export function statusIcon(env: Environment): RowIcon {
+//
+// `startPending` is whether a start this window sent is still unanswered. The controller takes a
+// while to accept one, so a stopped env spins in its own grey until it does; once the stream moves
+// it off `stopped`, its new status's icon says the rest.
+export function statusIcon(env: Environment, startPending: boolean): RowIcon {
+  if (startPending && env.status === 'stopped') {
+    return { icon: 'loading~spin', color: STATUS_ICONS.stopped.color };
+  }
   const warned = (env.issues || []).some((issue) => issue.severity === 'warning');
   if (env.status === 'running' && warned) {
     return { icon: 'warning', color: 'charts.yellow' };
