@@ -346,7 +346,8 @@ function postViewers(options: ViewerPostOptions, pids: number[]): Promise<string
 //
 // Reports are idempotent full snapshots, so two in flight at once need no coalescing:
 // the later claim simply re-stamps pids the earlier one named, and a pid neither names
-// ages out. The disposable stops the heartbeat and makes every later report a no-op.
+// ages out. The disposable stops the heartbeat, makes every later report a no-op and
+// silences one already in flight.
 export function startViewerReporter(options: ViewerReporterOptions): ViewerReporter {
   const collect = options.collect;
   const intervalMs =
@@ -379,8 +380,10 @@ export function startViewerReporter(options: ViewerReporterOptions): ViewerRepor
     return Array.from(open.values());
   }
 
+  // A report in flight when stop() lands still settles, and settles silently: a post
+  // stop() cannot abort is no reason for a disposed reporter to log.
   function note(reason: string | null): void {
-    if (reason === warned) {
+    if (stopped || reason === warned) {
       return;
     }
     warned = reason;

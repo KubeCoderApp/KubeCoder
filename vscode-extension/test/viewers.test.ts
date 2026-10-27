@@ -396,6 +396,41 @@ test('stop() halts the heartbeat and makes a later report a no-op', async () => 
   }
 });
 
+// A report in flight when stop() lands settles silently. Its failure used to be named after
+// the stop, which is how a stopped reporter's late timeout landed in the next test's
+// captured warnings and failed it.
+test('a report in flight when stop() lands names no cause when it settles', async () => {
+  const held: http.ServerResponse[] = [];
+  const srv = await startServer((req, res) => {
+    req.resume();
+    req.on('end', () => held.push(res));
+  });
+  const warn = captureWarn();
+  const reporter = startViewerReporter({
+    probe: answers,
+    host: '127.0.0.1',
+    port: srv.port,
+    intervalMs: 60000,
+    collect: () => [pidPanel(4102)],
+  });
+  try {
+    // The immediate report, and one this test can await.
+    const inFlight = reporter.report();
+    await waitFor(() => held.length >= 2);
+    reporter.stop();
+    for (const res of held) {
+      res.writeHead(500);
+      res.end();
+    }
+    await inFlight;
+    assert.deepStrictEqual(warn.lines, []);
+  } finally {
+    reporter.stop();
+    warn.restore();
+    await srv.close();
+  }
+});
+
 // The worker is not serving yet (or is an older build with no such route): the cause is
 // named ONCE, not once per heartbeat — both conditions persist for the life of the
 // window, and a beat that logged each one would be ~17k lines a day.

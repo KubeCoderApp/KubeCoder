@@ -136,5 +136,6 @@ conditions persist (a window away for hours is named once) and would otherwise c
 minute for the life of the window. A clean report clears the memo, so a cause that returns is named
 again.
 
-`stop()` clears the timer and makes every later report a no-op. Reports are idempotent full snapshots,
+`stop()` clears the timer and makes every later report a no-op; a report already in flight still
+settles but names no cause. Reports are idempotent full snapshots,
 so two in flight need no coalescing: the later claim re-stamps what the earlier one named.
