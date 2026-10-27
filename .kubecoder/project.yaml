@@ -46,7 +46,9 @@ projects:
       - cexec python uv run --all-packages ruff check .
       - cexec python uv run --all-packages ruff format --check .
       - cexec python uv run --all-packages python -m tools.doc_links
-    test: cexec python uv run --all-packages pytest
+    # Four pytest-xdist workers, as CI's `Test root` runs it, so a test that depends on running
+    # alone in its process, or after another test, reds here first.
+    test: cexec python uv run --all-packages pytest -n 4
 
   worker:
     description: >-
