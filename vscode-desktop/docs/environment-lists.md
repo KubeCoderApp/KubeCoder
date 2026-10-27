@@ -59,10 +59,10 @@ is on the palette: each acts on what the view shows, and the view's title is whe
 window on the hidden list stays on it when the credential drops.
 
 A start swaps the view back too. When the controller accepts a start of an environment of the
-operator's own while the hidden list is shown, `FleetTree.started` takes the view to the default
-list, which is where that environment goes as it leaves `stopped` (`startLeavesHiddenList`). A
-managed environment stays hidden in any status but `error`, so starting one leaves the view where
-it is, as does a start the controller refused.
+operator's own while the hidden list is shown, `FleetTree.startAnswered` takes the view to the
+default list, which is where that environment goes as it leaves `stopped`
+(`startLeavesHiddenList`). A managed environment stays hidden in any status but `error`, so
+starting one leaves the view where it is, as does a start the controller refused.
 
 Which list is shown is said by `TreeView.description` — the dimmed text the host draws after the
 title — which `EnvironmentsPresentation` sets from the list a render drew, only when it moves.

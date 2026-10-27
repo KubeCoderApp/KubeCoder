@@ -21,6 +21,7 @@ import {
   SAMBA_TOKEN,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
+  START_PENDING_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
   TUNNEL_OPEN_TOKEN,
   environmentRowTokens,
@@ -90,7 +91,8 @@ export interface RowVerb {
   label: string;
 }
 
-const ROW_VERBS: Record<RowToken, RowVerb> = {
+// The spinner a pending start shows is no verb, so the pick offers nothing in its place.
+const ROW_VERBS: Record<Exclude<RowToken, typeof START_PENDING_TOKEN>, RowVerb> = {
   [SSH_OPEN_TOKEN]: { command: OPEN_ENVIRONMENT_SSH_COMMAND_ID, label: 'Open over SSH' },
   [SSH_OPEN_NEW_TOKEN]: {
     command: OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
@@ -116,8 +118,15 @@ const ROW_VERBS: Record<RowToken, RowVerb> = {
   rename: { command: RENAME_ENVIRONMENT_COMMAND_ID, label: 'Rename' },
 };
 
-// The second step's entries, in the order the row carries its verbs. `open` is what the row would
-// be rendered with: the settings and this window's attachment as they stand.
-export function rowVerbs(env: Environment, open: OpenActions): RowVerb[] {
-  return environmentRowTokens(env, open).map((token) => ROW_VERBS[token]);
+// The second step's entries, in the order the row carries its verbs. `open` and `startPending` are
+// what the row would be rendered with: the settings, this window's attachment and its own start
+// presses as they stand.
+export function rowVerbs(env: Environment, open: OpenActions, startPending: boolean): RowVerb[] {
+  const verbs: RowVerb[] = [];
+  for (const token of environmentRowTokens(env, open, startPending)) {
+    if (token !== START_PENDING_TOKEN) {
+      verbs.push(ROW_VERBS[token]);
+    }
+  }
+  return verbs;
 }

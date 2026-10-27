@@ -125,6 +125,9 @@ export const ATTACH_SESSION_COMMAND_ID = COMMAND_PREFIX + 'attachSession';
 export const IN_POD_OPEN_SESSION_PANEL_COMMAND_ID = 'kubecoder.openSessionPanel';
 
 export const START_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'startEnvironment';
+// The spinner that takes Start's place while a start the operator pressed waits on the controller.
+// Pressing it does nothing.
+export const START_PENDING_COMMAND_ID = COMMAND_PREFIX + 'startPending';
 export const RETRY_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'retryEnvironment';
 export const STOP_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'stopEnvironment';
 export const KILL_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'killEnvironment';

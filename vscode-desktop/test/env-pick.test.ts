@@ -202,11 +202,21 @@ test('the verbs are the row verbs its status offers, in the row order', () => {
   ];
   for (const [status, commands] of cases) {
     assert.deepStrictEqual(
-      rowVerbs(environment('env-a', { status }), OPEN_ON).map((verb) => verb.command),
+      rowVerbs(environment('env-a', { status }), OPEN_ON, false).map((verb) => verb.command),
       commands,
       status
     );
   }
+});
+
+// A pending start's spinner is no verb: the pick offers neither it nor the Start it stands in for.
+test('a pending start leaves Start out of the verbs', () => {
+  assert.deepStrictEqual(
+    rowVerbs(environment('env-a', { status: 'stopped' }), OPEN_ON, true).map(
+      (verb) => verb.command
+    ),
+    [RESET_ENVIRONMENT_COMMAND_ID, DELETE_ENVIRONMENT_COMMAND_ID, RENAME_ENVIRONMENT_COMMAND_ID]
+  );
 });
 
 test('the verbs carry the open pairs and the share the row would carry', () => {
@@ -222,7 +232,7 @@ test('the verbs carry the open pairs and the share the row would carry', () => {
   } as Partial<Environment>);
 
   assert.deepStrictEqual(
-    rowVerbs(composed, OPEN_ON).map((verb) => verb.label),
+    rowVerbs(composed, OPEN_ON, false).map((verb) => verb.label),
     [
       'Open over SSH',
       'Open over SSH in a New Window',
@@ -237,7 +247,7 @@ test('the verbs carry the open pairs and the share the row would carry', () => {
     ]
   );
   assert.deepStrictEqual(
-    rowVerbs(composed, { ...OPEN_ON, attachedOver: 'ssh' })
+    rowVerbs(composed, { ...OPEN_ON, attachedOver: 'ssh' }, false)
       .map((verb) => verb.command)
       .slice(0, 3),
     [
@@ -247,7 +257,7 @@ test('the verbs carry the open pairs and the share the row would carry', () => {
     ]
   );
   assert.deepStrictEqual(
-    rowVerbs(composed, { ssh: true, tunnel: false })
+    rowVerbs(composed, { ssh: true, tunnel: false }, false)
       .map((verb) => verb.command)
       .slice(0, 3),
     [
@@ -257,6 +267,6 @@ test('the verbs carry the open pairs and the share the row would carry', () => {
     ]
   );
   assert.ok(
-    rowVerbs(composed, OPEN_ON).some((verb) => verb.command === OPEN_ENVIRONMENT_FILES_COMMAND_ID)
+    rowVerbs(composed, OPEN_ON, false).some((verb) => verb.command === OPEN_ENVIRONMENT_FILES_COMMAND_ID)
   );
 });

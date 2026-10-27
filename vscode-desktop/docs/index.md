@@ -44,10 +44,10 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   badge, and the muted session row.
 - [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved
   button order, D232's rule that status decides what the row offers, the lifecycle slot per status
-  with its two-button `error` state, the context menu gated verb for verb as the bot's is, the
-  stale-press re-check, the same tokens read off the row by the "Open Environment…" pick, the
-  confirmations and what each names, the create picker, and the view title's actions with the help
-  verb's controller-derived URL.
+  with its two-button `error` state and the spinner a pending start shows, the context menu gated
+  verb for verb as the bot's is, the stale-press re-check, the same tokens read off the row by the
+  "Open Environment…" pick, the confirmations and what each names, the create picker, and the view
+  title's actions with the help verb's controller-derived URL.
 - [samba-open.md](samba-open.md) — the folder button's three gates, the URL each platform's opener
   takes and the one place the platform is branched on, the spawned `cmd /c dir` in front of the
   Windows open and why the opener cannot report the failure itself (D249), the copy-path message an

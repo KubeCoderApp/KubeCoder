@@ -4,6 +4,7 @@ import {
   CREATE_SESSION_TOKEN,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
+  START_PENDING_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
   TUNNEL_OPEN_TOKEN,
   confirmation,
@@ -130,15 +131,15 @@ test('the context menu carries the bot gate, status by status', () => {
 // leading it, then one token per verb the row offers.
 test('the context value leads with the row kind and carries the slot', () => {
   assert.strictEqual(
-    environmentContextValue(environment({ status: 'stopped' }), OPEN_ON),
+    environmentContextValue(environment({ status: 'stopped' }), OPEN_ON, false),
     ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ status: 'error' }), OPEN_ON),
+    environmentContextValue(environment({ status: 'error' }), OPEN_ON, false),
     ENVIRONMENT_ROW_CONTEXT + ' retry kill delete rename'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ status: 'deleting' }), OPEN_ON),
+    environmentContextValue(environment({ status: 'deleting' }), OPEN_ON, false),
     ENVIRONMENT_ROW_CONTEXT + ' delete'
   );
 });
@@ -158,12 +159,12 @@ test('the row tokens are the context value after its kind marker', () => {
   for (const status of statuses) {
     const env = composing({ sshd: true, codeTunnel: true }, environment({ status }));
     assert.strictEqual(
-      environmentContextValue(env, OPEN_ON),
-      [ENVIRONMENT_ROW_CONTEXT, ...environmentRowTokens(env, OPEN_ON)].join(' '),
+      environmentContextValue(env, OPEN_ON, false),
+      [ENVIRONMENT_ROW_CONTEXT, ...environmentRowTokens(env, OPEN_ON, false)].join(' '),
       status
     );
   }
-  assert.deepStrictEqual(environmentRowTokens(composing({ sshd: true }), OPEN_ON), [
+  assert.deepStrictEqual(environmentRowTokens(composing({ sshd: true }), OPEN_ON, false), [
     SSH_OPEN_TOKEN,
     SSH_OPEN_NEW_TOKEN,
     'stop',
@@ -175,15 +176,40 @@ test('the row tokens are the context value after its kind marker', () => {
   ]);
 });
 
+// A start this window sent and the controller has not answered swaps Start for the spinner's token
+// and touches nothing else. Only Start gives way: a status that moved under the press offers what
+// it always does.
+test('a pending start stands in for Start and for nothing else', () => {
+  assert.strictEqual(
+    environmentContextValue(environment({ status: 'stopped' }), OPEN_ON, true),
+    ENVIRONMENT_ROW_CONTEXT + ' ' + START_PENDING_TOKEN + ' reset delete rename'
+  );
+  const statuses: EnvStatus[] = [
+    'provisioning',
+    'running',
+    'stopping',
+    'starting',
+    'deleting',
+    'error',
+  ];
+  for (const status of statuses) {
+    assert.deepStrictEqual(
+      environmentRowTokens(environment({ status }), OPEN_ON, true),
+      environmentRowTokens(environment({ status }), OPEN_ON, false),
+      status
+    );
+  }
+});
+
 // The Samba token rides the same three gates the hover's SMB line runs, so the button and the line
 // that names the share appear together or not at all.
 test('the samba token follows the share, not the status alone', () => {
   assert.strictEqual(
-    environmentContextValue(environment(), OPEN_ON),
+    environmentContextValue(environment(), OPEN_ON, false),
     ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' samba restart delete rename'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ status: 'stopped' }), OPEN_ON),
+    environmentContextValue(environment({ status: 'stopped' }), OPEN_ON, false),
     ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename'
   );
   assert.strictEqual(
@@ -191,12 +217,13 @@ test('the samba token follows the share, not the status alone', () => {
       environment({
         capabilities: { ...environment().capabilities, samba: { enabled: false } },
       }),
-      OPEN_ON
+      OPEN_ON,
+      false
     ),
     ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' restart delete rename'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ endpoints: { dnsName: '' } }), OPEN_ON),
+    environmentContextValue(environment({ endpoints: { dnsName: '' } }), OPEN_ON, false),
     ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' restart delete rename'
   );
 });
@@ -314,7 +341,7 @@ test('the attached row drops that whole pair and keeps the other', () => {
 // numbers put the buttons in.
 test('the open tokens lead the context value', () => {
   assert.strictEqual(
-    environmentContextValue(composing({ sshd: true }), OPEN_ON),
+    environmentContextValue(composing({ sshd: true }), OPEN_ON, false),
     ENVIRONMENT_ROW_CONTEXT +
       ' ' +
       SSH_OPEN_TOKEN +
@@ -451,7 +478,7 @@ test('delete names the shared home and reset does not', () => {
 test('the create-session token is on a running row and no other', () => {
   for (const status of ['running', 'stopped', 'error', 'provisioning', 'starting', 'stopping', 'deleting'] as EnvStatus[]) {
     assert.strictEqual(
-      environmentContextValue(environment({ status }), OPEN_ON).split(' ').includes(CREATE_SESSION_TOKEN),
+      environmentContextValue(environment({ status }), OPEN_ON, false).split(' ').includes(CREATE_SESSION_TOKEN),
       status === 'running',
       status + ' carries the wrong create-session token'
     );

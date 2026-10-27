@@ -151,6 +151,12 @@
         "icon": "$(play)"
       },
       {
+        "command": "kubecoderDesktop.startPending",
+        "title": "Starting Environment…",
+        "category": "KubeCoder",
+        "icon": "$(loading~spin)"
+      },
+      {
         "command": "kubecoderDesktop.retryEnvironment",
         "title": "Retry Environment",
         "category": "KubeCoder",
@@ -289,6 +295,10 @@
           "when": "false"
         },
         {
+          "command": "kubecoderDesktop.startPending",
+          "when": "false"
+        },
+        {
           "command": "kubecoderDesktop.retryEnvironment",
           "when": "false"
         },
@@ -365,6 +375,11 @@
         {
           "command": "kubecoderDesktop.startEnvironment",
           "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bstart\\b/",
+          "group": "inline@5"
+        },
+        {
+          "command": "kubecoderDesktop.startPending",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bstartPending\\b/",
           "group": "inline@5"
         },
         {

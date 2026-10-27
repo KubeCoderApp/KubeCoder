@@ -37,6 +37,7 @@ import {
   SHOW_SSH_ACTIONS_SETTING,
   SHOW_TUNNEL_ACTIONS_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
+  START_PENDING_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
   TIMERS_VIEW_ID,
@@ -199,6 +200,9 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   private hiddenShown = false;
   // Whether the store holds a fleet the window has read: set by the seed, dropped by the clear.
   private loaded = false;
+  // The environments a start this window sent is still unanswered for. Each one's row shows a
+  // spinner where its Start was (lib/env-actions.ts).
+  private readonly startsPending = new Set<string>();
 
   constructor(
     private readonly observe: (change: FleetChange) => void,
@@ -231,12 +235,25 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     this.refresh();
   }
 
-  // A start the controller accepted. An environment of the operator's own leaves the hidden list
-  // as it starts, so a view showing that list follows it back to the default one.
-  started(env: Environment): void {
-    if (this.hiddenShown && startLeavesHiddenList(env)) {
-      this.showHidden(false);
+  // A start press went to the controller: the row's Start gives way to a spinner until it answers.
+  startPressed(env: Environment): void {
+    this.startsPending.add(env.envId);
+    this.refresh();
+  }
+
+  // The controller answered a start press. An environment of the operator's own leaves the hidden
+  // list as it starts, so a view showing that list follows an accepted start back to the default
+  // one.
+  startAnswered(env: Environment, accepted: boolean): void {
+    this.startsPending.delete(env.envId);
+    if (accepted && this.hiddenShown && startLeavesHiddenList(env)) {
+      this.hiddenShown = false;
     }
+    this.refresh();
+  }
+
+  startPending(envId: string): boolean {
+    return this.startsPending.has(envId);
   }
 
   getChildren(element?: FleetNode): FleetNode[] {
@@ -276,7 +293,11 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     // menu carries (R16). An environment and the sessions under it are rows in the same view, so
     // the kind marker leading this value is what keeps an environment's buttons off its children
     // (lib/env-actions.ts, lib/views.ts).
-    item.contextValue = environmentContextValue(environment, this.openActions(environment));
+    item.contextValue = environmentContextValue(
+      environment,
+      this.openActions(environment),
+      this.startPending(environment.envId)
+    );
     // Synthetic, and addressed by nothing: it is what the decoration provider keys the
     // attached-environment marker on (R15).
     item.resourceUri = vscode.Uri.parse(environmentResourceUri(environment.envId));
@@ -1254,7 +1275,8 @@ type RowVerbItem = vscode.QuickPickItem & { command: string };
 // re-checks its slot and confirms exactly as the button does.
 async function runOpenEnvironment(
   fleet: FleetStore,
-  openActions: (env: Environment) => OpenActions
+  openActions: (env: Environment) => OpenActions,
+  startPending: (envId: string) => boolean
 ): Promise<void> {
   const picked = await vscode.window.showQuickPick<EnvironmentPickItem>(
     environmentPicks(fleet.list()).map((pick) =>
@@ -1272,7 +1294,7 @@ async function runOpenEnvironment(
     return;
   }
   const verb = await vscode.window.showQuickPick<RowVerbItem>(
-    rowVerbs(env, openActions(env)).map((entry) => ({
+    rowVerbs(env, openActions(env), startPending(env.envId)).map((entry) => ({
       label: entry.label,
       command: entry.command,
     })),
@@ -1496,6 +1518,13 @@ function resolveEnvironment(fleet: FleetStore, node: Environment): Environment |
   return env;
 }
 
+// What the environment view is told of a Start press (FleetTree): that it went out, and whether the
+// controller accepted it.
+interface StartWatch {
+  startPressed(env: Environment): void;
+  startAnswered(env: Environment, accepted: boolean): void;
+}
+
 // The environment row's verbs (R16), each one press: resolve the row against the fleet as it
 // stands, gate on what that state still offers, confirm where the verb is destructive, call, and
 // report a refusal to the operator who pressed it — which is the reply to an action they took,
@@ -1510,8 +1539,9 @@ class EnvironmentVerbs {
   constructor(
     private readonly access: ControllerAccess,
     private readonly fleet: FleetStore,
-    // Told of every start the controller accepted, with the environment as the press read it.
-    private readonly started: (env: Environment) => void
+    // Told of every start press as it goes out and as the controller answers it, with the
+    // environment as the press read it.
+    private readonly starts: StartWatch
   ) {}
 
   async lifecycle(verb: LifecycleVerb, node: Environment): Promise<void> {
@@ -1536,11 +1566,14 @@ class EnvironmentVerbs {
     if (verb === 'kill' && !(await confirmVerb('kill', displayName(env)))) {
       return;
     }
+    if (verb === 'start') {
+      this.starts.startPressed(env);
+    }
     const outcome = await this.access.call((config) =>
       LIFECYCLE_ROUTES[verb](config, env.envId)
     );
-    if (verb === 'start' && outcome.outcome === 'ok') {
-      this.started(env);
+    if (verb === 'start') {
+      this.starts.startAnswered(env, outcome.outcome === 'ok');
     }
     this.report(env, verb, outcome);
   }
@@ -2122,7 +2155,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // The rows' own verbs. They act on the row that addresses them, so none of them is reachable
   // from the palette — the manifest hides each with a `when: false` entry.
-  const verbs = new EnvironmentVerbs(access, tree.fleet, (env) => tree.started(env));
+  const verbs = new EnvironmentVerbs(access, tree.fleet, tree);
   const sessionVerbs = new SessionVerbs(access, tree);
   const timerVerbs = new TimerVerbs(access, tree.fleet);
 
@@ -2155,7 +2188,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(SHOW_HIDDEN_LIST_COMMAND_ID, () => tree.showHidden(true)),
     vscode.commands.registerCommand(SHOW_DEFAULT_LIST_COMMAND_ID, () => tree.showHidden(false)),
     vscode.commands.registerCommand(OPEN_ENVIRONMENT_COMMAND_ID, () =>
-      runOpenEnvironment(tree.fleet, openActions)
+      runOpenEnvironment(tree.fleet, openActions, (envId) => tree.startPending(envId))
     ),
     vscode.commands.registerCommand(ENROLL_MACHINE_COMMAND_ID, () => access.enrollMachine()),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
@@ -2177,6 +2210,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(START_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
       verbs.lifecycle('start', node)
     ),
+    // The spinner a pending start shows in Start's place: the start is already with the
+    // controller, so there is nothing for a press to do.
+    vscode.commands.registerCommand(START_PENDING_COMMAND_ID, () => undefined),
     vscode.commands.registerCommand(RETRY_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
       verbs.lifecycle('retry', node)
     ),

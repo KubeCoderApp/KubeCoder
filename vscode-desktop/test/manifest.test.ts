@@ -42,6 +42,7 @@ import {
   SHOW_TUNNEL_ACTIONS_SETTING,
   UPDATE_MANIFEST_URL_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
+  START_PENDING_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
   TIMERS_VIEW_ID,
@@ -55,6 +56,7 @@ import {
   CREATE_SESSION_TOKEN,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
+  START_PENDING_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
   TUNNEL_OPEN_TOKEN,
   environmentContextValue,
@@ -160,6 +162,7 @@ const OPEN_VERBS = [
 const ROW_VERBS = [
   ...OPEN_VERBS,
   START_ENVIRONMENT_COMMAND_ID,
+  START_PENDING_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
@@ -275,6 +278,7 @@ test('contributes the title verbs, the credential commands and the row verbs', (
       CLEAR_CREDENTIAL_COMMAND_ID,
       ...OPEN_VERBS,
       START_ENVIRONMENT_COMMAND_ID,
+      START_PENDING_COMMAND_ID,
       RETRY_ENVIRONMENT_COMMAND_ID,
       STOP_ENVIRONMENT_COMMAND_ID,
       KILL_ENVIRONMENT_COMMAND_ID,
@@ -652,6 +656,11 @@ test('an environment row carries the lifecycle slot inline and the rest in the o
       group: 'inline@5',
     },
     {
+      command: START_PENDING_COMMAND_ID,
+      when: environmentRowWhen(START_PENDING_TOKEN),
+      group: 'inline@5',
+    },
+    {
       command: RETRY_ENVIRONMENT_COMMAND_ID,
       when: environmentRowWhen('retry'),
       group: 'inline@5',
@@ -909,13 +918,51 @@ test('the manifest matches a row value into the button set that status calls for
   ];
 
   for (const row of rows) {
-    const contextValue = environmentContextValue(environment({ status: row.status }), OPEN_ON);
+    const contextValue = environmentContextValue(
+      environment({ status: row.status }),
+      OPEN_ON,
+      false
+    );
     assert.deepStrictEqual(
       buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue),
       [...row.slot, ...row.menu],
       row.status + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
     );
   }
+});
+
+// A start this window sent and the controller has not answered: the spinner stands where Start
+// was and nothing else moves. On any status but `stopped` the slot carries no Start to replace.
+test('the manifest matches a pending start into the spinner in Start\'s place', () => {
+  assert.deepStrictEqual(
+    buttonsOn(
+      ENVIRONMENTS_VIEW_ID,
+      environmentContextValue(environment({ status: 'stopped' }), OPEN_ON, true)
+    ),
+    [
+      START_PENDING_COMMAND_ID,
+      RESET_ENVIRONMENT_COMMAND_ID,
+      DELETE_ENVIRONMENT_COMMAND_ID,
+      RENAME_ENVIRONMENT_COMMAND_ID,
+    ]
+  );
+  assert.deepStrictEqual(
+    buttonsOn(
+      ENVIRONMENTS_VIEW_ID,
+      environmentContextValue(environment({ status: 'starting' }), OPEN_ON, true)
+    ),
+    [KILL_ENVIRONMENT_COMMAND_ID, DELETE_ENVIRONMENT_COMMAND_ID, RENAME_ENVIRONMENT_COMMAND_ID]
+  );
+});
+
+// The spinner is the one inline button that is no verb: it reads as the start under way, and wears
+// the host's spinning icon.
+test('the pending start reads as starting and spins', () => {
+  const contributed = (manifest.contributes.commands || []).find(
+    (entry) => entry.command === START_PENDING_COMMAND_ID
+  );
+  assert.strictEqual(contributed && contributed.title, 'Starting Environment…');
+  assert.strictEqual(contributed && contributed.icon, '$(loading~spin)');
 });
 
 // R17/R18/R19/R22, matched by the host rather than compared to itself: the same table
@@ -982,7 +1029,7 @@ test('the manifest matches the open pairs the deployment and the settings allow'
   ];
 
   for (const row of cases) {
-    const contextValue = environmentContextValue(row.env, row.open);
+    const contextValue = environmentContextValue(row.env, row.open, false);
     assert.deepStrictEqual(
       buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue),
       [...row.buttons, ...tail],
@@ -1005,9 +1052,10 @@ test('the manifest matches no open button on a row that is not running', () => {
     },
   });
   const openOn = (status: EnvStatus): string[] =>
-    buttonsOn(ENVIRONMENTS_VIEW_ID, environmentContextValue(composed(status), OPEN_ON)).filter(
-      (command) => OPEN_VERBS.includes(command)
-    );
+    buttonsOn(
+      ENVIRONMENTS_VIEW_ID,
+      environmentContextValue(composed(status), OPEN_ON, false)
+    ).filter((command) => OPEN_VERBS.includes(command));
   const elsewhere: EnvStatus[] = [
     'provisioning',
     'starting',
@@ -1028,7 +1076,8 @@ test('the manifest matches no open button on a row that is not running', () => {
 test('a row with no share is matched by every clause but the Samba one', () => {
   const contextValue = environmentContextValue(
     environment({ capabilities: { ...environment().capabilities, samba: { enabled: false } } }),
-    OPEN_ON
+    OPEN_ON,
+    false
   );
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue), [
     STOP_ENVIRONMENT_COMMAND_ID,
@@ -1044,6 +1093,12 @@ test('no clause matches a token inside a longer word', () => {
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' restart'), [
     RESTART_ENVIRONMENT_COMMAND_ID,
   ]);
+  // The spinner's token starts with `start`: a Start clause matching inside it would draw the play
+  // button beside the spinner.
+  assert.deepStrictEqual(
+    buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' ' + START_PENDING_TOKEN),
+    [START_PENDING_COMMAND_ID]
+  );
   // The open tokens are camelCase pairs sharing a prefix, so each clause has to match its own
   // token alone: `sshNew` must not draw the arrow `sshHere` does. Since P3 no row emits one half
   // without the other, so these two values are probes rather than row shapes.
@@ -1074,7 +1129,8 @@ test('Open Environment is a palette command and no title action', () => {
 
 // D232 for the pick's second step, matched by the host: the verbs it offers on an environment are
 // exactly the buttons and menu entries the manifest's raw clauses draw on that environment's row,
-// in the row's order, each labelled with the title the row's tooltip or menu entry reads.
+// in the row's order, each labelled with the title the row's tooltip or menu entry reads. The one
+// button it leaves out is the spinner a pending start shows, which is no verb.
 test('the pick offers the verbs the host draws on the row, under their titles', () => {
   const titles = new Map(
     (manifest.contributes.commands || []).map((entry) => [entry.command, entry.title])
@@ -1108,15 +1164,25 @@ test('the pick offers the verbs the host draws on the row, under their titles', 
             samba: { enabled: samba },
           },
         };
-        const verbs = rowVerbs(env, open);
-        const name = status + (samba ? '' : ', no share') + ', ' + JSON.stringify(open);
-        assert.deepStrictEqual(
-          verbs.map((verb) => verb.command),
-          buttonsOn(ENVIRONMENTS_VIEW_ID, environmentContextValue(env, open)),
-          name
-        );
-        for (const verb of verbs) {
-          assert.strictEqual(verb.label, titles.get(verb.command), name + ': ' + verb.command);
+        for (const startPending of [false, true]) {
+          const verbs = rowVerbs(env, open, startPending);
+          const name =
+            status +
+            (samba ? '' : ', no share') +
+            (startPending ? ', start pending' : '') +
+            ', ' +
+            JSON.stringify(open);
+          assert.deepStrictEqual(
+            verbs.map((verb) => verb.command),
+            buttonsOn(
+              ENVIRONMENTS_VIEW_ID,
+              environmentContextValue(env, open, startPending)
+            ).filter((command) => command !== START_PENDING_COMMAND_ID),
+            name
+          );
+          for (const verb of verbs) {
+            assert.strictEqual(verb.label, titles.get(verb.command), name + ': ' + verb.command);
+          }
         }
       }
     }
@@ -1211,7 +1277,7 @@ test('the manifest matches the session buttons the attach gate allows', () => {
 // environment, a timer's reach neither and neither's reaches a timer, and none belongs to the
 // capacity panel.
 test('no button reaches another row kind or the capacity view', () => {
-  const environmentRow = environmentContextValue(environment(), OPEN_ON);
+  const environmentRow = environmentContextValue(environment(), OPEN_ON, false);
   const sessionRow = sessionContextValue(row(session(), false), true);
   const timerRow = timerContextValue(timer());
 
