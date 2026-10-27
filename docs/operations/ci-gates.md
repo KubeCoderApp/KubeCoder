@@ -5,14 +5,27 @@ one of them fails the build *before* anything is tagged or rolled, so a red `Kub
 never leaves a half-published image behind. Two more checks ride inside the image builds themselves.
 The pipeline around them is [deploy-operations.md](deploy-operations.md).
 
-`Validate contracts` runs first, alone. The other gates then run as **three lanes in parallel**, one
-per toolchain container, under one `Check components` stage: the Python workspace (`Lint (Python)`,
-`Test root`), the Go worker module (`Lint (worker)`, `Build worker`, `Test worker`,
-`Validate CLI reference`) and the two VS Code extensions (each one's suite, then its packaging).
-Within a lane the stages run in order; the image builds start once all three lanes are done. Running
-them side by side is safe only because **no lane reads a file another lane writes**: a gate that
-starts sharing a file across lanes moves ahead of them, as `Validate contracts` did, or into the
-same lane. A red lane does not abort the other two, so one build reports every gate.
+## Lint, then Test root — the linters and the Python suite
+
+```
+uv sync --all-packages --frozen
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+```
+
+`Lint` also runs the Go worker module's two, `gofmt -l .`, which must print nothing, and
+`go vet ./...`. `Test root` then runs the Python suite, `uv run --no-sync pytest -n 4`, in the
+environment `Lint` synced.
+
+`--all-packages` is load-bearing: the workspace root is `package = false`, so a plain `uv sync`
+installs only the root dev group (pytest/ruff) and none of the members or their dependencies.
+`--no-sync` on each `uv run` keeps that full environment — a re-sync would prune it back
+([uv-workspace.md](../conventions/uv-workspace.md)).
+
+**The suite runs on four pytest-xdist workers**, here and in the root project's `kc project test`,
+so a test must not depend on running alone in its process or after another test. Four is where the
+gain flattens on a dev environment's cores — 142 s serially, 65 s on four workers, 57 s on eight —
+and the Jenkins node's slower cores are shared with other builds.
 
 ## Validate contracts — the generated projections must be committed
 
@@ -27,7 +40,6 @@ projection, emitted byte-identically into both (D223,
 run writes the Python side of all three; the gate re-emits, re-derives and fails on any difference:
 
 ```
-uv sync --all-packages --frozen
 uv run --no-sync python -m tools.contracts_codegen
 npm --prefix vscode-extension ci
 npm --prefix vscode-extension run typecheck
@@ -45,11 +57,6 @@ go vet ./internal/contracts/... && go test ./internal/contracts/...
 `diff`'s exit code is the whole signal. Composing the re-emit with it is what makes the check
 transitive — the generator reads the freshly emitted schema, so a Python model change whose
 `contracts_gen.go` was never regenerated fails here.
-
-**It runs alone, ahead of the lanes**, because the re-emit rewrites in place files all three lanes
-read: the root suite's drift mirror, the Go contracts package and both extensions' compiles. A lane
-started beside it could read a half-written file. The `uv sync` at its head is the Python lane's
-environment too.
 
 **This gate's `tsc` steps compile the just-emitted declarations**, not the committed copies, because
 the re-emit ran first in the same container — so regeneration and compile-proof go red together,
@@ -87,26 +94,6 @@ never reaches a field name — a changed type, an `omitempty` tag, an enum value
 and bounces here instead. **After a contracts change inside either closure, regenerate and commit
 before pushing**: reproduce the commands above locally first.
 
-## Lint (Python), then Test root — the linters and the Python suite
-
-```
-uv run --no-sync ruff check .
-uv run --no-sync ruff format --check .
-uv run --no-sync pytest -n 4
-```
-
-All three run in the environment `Validate contracts` synced with `uv sync --all-packages --frozen`.
-`--all-packages` is load-bearing: the workspace root is `package = false`, so a plain `uv sync`
-installs only the root dev group (pytest/ruff) and none of the members or their dependencies.
-`--no-sync` on each `uv run` keeps that full environment — a re-sync would prune it back
-([uv-workspace.md](../conventions/uv-workspace.md)).
-
-**The suite runs on four pytest-xdist workers**, here and in the root project's `kc project test`,
-so a test must not depend on running alone in its process or after another test. Four is where the
-gain flattens — in a dev environment the suite took 142 s serially, 65 s on four workers and 57 s on
-eight — and each worker takes a core from the node the pod shares with the worker lane's
-`go test -race` and with other builds.
-
 ## Test vscode-extension, then build extension.vsix
 
 `npm --prefix vscode-extension test`, then `worker/scripts/package-extension.sh 0.0.${BUILD_NUMBER}`
@@ -139,11 +126,10 @@ nginx root, where the pod ingress routes `/desktop/`. A Jenkins workspace persis
 so packaging afterwards would publish the *previous* build's artifacts rather than failing — which
 is why the ordering is stated at the stage and not left to the stage list.
 
-## Lint, build and test the whole Go worker module
+## Build and test the whole Go worker module
 
-`Lint (worker)` runs `gofmt -l .`, which must print nothing, and `go vet ./...`. `Build worker` then
-runs `go build ./...`, and `Test worker` runs `tmux -V` and `go test -race ./...`. The whole lane runs
-under `GOFLAGS=-buildvcs=false`, set once on its `Check worker` stage.
+`Build worker` runs `go build ./...`, then `Test worker` runs `tmux -V` and `go test -race ./...`, both
+under `GOFLAGS=-buildvcs=false`, as are `Lint`'s `gofmt -l .` and `go vet ./...`.
 
 tmux is a **test dependency** of `Test worker`, not a convenience: several of the worker's packages
 drive a real tmux binary and carry no skip guard, so a stage whose container cannot run one fails the

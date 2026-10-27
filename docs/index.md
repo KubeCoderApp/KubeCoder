@@ -180,8 +180,7 @@ Code and product conventions:
   Application and branch each syncs, what the stage-derived ZFS dataset (D180) actually changes, and
   what they share.
 - [operations/ci-gates.md](operations/ci-gates.md) — the gates `Build-Main` runs before it builds any
-  image, `Validate contracts` and then three lanes in parallel, plus the two that ride inside the
-  image builds.
+  image, plus the two that ride inside the image builds.
 - [operations/deploy-hazards.md](operations/deploy-hazards.md) — the five recurring deploy failure
   modes and the one change that does not stick: the strict config-key coupling in both directions,
   the rollout skew window between independently-rolling Deployments, the half-landed pair of app
