@@ -50,8 +50,12 @@ services: []
 tools:
   # The uv workspace — controller, bot, mcp-server, packages/kubecoder-contracts,
   # the tools/ contracts-codegen suite and the manual's MkDocs group. The dev
-  # container has no uv.
+  # container has no uv. The catalog's 1Gi is too little for the suite under
+  # pytest-xdist: two workers peak near 900Mi, and eight were OOM-killed.
   - use: python
+    resources:
+      limits:
+        memory: 6Gi
   # The worker: a standalone Go module outside the uv workspace.
   - use: go
   # The two VS Code extensions — the in-pod session-restore one and the desktop one:
