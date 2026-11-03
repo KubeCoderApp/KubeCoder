@@ -56,8 +56,8 @@ subset misses reds instead of quietly leaving `kc env describe`
 ([capabilities-inventory.md](../../packages/kubecoder-contracts/docs/capabilities-inventory.md)).
 The catalog subset's json tags double as `kc catalog --output=json`'s render shape, deliberately
 mirroring the controller's projection verbatim — which is why a service and a toolchain decode into
-**two** shapes rather than one shared entry: only the toolchain carries the memory limit and the
-home overlays, only the service carries `mountWork`, and a verbatim mirror cannot emit a key the
+**two** shapes rather than one shared entry: only the toolchain carries the home overlays, only the
+service carries `mountWork`, and a verbatim mirror cannot emit a key the
 controller does not. Claude Code's own per-process status file is read the same way — a four-field
 subset (the session id, the status and the file's two timestamps) that ignores everything else, so a
 `claude` release adding keys cannot break the parse

@@ -24,14 +24,18 @@ a native sidecar, and k8s holds each init container until the preceding one repo
 
 A catalog `ServiceConfig.container` is a raw Kubernetes container spec. The composer copies it,
 defaults `name` to the catalog key, sets `restartPolicy: Always`, and composes onto it only what it
-owns ([catalogs.md](../config/catalogs.md)):
+owns ([catalogs.md](../config/catalogs.md)) and what the manifest entry asks:
 
 - **mounts**, after any `volumeMounts` the catalog spec declares: `/work` read-write and each shared
   repo's overmount inside it when the entry sets `mountWork` (D289, below), then the data mount when
   the entry declares a `dataPath` ([mounts.md](mounts.md));
 - **env**: `KUBECODER_ENVIRONMENT_ID` first, then the container's authored `env`, then one
   `secretKeyRef` env var per entry in the catalog entry's own `secrets` map (D196) — so authoring
-  order is preserved.
+  order is preserved;
+- **resources**, where the manifest entry is a `{use:}` selector that sets its own: laid over the
+  catalog's, `limits` and `requests` merged key by key and any other key replaced, into a new dict —
+  the catalog's block is shared by every env and is never written to. An entry that sets none — a
+  bare name always — keeps the catalog's block.
 
 A service sidecar gets **none** of the tool parity below but the `/work` mount `mountWork` adds — no
 home stack, no `HOME`, no token and no other member of the `KUBECODER_*` block, no `envFrom`, no
@@ -73,9 +77,8 @@ check, the Service ports, the activation map, the instruction sections.
   when present. Its required `resources.limits.memory` is enforced at the contract layer, so it
   passes through verbatim.
 - A **selected toolchain** composes like a service sidecar — copy the catalog's raw `container` dict,
-  overwrite `name`, set `restartPolicy: Always`. A selector that sets its own `resources` has it laid
-  over the catalog's, `limits` and `requests` merged key by key, into a new dict — the catalog's
-  block is shared by every env and is never written to.
+  overwrite `name`, lay a selector's own `resources` over the catalog's the same way, set
+  `restartPolicy: Always`.
 
 Both forms carry the deployment's sandbox AppArmor profile where it names one, merged into any
 `securityContext` a toolchain authored

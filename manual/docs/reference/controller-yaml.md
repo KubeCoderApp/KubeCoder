@@ -218,8 +218,8 @@ Two things around this are easy to get wrong:
     does — and that environment then keeps its old pod, and everything in it, until you rebuild it
     yourself.
 - **Editing this file is a deployment-wide act.** There is no per-environment scope. Changing a
-  service's memory limit changes it for every environment that selects that service, on the next
-  deploy.
+  service's memory limit changes it for every environment that selects that service without setting
+  its own [`resources`](config-yaml.md#services) on that entry, on the next deploy.
 
 ## An annotated example
 
@@ -600,6 +600,12 @@ none to select.
 | `description` | a short catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
 | `instructions` | free text describing the service to the agent. Default: `""` |
 
+**A service's memory limit is a default.** [`kc catalog`](cli/kc-catalog.md) prints it on the
+service's entry, read from `container`'s `resources.limits.memory`, and that is the limit every
+environment selecting the service runs under — unless its repository's
+[`services:`](config-yaml.md#services) entry sets its own `resources`, which raises or lowers it for
+that environment alone.
+
 **`secrets` is how a service gets credentials of its own.** Each entry maps an environment-variable
 name to a key of the deployment's [secret catalog](#what-this-file-defines-and-what-selects-it), and
 the controller hands the sidecar that variable **by reference** — the pod spec names the catalog
@@ -697,12 +703,11 @@ not thereby a service or a profile.
 
 Like `services`, the block is **optional** and defaults to empty.
 
-**A toolchain shows more in the catalog than a service does.** Beside the name, description and
-ports every entry carries, [`kc catalog`](cli/kc-catalog.md) prints a toolchain's **memory limit**
-and the **home overlays** it declares — the two things whoever writes a repository's `tools:` entry
-weighs before selecting it: how much memory the sidecar will run in, and which persistent home
-directories they therefore need not declare themselves. Neither is a credential, which is why the
-open catalog route carries them.
+**A toolchain shows one thing more in the catalog than a service does.** Beside the name,
+description, ports and **memory limit** every entry carries, [`kc catalog`](cli/kc-catalog.md)
+prints the **home overlays** a toolchain declares — the persistent home directories whoever writes a
+repository's `tools:` entry therefore need not declare themselves. Neither a memory limit nor a home
+directory is a credential, which is why the open catalog route carries them.
 
 | Key | Meaning |
 | --- | --- |

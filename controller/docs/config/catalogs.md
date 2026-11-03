@@ -68,7 +68,7 @@ turn into a per-environment bring-up failure, while the catalog is live where th
 — checking the key here would turn an operator's key removal into a controller that will not boot.
 
 Nothing about a service's secret declarations reaches `GET /catalog`: `CatalogServiceView` carries
-`name`/`description`/`ports` and `mountWork` only (D182, D183).
+`name`/`description`/`ports`, `memoryLimit` and `mountWork` only (D182, D183).
 
 ## Toolchains and the manifest's `{use:}` selector (D115)
 
@@ -83,12 +83,13 @@ an inline `ManifestTool`, which is a repo-private one-off.
 per [home-and-overlays.md](../kubernetes/home-and-overlays.md). `ports` reuse `ServicePort`,
 resolved the same way, for the rare toolchain that listens.
 
-`GET /catalog` publishes `homeOverlays` and the container's `resources.limits.memory` on a toolchain
-entry, beside the name, description and ports a service carries too: both are what a repo author
-weighs before writing a `{use:}` selector — what the entry already supplies, so the repo need not
-declare the path itself, and the ceiling the sidecar will run under. Neither is a credential or an
-internal layout, so D182's exclusion list is unmoved, and neither reaches `CatalogServiceView`: both
-facts are the toolchain's, as a service's `mountWork` is the service's.
+`GET /catalog` publishes the container's `resources.limits.memory` on every service and toolchain
+entry, and `homeOverlays` on a toolchain's alone: both are what a repo author weighs before writing a
+`{use:}` selector — the ceiling the sidecar will run under unless the selector sets its own
+`resources` ([sidecars.md](../kubernetes/sidecars.md)), and what the entry already supplies, so the
+repo need not declare the path itself. Neither is a credential or an internal layout, so D182's
+exclusion list is unmoved; `homeOverlays` is the toolchain's, as a service's `mountWork` is the
+service's.
 
 Its `container` is a raw k8s spec like a service's, with one carve-out: **a toolchain may not declare
 `command` or `args`.** The composer authors every tool sidecar's command itself — the exec daemon

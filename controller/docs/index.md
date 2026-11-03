@@ -270,8 +270,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   alone on a service sidecar, and the trust boundary that draws.
 - [kubernetes/sidecars.md](kubernetes/sidecars.md) — sidecar composition and the init order: service
   sidecars as raw container YAML (D029) and what is composed onto them — `/work` for a `mountWork`
-  service, the env id on every one (D289) — the two tool-sidecar authoring forms (D078/D115) and the
-  controller-authored exec-daemon command neither of them declares, tool-container parity (D117),
+  service, the env id on every one (D289), a selector's own `resources` laid over the catalog's — the
+  two tool-sidecar authoring forms (D078/D115) and the controller-authored exec-daemon command
+  neither of them declares, tool-container parity (D117),
   the samba sidecar, and the image-builder sidecar (D199) — its two-key gate, its two-mount set and
   the `workingDir` pin that survives `--cleanup`.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets

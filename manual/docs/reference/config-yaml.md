@@ -116,6 +116,9 @@ services:
   - <service-name>          # bare name: run it, expose nothing
   - use: <other-service>    # selector form: run it AND publish these ports on the env's address
     expose: [9000]
+    resources:              # optional: override the catalog's limits; must carry limits.memory
+      limits:
+        memory: 2Gi
 
 # Tool sidecars you can reach with `kc cexec <name> <command>`.
 tools:
@@ -436,11 +439,21 @@ that run **as sidecars in your pod**, reachable on `localhost`. Two forms, mixab
 services:
   - <service-name>        # bare name
   - use: <other-service>  # selector form
-    expose: [9000]        # publish these of its ports on the environment's own address
+    expose: [9000]        # optional: publish these of its ports on the environment's own address
+    resources:            # optional: override the catalog's resources for this environment
+      limits:
+        memory: 2Gi
 ```
 
 `expose` is what makes a service port reachable from **outside** the pod, on the environment's
 address. Inside the pod, a service is on `localhost` whether it is exposed or not.
+
+`resources` is optional, and only the selector form carries it. Absent, the service runs under the
+catalog's resources — `kc catalog` shows its memory limit. Set, it must carry `limits.memory`, and
+it is laid over the catalog's block key by key within `limits` and `requests`: what you write wins,
+and what you leave out (a catalog CPU limit, say) keeps the catalog value. It can lower a limit as
+well as raise one. Use it when this repository asks more of a service than its default allows —
+without changing the default for every other environment.
 
 The names come from the deployment's [catalog](#names-that-come-from-the-catalog), and [`kc
 catalog`](cli/kc-catalog.md) lists them. Where the catalog gives a service a data folder, that data
@@ -455,8 +468,8 @@ see [a key the catalog is missing](#a-key-the-catalog-is-missing).
 
 Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the
 same service — is rejected when the file is parsed. Each `expose` port number must be between **1
-and 65535**. **Takes effect on the next restart** — both adding/removing a service and changing its
-`expose` list.
+and 65535**. **Takes effect on the next restart** — adding or removing a service, and changing its
+`expose` or `resources`.
 
 ### `tools`
 
@@ -996,8 +1009,8 @@ The file is rejected in two places. Start here:
   file. There is no key that is silently ignored.
 - A tool `name` and a port `name` must be DNS labels; port names must be unique among ports; tool
   names must be unique among tools and must not collide with a service name.
-- An inline tool **must** declare `resources`, carrying `limits.memory`; a `use:` selector that
-  declares `resources` must carry `limits.memory` too.
+- An inline tool **must** declare `resources`, carrying `limits.memory`; a `tools:` or `services:`
+  `use:` selector that declares `resources` must carry `limits.memory` too.
 - An [`env`](#env) entry's `name` must be a well-formed environment-variable name (a letter or `_`,
   then letters, digits and `_`), must not be one the platform owns (anything starting `KUBECODER_`,
   or one of the exact names `HOME`, `PATH`, `TZ`, `GH_TOKEN`, `VSCODE_CLI_DATA_DIR`,
