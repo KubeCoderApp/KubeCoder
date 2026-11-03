@@ -87,6 +87,7 @@ from kubecoder_contracts import (
     ManifestCapabilities,
     ManifestTool,
     PortType,
+    ServiceSelector,
     ToolchainSelector,
     WorkerCodeTunnel,
     WorkerEnvConfig,
@@ -1401,8 +1402,10 @@ class PodComposer:
         # read in _volumes/_dev_mounts, so neither ever sees an unparseable url.
         validate_shared_repos(manifest, self._config)
         init_containers = [
-            self._service_sidecar(env_id, manifest, name)
-            for name, _ in normalized_services(manifest)
+            self._service_sidecar(env_id, manifest, entry.use, entry.resources)
+            if isinstance(entry, ServiceSelector)
+            else self._service_sidecar(env_id, manifest, entry, None)
+            for entry in manifest.services
         ]
         for entry in manifest.tools:
             if isinstance(entry, ToolchainSelector):
@@ -2074,16 +2077,25 @@ class PodComposer:
             ],
         }
 
-    def _service_sidecar(self, env_id: str, manifest: Manifest, name: str) -> dict[str, Any]:
+    def _service_sidecar(
+        self,
+        env_id: str,
+        manifest: Manifest,
+        name: str,
+        resources: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         """A selected catalog service as a native sidecar: the raw catalog ``container`` kept
         verbatim but for what is composed onto it — ``/work`` when the entry sets ``mountWork``,
         its data mount, ``KUBECODER_ENVIRONMENT_ID`` and its declared catalog secrets. Nothing else
         of tool parity: no home stack, ``HOME``, token, ``envFrom``, shared ``/tmp``/``/run/user``,
-        ``/run/kubecoder``, ``/dev/shm`` or exec daemon. Inherits the pod-level uid unless the
-        catalog container sets its own ``securityContext``."""
+        ``/run/kubecoder``, ``/dev/shm`` or exec daemon. A selector's own ``resources`` is laid
+        over the catalog's as a toolchain selector's is (:func:`_overlay_resources`). Inherits the
+        pod-level uid unless the catalog container sets its own ``securityContext``."""
         service = self._config.services[name]
         container = dict(service.container)
         container.setdefault("name", name)
+        if resources is not None:
+            container["resources"] = _overlay_resources(container.get("resources"), resources)
         container["restartPolicy"] = "Always"  # native sidecar
         mounts = list(container.get("volumeMounts") or [])
         if service.mount_work:

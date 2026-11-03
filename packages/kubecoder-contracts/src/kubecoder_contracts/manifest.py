@@ -218,6 +218,9 @@ class ExtraRepo(ManifestBase):
 class ServiceSelector(ManifestBase):
     use: str  # catalog service name
     expose: list[int] = Field(default_factory=list)  # ports opted into the LB Service
+    # The `ToolchainSelector.resources` override, under the same rules: laid over the catalog
+    # container's, `limits` and `requests` key by key; absent (None) keeps the catalog's block.
+    resources: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _validate_expose(self) -> ServiceSelector:
@@ -225,6 +228,8 @@ class ServiceSelector(ManifestBase):
         # admission unless it is rejected here (D134).
         for port in self.expose:
             _reject_port_out_of_range(port, f"service {self.use!r} exposed port")
+        if self.resources is not None:
+            _require_memory_limit(self.resources, f"service {self.use!r}")
         return self
 
 
@@ -232,7 +237,7 @@ class ToolchainSelector(ManifestBase):
     """Selects a curated catalog toolchain by name, mirroring `ServiceSelector` (slice 054).
 
     A `tools` entry may be this selector instead of an inline `ManifestTool`. Like the service
-    selector it carries `use` + `expose`, plus an optional `resources` override; the catalog (the
+    selector it carries `use`, `expose` and an optional `resources` override; the catalog (the
     toolchain's container/overlays) is the controller's config. The effective container name is
     `use` (it becomes a pod container name like an inline tool's `name`). `use` is a bare `str`
     with NO DNS-1123/format validation — mirroring `ServiceSelector`, an unknown/invalid `use` is

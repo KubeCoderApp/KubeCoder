@@ -1453,6 +1453,44 @@ def test_manifest_toolchain_selector_resources_requires_memory_limit(
     assert "limits.memory" in msg
 
 
+def test_manifest_service_selector_resources_default_none_and_parse() -> None:
+    # Slice 252: `resources` is optional on a service selector, as on a toolchain selector — absent
+    # keeps None (the catalog's block); a set block parses, with or without `expose`, and
+    # round-trips. A bare-string entry stays a string.
+    bare = Manifest.model_validate({"services": [{"use": "postgres"}]}).services[0]
+    assert isinstance(bare, ServiceSelector)
+    assert bare.resources is None
+    raw = {
+        "services": [
+            "minio",
+            {"use": "postgres", "resources": {"limits": {"memory": "4Gi"}}},
+        ]
+    }
+    manifest = Manifest.model_validate(raw)
+    assert manifest.services[0] == "minio"
+    selector = manifest.services[1]
+    assert isinstance(selector, ServiceSelector)
+    assert selector.resources == {"limits": {"memory": "4Gi"}}
+    assert selector.expose == []
+    assert Manifest.model_validate(manifest.model_dump(by_alias=True)) == manifest
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [{}, {"limits": {"cpu": "2"}}, {"limits": {"memory": " "}}, {"requests": {"memory": "1Gi"}}],
+)
+def test_manifest_service_selector_resources_requires_memory_limit(
+    resources: dict[str, object],
+) -> None:
+    # Slice 252: a service selector that sets `resources` must carry limits.memory, the rule a
+    # toolchain selector's carries, the error naming the service.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"services": [{"use": "postgres", "resources": resources}]})
+    msg = str(exc.value)
+    assert "service 'postgres'" in msg
+    assert "limits.memory" in msg
+
+
 def test_manifest_inline_dict_parses_as_tool() -> None:
     # Task 1/Task 3: discrimination is decisive — an inline {name, image, resources} dict parses
     # as a ManifestTool, never as a ToolchainSelector.

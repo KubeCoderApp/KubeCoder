@@ -1902,6 +1902,93 @@ def test_toolchain_selector_resources_may_lower_the_catalog_limit() -> None:
     assert _toolchain_inits(composed)["esp-idf"]["resources"]["limits"] == {"memory": "512Mi"}
 
 
+def test_service_selector_resources_overlay_catalog_key_by_key() -> None:
+    # Slice 252: a service selector's `resources` is laid over the catalog container's as a
+    # toolchain selector's is — limits.memory is the selector's, a catalog cpu limit the selector
+    # leaves out survives, a limits-only memory books a 0 request (D124) beside an explicit cpu one.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["postgres"]["container"]["resources"] = {
+        "limits": {"memory": "1Gi", "cpu": "2"}
+    }
+    selector = {
+        "use": "postgres",
+        "resources": {"limits": {"memory": "4Gi"}, "requests": {"cpu": "1"}},
+    }
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "services": [selector]}, config_dict=config_dict
+    )
+    assert _sidecar(composed, "postgres")["resources"] == {
+        "limits": {"memory": "4Gi", "cpu": "2"},
+        "requests": {"cpu": "1", "memory": "0"},
+    }
+
+
+def test_service_selector_resources_explicit_memory_request_rides_through() -> None:
+    # Slice 252: an override's explicit requests.memory reaches the pod spec as written (D124).
+    selector = {
+        "use": "postgres",
+        "resources": {"limits": {"memory": "2Gi"}, "requests": {"memory": "1Gi"}},
+    }
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "services": [selector]})
+    assert _sidecar(composed, "postgres")["resources"] == {
+        "limits": {"memory": "2Gi"},
+        "requests": {"memory": "1Gi"},
+    }
+
+
+def test_service_selector_resources_may_lower_the_catalog_limit() -> None:
+    # Slice 252: the override is unbounded, like a toolchain selector's — lowering is allowed too.
+    selector = {"use": "postgres", "resources": {"limits": {"memory": "256Mi"}}}
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "services": [selector]})
+    assert _sidecar(composed, "postgres")["resources"] == {
+        "limits": {"memory": "256Mi"},
+        "requests": {"memory": "0"},
+    }
+
+
+def test_service_selector_resources_leave_the_shared_catalog_block_untouched() -> None:
+    # Slice 252 (D029): one composer composes every env from one catalog, so an env's override is
+    # laid into new dicts — the next env selecting the same service, with no override, composes
+    # under the catalog's resources.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+
+    def postgres_resources(services: list) -> dict:
+        composed = composer.compose(
+            ENV_ID,
+            "pvginkel/DesignAssistant",
+            Manifest.model_validate({**SAMPLE_MANIFEST, "services": services}),
+            "control-tok",
+            f"{ENV_ID}.self-tok",
+            None,
+            catalog_names=composer.catalog_names(),
+        )
+        return _sidecar(composed, "postgres")["resources"]
+
+    override = {"limits": {"memory": "4Gi"}, "requests": {"memory": "2Gi"}}
+    assert postgres_resources([{"use": "postgres", "resources": override}]) == override
+    assert postgres_resources(["postgres"]) == {
+        "limits": {"memory": "1Gi"},
+        "requests": {"memory": "0"},
+    }
+    assert config.services["postgres"].container["resources"] == {"limits": {"memory": "1Gi"}}
+
+
+def test_service_selector_resources_change_nothing_but_that_sidecars_resources() -> None:
+    # Slice 252: the override reaches the service's sidecar alone — the env's other containers,
+    # its volumes, its Services and its env file compose exactly as without it.
+    override = {"limits": {"memory": "2Gi"}}
+    services = [{"use": "minio", "expose": [9000], "resources": override}, "postgres"]
+    plain = _compose_manifest(SAMPLE_MANIFEST)
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "services": services})
+    assert _sidecar(composed, "minio")["resources"] == {
+        "limits": {"memory": "2Gi"},
+        "requests": {"memory": "256Mi"},
+    }
+    _sidecar(composed, "minio")["resources"] = _sidecar(plain, "minio")["resources"]
+    assert composed == plain
+
+
 def test_toolchain_and_inline_converge_on_parity_stack() -> None:
     # TS-POD-17 (CT-03/RE-01): the inline-tool sidecar and the toolchain sidecar converge on the
     # SAME mount set (the shared parity helper) — work + the home stack + shared /tmp + /run/user.
