@@ -119,8 +119,8 @@ func serviceEntries(services []controllerclient.CatalogService) []entry {
 // toolchainEntries projects the catalog's toolchains onto the block shape: a service's ports and memory
 // ceiling plus the home paths the entry already supplies, so selecting it is a decision the catalog
 // answers on its own. The memory-limit row is unconditional — the controller always carries the
-// limit — while a toolchain supplying no home overlay renders no overlay row. The overlay row is folded: unlike a ports list or a Kubernetes quantity, a list of
-// authored paths has no width bound.
+// limit — while a toolchain supplying no home overlay renders no overlay row. The overlay row is
+// folded: unlike a ports list or a Kubernetes quantity, a list of authored paths has no width bound.
 func toolchainEntries(toolchains []controllerclient.CatalogToolchain) []entry {
 	entries := make([]entry, 0, len(toolchains))
 	for _, t := range toolchains {

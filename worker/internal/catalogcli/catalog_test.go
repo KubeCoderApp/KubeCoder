@@ -398,8 +398,8 @@ func entryBlock(t *testing.T, rendered, name string) []string {
 
 // R1a/R1b: an entry is a stacked block, not a row — `  <name>` / `    <description>` /
 // `    ports: …`, the shape `kc env describe`'s `tools & services` prints, with the ports on a row of
-// their own rather than trailing the description. A service's block ends on its sidecar's memory limit
-// (slice 252), the row a toolchain's block has.
+// their own rather than trailing the description. A service's block carries its sidecar's memory
+// limit (slice 252), the row a toolchain's block has.
 func TestCatalogEntryIsAStackedBlock(t *testing.T) {
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
 	d, out, _ := newDeps(fc)
