@@ -1436,10 +1436,9 @@ class PodComposer:
         containers = [
             self._dev_container(env_id, manifest, profile, name, kubeconfigs, deployment_secrets)
         ]
-        # The ONE seam every container builder converges on (six of them, four of which never write
-        # a ``resources`` key themselves — it rides in from the config/contract raw dict). Zeroing
-        # here rather than per-builder means no builder can ship a request-booking container by
-        # omission: a memory limit with no explicit request books 0 (D124), always.
+        # The ONE seam every container builder converges on. Zeroing here rather than per-builder
+        # means no builder can ship a request-booking container by omission: a memory limit with
+        # no explicit request books 0 (D124), always.
         for container in (*init_containers, *containers):
             _zero_memory_request(container)
         # Every container but an inline tool runs a facility image (D274), and container names are
