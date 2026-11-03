@@ -369,17 +369,18 @@ def test_catalog_is_open_even_with_invalid_token(
 def test_catalog_payload_is_the_curated_config_read_in_config_order(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # A service carries name/description/ports and NOTHING else; a toolchain carries those plus its
-    # memory ceiling and home overlays. Config-file order throughout; a populated description flows
-    # config → endpoint (the controller half of CT-17); profiles are names in config order; the
-    # top-level shape is exactly the four composite lists and the deployment-wide secrets map.
+    # A service carries name/description/ports, its memory ceiling and its /work flag and NOTHING
+    # else; a toolchain carries the first four plus its home overlays. Config-file order throughout;
+    # a populated description flows config → endpoint (the controller half of CT-17); profiles are
+    # names in config order; the top-level shape is exactly the four composite lists and the
+    # deployment-wide secrets map.
     client, _ = _catalog_client(_catalog_config(), settings, metadata_store)
     body = client.get("/catalog").json()
 
     assert set(body) == {"services", "toolchains", "secrets", "deploymentSecrets", "profiles"}
     assert [s["name"] for s in body["services"]] == ["postgres", "minio"]  # config order
     postgres, minio = body["services"]
-    assert set(postgres) == {"name", "description", "ports", "mountWork"}
+    assert set(postgres) == {"name", "description", "ports", "memoryLimit", "mountWork"}
     assert postgres["description"] == "Postgres 16 relational database."
     assert postgres["ports"] == [{"port": 5432, "type": "tcp/udp"}]  # D084 tcp/udp domain
     assert minio["description"] == "MinIO S3-compatible object store."
@@ -420,6 +421,19 @@ def test_catalog_toolchain_carries_its_memory_ceiling_and_home_overlays(
     assert go["homeOverlays"] == []
 
 
+def test_catalog_service_carries_its_memory_ceiling(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 252 (ruling D1): each service carries its sidecar's catalog limit — the default a
+    # services `use:` entry's own `resources` lays over — read from the SERVICE container (postgres
+    # 1Gi, minio 512Mi), never the dev profile's (8Gi); minio's explicit request does not stand in.
+    client, _ = _catalog_client(_catalog_config(), settings, metadata_store)
+
+    postgres, minio = client.get("/catalog").json()["services"]
+    assert postgres["memoryLimit"] == "1Gi"
+    assert minio["memoryLimit"] == "512Mi"
+
+
 def test_catalog_says_which_services_mount_work(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -439,9 +453,9 @@ def test_catalog_says_which_services_mount_work(
 def test_catalog_never_shows_a_service_its_declared_secrets(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # D182/D183: CatalogServiceView is name/description/ports/mountWork, and slice 135's `secrets`
-    # field does NOT join it — /catalog is unauthenticated, so neither the env-var names a service
-    # needs nor the catalog keys behind them may leak through it.
+    # D182/D183: CatalogServiceView is name/description/ports/memoryLimit/mountWork, and slice 135's
+    # `secrets` field does NOT join it — /catalog is unauthenticated, so neither the env-var names a
+    # service needs nor the catalog keys behind them may leak through it.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["services"]["gitproxy"] = copy.deepcopy(SECRET_SERVICE_BLOCK)
     client, _ = _catalog_client(
@@ -451,7 +465,7 @@ def test_catalog_never_shows_a_service_its_declared_secrets(
     body = client.get("/catalog").json()
 
     gitproxy = next(s for s in body["services"] if s["name"] == "gitproxy")
-    assert set(gitproxy) == {"name", "description", "ports", "mountWork"}
+    assert set(gitproxy) == {"name", "description", "ports", "memoryLimit", "mountWork"}
     # Not just the key set: neither the env-var name nor the catalog key appears anywhere in the
     # services section. (`github-rw` DOES appear under `secrets` — that list is the live catalog's
     # own key set, which the route has always served.)

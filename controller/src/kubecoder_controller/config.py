@@ -1035,10 +1035,11 @@ def profile_memory_limit(profile: ProfileConfig) -> str:
     return limit
 
 
-def toolchain_memory_limit(toolchain: ToolchainConfig) -> str:
-    """The toolchain sidecar's memory limit, published on `GET /catalog`. Presence is
-    guaranteed by the startup assertion, so this never returns None for a loaded config."""
-    limit = container_memory_limit(toolchain.container)
+def sidecar_memory_limit(entry: ServiceConfig | ToolchainConfig) -> str:
+    """A catalog service's or toolchain's sidecar memory limit, published on `GET /catalog`.
+    Presence is guaranteed by the startup assertion, so this never returns None for a loaded
+    config."""
+    limit = container_memory_limit(entry.container)
     assert limit is not None  # enforced by assert_memory_limits at load
     return limit
 

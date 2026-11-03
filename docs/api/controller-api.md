@@ -2075,11 +2075,12 @@ this route also lists.
     { "name": "postgres",                                  // config `services:` map key (D029)
       "description": "Postgres 16 relational database.",   // operator-facing blurb (D183); "" until the chart sets it
       "ports": [ { "port": 5432, "type": "tcp/udp" } ],    // L4 type ∈ http|https|tcp|udp|tcp/udp (D084)
+      "memoryLimit": "1Gi",                                // the sidecar's resources.limits.memory; always present
       "mountWork": false }                                 // its sidecar mounts the env's /work; always present
   ],
   "toolchains": [
     { "name": "esp-idf",                                   // config `toolchains:` map key (D115)
-      "description": "ESP-IDF firmware toolchain.",        // a service's name, description and ports, plus two
+      "description": "ESP-IDF firmware toolchain.",        // a service's name, description, ports and memoryLimit, plus one
       "ports": [ { "port": 8080, "type": "tcp" } ],
       "memoryLimit": "2Gi",                                // the sidecar's resources.limits.memory; always present
       "homeOverlays": [ ".espressif" ] }                   // env-wide persistent home paths it provides (D115)
@@ -2095,17 +2096,18 @@ this route also lists.
 holds the set); it carries **no** auth dependency, so it answers `200` with no bearer and with an
 invalid one. The in-pod `kc catalog` reads it token-less to author `config.yaml`. Nothing in the
 payload is a credential — names (catalog keys and env-var names among them), one-line descriptions,
-ports, whether a service mounts `/work`, and a toolchain's memory ceiling and home paths ([D182](../../../KubeCoderSpecs/decisions.md#d182)); the controller Service is published
+ports, each entry's memory ceiling, whether a service mounts `/work`, and a toolchain's home paths ([D182](../../../KubeCoderSpecs/decisions.md#d182)); the controller Service is published
 LAN-only (`isPublic: false`).
 
 - **Services / toolchains / profiles** are a **pure read of the mounted controller config**
   ([D058](../../../KubeCoderSpecs/decisions.md#d058)), emitted in config-file order. Per service:
-  `name`, `description`, `ports` and `mountWork` — the entry's own `mountWork`, `false` where it is
-  unset: whether the service's sidecar mounts the environment's `/work` read-write, each shared
-  repo's overmount inside it; a toolchain carries the first three plus `memoryLimit` and
-  `homeOverlays` — the ceiling its sidecar runs under and the home paths it already provides, so a
-  repo author can tell from the catalog what selecting it supplies. **Nothing else** (no image, container env / dev
-  credentials, or persistence subfolder). `description` is the one-line catalog blurb
+  `name`, `description`, `ports`, `memoryLimit` and `mountWork` — `memoryLimit` the catalog
+  container's `resources.limits.memory`, the ceiling its sidecar runs under unless a `services:`
+  `use:` entry sets its own `resources`; `mountWork` the entry's own, `false` where it is unset:
+  whether the service's sidecar mounts the environment's `/work` read-write, each shared repo's
+  overmount inside it. A toolchain carries the first four plus `homeOverlays` — the home paths it
+  already provides — so a repo author can tell from the catalog what selecting it supplies.
+  **Nothing else** (no image, container env / dev credentials, or persistence subfolder). `description` is the one-line catalog blurb
   ([D183](../../../KubeCoderSpecs/decisions.md#d183)), **distinct** from the `instructions` blurb `kc env describe`
   surfaces ([D147](../../../KubeCoderSpecs/decisions.md#d147)).
 - **Secrets are names only, read live** — the sorted **keys** of the ESO-materialised catalog

@@ -170,23 +170,25 @@ type CatalogPort struct {
 }
 
 // CatalogService is a worker-local decode of one catalog service: name, the operator-facing one-line
-// description (D183; "" until the chart sets it), its ports, and whether its sidecar mounts the env's
-// `/work` read-write (the controller sends the flag on every service).
+// description (D183; "" until the chart sets it), its ports, the memory ceiling its sidecar runs under,
+// and whether that sidecar mounts the env's `/work` read-write. The controller sends MemoryLimit and
+// MountWork on every service — a service container without a memory limit refuses controller startup
+// (docs/api/controller-api.md, `GET /catalog`).
 type CatalogService struct {
 	Name        string        `json:"name"`
 	Description string        `json:"description"`
 	Ports       []CatalogPort `json:"ports"`
+	MemoryLimit string        `json:"memoryLimit"`
 	MountWork   bool          `json:"mountWork"`
 }
 
-// CatalogToolchain is a worker-local decode of one catalog toolchain: the name, description and ports a
-// service carries too, plus the two a toolchain alone carries — the memory ceiling its sidecar runs
-// under and the home paths it already supplies, so a repo author can tell from the catalog what
-// selecting the entry brings. The two sections decode into SEPARATE shapes rather than one shared
-// entry because these json tags double as `--output=json`'s render shape and that shape is the
-// controller's projection verbatim: a service carries neither of these two fields, and a toolchain no
-// `mountWork`. MemoryLimit is always populated — a toolchain container without a memory limit refuses
-// controller startup (docs/api/controller-api.md, `GET /catalog`).
+// CatalogToolchain is a worker-local decode of one catalog toolchain: the name, description, ports and
+// memory ceiling a service carries too, plus the home paths it already supplies, so a repo author can
+// tell from the catalog what selecting the entry brings. The two sections decode into SEPARATE shapes
+// rather than one shared entry because these json tags double as `--output=json`'s render shape and
+// that shape is the controller's projection verbatim: a service carries no `homeOverlays`, and a
+// toolchain no `mountWork`. MemoryLimit is always populated — a toolchain container without a memory
+// limit refuses controller startup (docs/api/controller-api.md, `GET /catalog`).
 type CatalogToolchain struct {
 	Name         string        `json:"name"`
 	Description  string        `json:"description"`

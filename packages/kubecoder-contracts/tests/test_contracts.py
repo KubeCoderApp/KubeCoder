@@ -668,6 +668,7 @@ def _sample_catalog_view() -> CatalogView:
                 name="postgres",
                 description="Postgres database",
                 ports=[CatalogPortView(port=5432, type=PortType.tcp)],
+                memory_limit="1Gi",
                 mount_work=False,
             ),
         ],
@@ -833,9 +834,11 @@ def test_catalog_service_view_round_trips_from_camel_case() -> None:
         name="postgres",
         description="Postgres database",
         ports=[CatalogPortView(port=5432, type=PortType.tcp)],
+        memory_limit="1Gi",
         mount_work=True,
     )
     wire = service.model_dump(by_alias=True)
+    assert wire["memoryLimit"] == "1Gi"
     assert wire["mountWork"] is True
     assert CatalogServiceView.model_validate(wire) == service
 
@@ -843,7 +846,18 @@ def test_catalog_service_view_round_trips_from_camel_case() -> None:
 def test_catalog_service_view_requires_mount_work() -> None:
     # The controller always knows whether a service mounts /work, so the view never omits it.
     with pytest.raises(ValidationError):
-        CatalogServiceView.model_validate({"name": "postgres", "description": "Postgres database"})
+        CatalogServiceView.model_validate(
+            {"name": "postgres", "description": "Postgres database", "memoryLimit": "1Gi"}
+        )
+
+
+def test_catalog_service_view_requires_a_memory_limit() -> None:
+    # The ceiling is never absent — a service container without one refuses controller startup, so
+    # the view models it as required, as a toolchain's is.
+    with pytest.raises(ValidationError):
+        CatalogServiceView.model_validate(
+            {"name": "postgres", "description": "Postgres database", "mountWork": False}
+        )
 
 
 def test_catalog_toolchain_view_round_trips_from_camel_case() -> None:
@@ -870,21 +884,29 @@ def test_catalog_toolchain_view_requires_a_memory_limit_and_defaults_its_overlay
     assert bare.model_dump(by_alias=True)["homeOverlays"] == []
 
 
-def test_catalog_service_view_carries_neither_toolchain_fact() -> None:
-    # Both facts are the toolchain's — a service declares no home overlays at all, and its own
-    # ceiling stays off the open route (D182). The view rejects either rather than accepting it.
-    service = CatalogServiceView(name="postgres", description="Postgres database", mount_work=False)
-    assert set(service.model_dump(by_alias=True)) == {"name", "description", "ports", "mountWork"}
-    for extra in ({"memoryLimit": "1Gi"}, {"homeOverlays": [".cache"]}):
-        with pytest.raises(ValidationError):
-            CatalogServiceView.model_validate(
-                {
-                    "name": "postgres",
-                    "description": "Postgres database",
-                    "mountWork": False,
-                    **extra,
-                }
-            )
+def test_catalog_service_view_carries_its_ceiling_and_no_home_overlays() -> None:
+    # A service carries its sidecar's ceiling, as a toolchain does, and no home overlays — it
+    # declares none at all. The view rejects the overlays rather than accepting them.
+    service = CatalogServiceView(
+        name="postgres", description="Postgres database", memory_limit="1Gi", mount_work=False
+    )
+    assert set(service.model_dump(by_alias=True)) == {
+        "name",
+        "description",
+        "ports",
+        "memoryLimit",
+        "mountWork",
+    }
+    with pytest.raises(ValidationError):
+        CatalogServiceView.model_validate(
+            {
+                "name": "postgres",
+                "description": "Postgres database",
+                "memoryLimit": "1Gi",
+                "mountWork": False,
+                "homeOverlays": [".cache"],
+            }
+        )
 
 
 def test_catalog_port_view_round_trips_the_full_port_type_domain() -> None:

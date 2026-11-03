@@ -36,8 +36,10 @@ func newDeps(c controllerclient.CatalogClient) (Deps, *bytes.Buffer, *bytes.Buff
 func sampleView() controllerclient.CatalogView {
 	return controllerclient.CatalogView{
 		Services: []controllerclient.CatalogService{
-			{Name: "postgres", Description: "Postgres 16 relational database.", Ports: []controllerclient.CatalogPort{{Port: 5432, Type: "tcp/udp"}}},
-			{Name: "minio", Description: "Object storage.", Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}},
+			{Name: "postgres", Description: "Postgres 16 relational database.", Ports: []controllerclient.CatalogPort{{Port: 5432, Type: "tcp/udp"}},
+				MemoryLimit: "1Gi"},
+			{Name: "minio", Description: "Object storage.", Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}},
+				MemoryLimit: "512Mi"},
 		},
 		Toolchains: []controllerclient.CatalogToolchain{
 			{Name: "esp-idf", Description: "ESP-IDF firmware toolchain.", Ports: []controllerclient.CatalogPort{},
@@ -60,8 +62,8 @@ func TestCatalogHumanRender(t *testing.T) {
 	}
 	s := out.String()
 	for _, want := range []string{
-		"services:", "postgres", "Postgres 16 relational database.", "5432/tcp/udp",
-		"minio", "9000/http",
+		"services:", "postgres", "Postgres 16 relational database.", "5432/tcp/udp", "memory limit: 1Gi",
+		"minio", "9000/http", "memory limit: 512Mi",
 		"toolchains:", "esp-idf", "ESP-IDF firmware toolchain.",
 		"memory limit: 4Gi", "home overlays: .ccache, .espressif",
 		"secrets:", "github-rw", "openai-api-key",
@@ -396,22 +398,23 @@ func entryBlock(t *testing.T, rendered, name string) []string {
 
 // R1a/R1b: an entry is a stacked block, not a row — `  <name>` / `    <description>` /
 // `    ports: …`, the shape `kc env describe`'s `tools & services` prints, with the ports on a row of
-// their own rather than trailing the description.
+// their own rather than trailing the description. A service's block ends on its sidecar's memory limit
+// (slice 252), the row a toolchain's block has.
 func TestCatalogEntryIsAStackedBlock(t *testing.T) {
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
 	d, out, _ := newDeps(fc)
 	if code := Run(d, false); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	want := []string{"  postgres", "    Postgres 16 relational database.", "    ports: 5432/tcp/udp"}
+	want := []string{"  postgres", "    Postgres 16 relational database.", "    ports: 5432/tcp/udp", "    memory limit: 1Gi"}
 	if got := entryBlock(t, out.String(), "postgres"); !reflect.DeepEqual(got, want) {
 		t.Errorf("an entry must render as a stacked block;\ngot  %q\nwant %q", got, want)
 	}
 }
 
-// R3: a toolchain's block carries the two facts a service's does not — the memory ceiling its sidecar
-// runs under and the home paths it already supplies — stacked under the description in the same block
-// shape, so a repo author can tell from the catalog what selecting the entry brings.
+// R3: a toolchain's block carries the memory ceiling its sidecar runs under and the home paths it
+// already supplies — stacked under the description in the same block shape, so a repo author can tell
+// from the catalog what selecting the entry brings.
 func TestCatalogToolchainCarriesItsLimitAndOverlays(t *testing.T) {
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
 	d, out, _ := newDeps(fc)
@@ -447,7 +450,8 @@ func TestCatalogToolchainWithoutOverlays(t *testing.T) {
 }
 
 // --output=json stays the controller's projection verbatim, which is why the two sections decode into
-// separate shapes: the toolchain-only facts appear on a toolchain and NOWHERE on a service.
+// separate shapes: the memory limit appears on both, each with its own projection's value, and the home
+// overlays on a toolchain and NOWHERE on a service.
 func TestCatalogJSONKeepsTheTwoSectionsApart(t *testing.T) {
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
 	d, out, _ := newDeps(fc)
@@ -461,13 +465,15 @@ func TestCatalogJSONKeepsTheTwoSectionsApart(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 		t.Fatalf("json output does not decode: %v\n%s", err, out.String())
 	}
-	for _, key := range []string{"memoryLimit", "homeOverlays"} {
-		if _, ok := doc.Services[0][key]; ok {
-			t.Errorf("a service must carry no %q key; got %v", key, doc.Services[0])
-		}
-		if _, ok := doc.Toolchains[0][key]; !ok {
-			t.Errorf("a toolchain must carry %q; got %v", key, doc.Toolchains[0])
-		}
+	if _, ok := doc.Services[0]["homeOverlays"]; ok {
+		t.Errorf("a service must carry no homeOverlays key; got %v", doc.Services[0])
+	}
+	if _, ok := doc.Toolchains[0]["homeOverlays"]; !ok {
+		t.Errorf("a toolchain must carry homeOverlays; got %v", doc.Toolchains[0])
+	}
+	if doc.Services[0]["memoryLimit"] != "1Gi" || doc.Services[1]["memoryLimit"] != "512Mi" {
+		t.Errorf("services' memoryLimit = %v/%v, want the projection's own values",
+			doc.Services[0]["memoryLimit"], doc.Services[1]["memoryLimit"])
 	}
 	if doc.Toolchains[0]["memoryLimit"] != "4Gi" {
 		t.Errorf("toolchain memoryLimit = %v, want the projection's own value", doc.Toolchains[0]["memoryLimit"])
@@ -475,13 +481,14 @@ func TestCatalogJSONKeepsTheTwoSectionsApart(t *testing.T) {
 }
 
 // A service whose sidecar mounts the env's `/work` (slice 246) says so on a row of its block, after
-// its ports; a service that does not carries no such row, and --output=json keeps the flag on every
-// service and on no toolchain.
+// its ports and memory limit; a service that does not carries no such row, and --output=json keeps the
+// flag on every service and on no toolchain.
 func TestCatalogServiceMountingWorkSaysSo(t *testing.T) {
 	v := controllerclient.CatalogView{
 		Services: []controllerclient.CatalogService{
-			{Name: "sync", Description: "Store sync daemon.", Ports: []controllerclient.CatalogPort{{Port: 8080, Type: "http"}}, MountWork: true},
-			{Name: "redis", Description: "Key-value store."},
+			{Name: "sync", Description: "Store sync daemon.", Ports: []controllerclient.CatalogPort{{Port: 8080, Type: "http"}},
+				MemoryLimit: "1Gi", MountWork: true},
+			{Name: "redis", Description: "Key-value store.", MemoryLimit: "256Mi"},
 		},
 		Toolchains: []controllerclient.CatalogToolchain{{Name: "go", Description: "The Go toolchain.", MemoryLimit: "2Gi"}},
 	}
@@ -491,11 +498,11 @@ func TestCatalogServiceMountingWorkSaysSo(t *testing.T) {
 		t.Fatalf("exit = %d, want 0", code)
 	}
 	human := out.String()
-	want := []string{"  sync", "    Store sync daemon.", "    ports: 8080/http", "    mounts /work read-write"}
+	want := []string{"  sync", "    Store sync daemon.", "    ports: 8080/http", "    memory limit: 1Gi", "    mounts /work read-write"}
 	if got := entryBlock(t, human, "sync"); !reflect.DeepEqual(got, want) {
 		t.Errorf("a service mounting /work says so;\ngot  %q\nwant %q", got, want)
 	}
-	if got := entryBlock(t, human, "redis"); !reflect.DeepEqual(got, []string{"  redis", "    Key-value store."}) {
+	if got := entryBlock(t, human, "redis"); !reflect.DeepEqual(got, []string{"  redis", "    Key-value store.", "    memory limit: 256Mi"}) {
 		t.Errorf("a service mounting no /work carries no mount row; got %q", got)
 	}
 
@@ -519,21 +526,20 @@ func TestCatalogServiceMountingWorkSaysSo(t *testing.T) {
 	}
 }
 
-// R1f, an accepted cost of the restack: a short entry takes two rows and is NOT special-cased back
-// onto one. Services are the section a two-row entry survives in — every toolchain carries a memory
-// limit besides.
-func TestCatalogShortEntryIsStillTwoRows(t *testing.T) {
+// R1f, an accepted cost of the restack: a short entry keeps its description on a row of its own under
+// the name and is NOT special-cased back onto one.
+func TestCatalogShortEntryKeepsItsDescriptionOnARowOfItsOwn(t *testing.T) {
 	v := controllerclient.CatalogView{
-		Services: []controllerclient.CatalogService{{Name: "redis", Description: "Key-value store."}},
+		Services: []controllerclient.CatalogService{{Name: "redis", Description: "Key-value store.", MemoryLimit: "256Mi"}},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
 	d, out, _ := newDeps(fc)
 	if code := Run(d, false); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	want := []string{"  redis", "    Key-value store."}
+	want := []string{"  redis", "    Key-value store.", "    memory limit: 256Mi"}
 	if got := entryBlock(t, out.String(), "redis"); !reflect.DeepEqual(got, want) {
-		t.Errorf("a short entry stays two rows;\ngot  %q\nwant %q", got, want)
+		t.Errorf("a short entry keeps its description on a row of its own;\ngot  %q\nwant %q", got, want)
 	}
 }
 
@@ -566,13 +572,13 @@ func TestCatalogSectionsAreSeparatedByABlankLine(t *testing.T) {
 }
 
 // Card #874: a description longer than the row budget folds at word boundaries into rows stacked
-// under the name, losing no text, and the ports still take the block's last row. The fold consults no
-// terminal — this writer is a buffer.
+// under the name, losing no text, and the ports and the memory limit still take the block's last two
+// rows. The fold consults no terminal — this writer is a buffer.
 func TestCatalogFoldsLongDescriptions(t *testing.T) {
 	long := strings.TrimSpace(strings.Repeat("an object store running as a sidecar in this pod. ", 5))
 	v := controllerclient.CatalogView{
 		Services: []controllerclient.CatalogService{
-			{Name: "minio", Description: long, Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}},
+			{Name: "minio", Description: long, Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}, MemoryLimit: "512Mi"},
 		},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
@@ -582,14 +588,14 @@ func TestCatalogFoldsLongDescriptions(t *testing.T) {
 	}
 
 	block := entryBlock(t, out.String(), "minio")
-	if len(block) < 4 {
+	if len(block) < 5 {
 		t.Fatalf("a %d-column description must fold into several rows; got %q", utf8.RuneCountInString(long), block)
 	}
-	if got := block[len(block)-1]; got != "    ports: 9000/http" {
-		t.Errorf("the ports take a row of their own under the description; got %q", got)
+	if got := block[len(block)-2:]; !reflect.DeepEqual(got, []string{"    ports: 9000/http", "    memory limit: 512Mi"}) {
+		t.Errorf("the ports and the memory limit take rows of their own under the description; got %q", got)
 	}
 	var pieces []string
-	for _, row := range block[1 : len(block)-1] {
+	for _, row := range block[1 : len(block)-2] {
 		pieces = append(pieces, strings.TrimPrefix(row, "    "))
 	}
 	if joined := strings.Join(pieces, " "); joined != long {
@@ -607,6 +613,7 @@ func TestCatalogRowsFitEightyColumns(t *testing.T) {
 		Name:        strings.Repeat("s", 63),
 		Description: long,
 		Ports:       []controllerclient.CatalogPort{{Port: 9000, Type: "http"}},
+		MemoryLimit: "16Gi",
 	})
 	v.Toolchains = append(v.Toolchains, controllerclient.CatalogToolchain{
 		Name:         strings.Repeat("t", 63),

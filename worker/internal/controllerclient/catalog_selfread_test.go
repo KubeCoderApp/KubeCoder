@@ -28,7 +28,8 @@ func TestCatalogTokenlessRequestShapingAndDecode(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
-			"services": [ { "name": "postgres", "description": "Postgres 16 relational database.", "ports": [ { "port": 5432, "type": "tcp/udp" } ] } ],
+			"services": [ { "name": "postgres", "description": "Postgres 16 relational database.", "ports": [ { "port": 5432, "type": "tcp/udp" } ],
+				"memoryLimit": "1Gi", "mountWork": false } ],
 			"toolchains": [ { "name": "esp-idf", "description": "ESP-IDF firmware toolchain.", "ports": [],
 				"memoryLimit": "4Gi", "homeOverlays": [".ccache", ".espressif"] } ],
 			"secrets": [ "github-rw", "openai-api-key" ],
@@ -50,11 +51,14 @@ func TestCatalogTokenlessRequestShapingAndDecode(t *testing.T) {
 		res.View.Services[0].Ports[0].Type != "tcp/udp" {
 		t.Errorf("service ports = %+v, want [5432 tcp/udp]", res.View.Services[0].Ports)
 	}
+	// A service's sidecar memory ceiling (slice 252), the field a toolchain carries too.
+	if res.View.Services[0].MemoryLimit != "1Gi" {
+		t.Errorf("service memory limit = %q, want 1Gi", res.View.Services[0].MemoryLimit)
+	}
 	if len(res.View.Toolchains) != 1 || res.View.Toolchains[0].Name != "esp-idf" {
 		t.Errorf("toolchains = %+v, want one esp-idf", res.View.Toolchains)
 	}
-	// The two facts a toolchain carries beyond a service's three (slice 218): the sidecar's memory
-	// ceiling and the home paths the entry already supplies.
+	// The sidecar's memory ceiling and the home paths the entry already supplies (slice 218).
 	if res.View.Toolchains[0].MemoryLimit != "4Gi" ||
 		!reflect.DeepEqual(res.View.Toolchains[0].HomeOverlays, []string{".ccache", ".espressif"}) {
 		t.Errorf("toolchain = %+v, want its memory limit and home overlays decoded", res.View.Toolchains[0])

@@ -100,12 +100,14 @@ type entry struct {
 	details     []string
 }
 
-// serviceEntries projects the catalog's services onto the block shape: its ports, and a row for a
-// service whose sidecar mounts the env's `/work`.
+// serviceEntries projects the catalog's services onto the block shape: its ports, the memory ceiling
+// its sidecar runs under — the default a services `use:` entry's own `resources` lays over — and a row
+// for a service whose sidecar mounts the env's `/work`. The memory-limit row is unconditional, as a
+// toolchain's is: the controller always carries the limit.
 func serviceEntries(services []controllerclient.CatalogService) []entry {
 	entries := make([]entry, 0, len(services))
 	for _, s := range services {
-		details := portRows(s.Ports)
+		details := append(portRows(s.Ports), blockIndent+"memory limit: "+s.MemoryLimit)
 		if s.MountWork {
 			details = append(details, blockIndent+"mounts /work read-write")
 		}
@@ -114,11 +116,10 @@ func serviceEntries(services []controllerclient.CatalogService) []entry {
 	return entries
 }
 
-// toolchainEntries projects the catalog's toolchains onto the block shape: a service's ports plus the
-// memory ceiling the sidecar runs under and the home paths the entry already supplies, so selecting
-// it is a decision the catalog answers on its own. The memory-limit row is unconditional — the
-// controller always carries the limit — while a toolchain supplying no home overlay renders no
-// overlay row. The overlay row is folded: unlike a ports list or a Kubernetes quantity, a list of
+// toolchainEntries projects the catalog's toolchains onto the block shape: a service's ports and memory
+// ceiling plus the home paths the entry already supplies, so selecting it is a decision the catalog
+// answers on its own. The memory-limit row is unconditional — the controller always carries the
+// limit — while a toolchain supplying no home overlay renders no overlay row. The overlay row is folded: unlike a ports list or a Kubernetes quantity, a list of
 // authored paths has no width bound.
 func toolchainEntries(toolchains []controllerclient.CatalogToolchain) []entry {
 	entries := make([]entry, 0, len(toolchains))

@@ -102,7 +102,7 @@ from .client_credentials import (
     validate_client_name,
 )
 from .client_enrollment import EnrollmentCapacityReached
-from .config import profile_memory_limit, toolchain_memory_limit
+from .config import profile_memory_limit, sidecar_memory_limit
 from .context import ControllerContext
 from .env_wait import DEFAULT_WAIT_MS
 from .errors import (
@@ -1171,6 +1171,7 @@ def create_app(context: ControllerContext) -> FastAPI:
                     name=name,
                     description=service.description,
                     ports=[CatalogPortView(port=p.port, type=p.type) for p in service.ports],
+                    memory_limit=sidecar_memory_limit(service),
                     mount_work=service.mount_work,
                 )
                 for name, service in context.config.services.items()
@@ -1180,7 +1181,7 @@ def create_app(context: ControllerContext) -> FastAPI:
                     name=name,
                     description=toolchain.description,
                     ports=[CatalogPortView(port=p.port, type=p.type) for p in toolchain.ports],
-                    memory_limit=toolchain_memory_limit(toolchain),
+                    memory_limit=sidecar_memory_limit(toolchain),
                     home_overlays=list(toolchain.home_overlays),
                 )
                 for name, toolchain in context.config.toolchains.items()
