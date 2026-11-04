@@ -416,9 +416,9 @@ entry, each value a path or inline JSON, never comma-split and validated nowhere
 itself (order and duplicates preserved), and absent/empty adds no `--mcp-config` flags of its
 own. On a `fleetAdmin` environment (`env.json` below) the worker **prepends** its own registration,
 `/etc/claude-code/fleet-mcp.json`, to that list on every turn — so a create that sent no
-`mcpConfig` still spawns one pair. Two fields suppress it. `strictMcpConfig: true` drops it with
-the rest of the open set. `disableFleetAdmin: true` (default `false`) gives the fleet tools up
-outright: every turn of that session spawns without the registration **and** without
+`mcpConfig` still spawns one pair, and `strictMcpConfig` keeps it, since it arrives as
+`--mcp-config`. `disableFleetAdmin: true` (default `false`) alone suppresses it and gives the fleet
+tools up outright: every turn of that session spawns without the registration **and** without
 `KUBECODER_MCP_URL` / `KUBECODER_MCP_TOKEN` in `claude`'s environment, while the environment's
 other sessions keep both. It needs no sandbox profile, and on an environment without the grant it
 changes nothing: no create field adds a fleet reach `env.json` does not grant.

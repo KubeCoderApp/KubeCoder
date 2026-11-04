@@ -62,15 +62,29 @@ func TestHeadlessTurnWithNoRequestedConfigCarriesTheFleetRegistration(t *testing
 	))
 }
 
-// A caller that asked for a strict MCP config gets a closed set: the fleet registration is dropped,
-// exactly as strict already drops the worker's own loopback server.
-func TestStrictMCPConfigDropsTheFleetRegistration(t *testing.T) {
-	e, sp := newTestEngineWith(t, grantedConfig(t))
-	snap, _ := e.Create(contracts.HeadlessCreateRequest{
+// A strict MCP config keeps the fleet registration: strict only passes `claude` its flag, which
+// ignores what does not arrive as `--mcp-config`, and the registration does. disableFleetAdmin is
+// the knob that drops it, and with strict the session carries the create-supplied list alone.
+func TestStrictMCPConfigKeepsTheFleetRegistration(t *testing.T) {
+	cfg := grantedConfig(t)
+	e, sp := newTestEngineWith(t, cfg)
+	strict, _ := e.Create(contracts.HeadlessCreateRequest{
 		StrictMcpConfig: true,
 		McpConfig:       []string{".mcp.json"},
 	})
-	assertArgv(t, spawnArgvForTurn(t, e, sp, snap.Name), argvWith(
+	assertArgv(t, spawnArgvForTurn(t, e, sp, strict.Name), argvWith(
+		"--strict-mcp-config",
+		"--settings", crossSessionRefusalSettings,
+		"--mcp-config", filepath.Join(cfg.ManagedClaudeMdDir, fleetmcp.ConfigFile),
+		"--mcp-config", ".mcp.json",
+	))
+
+	closed, _ := e.Create(contracts.HeadlessCreateRequest{
+		StrictMcpConfig:   true,
+		DisableFleetAdmin: true,
+		McpConfig:         []string{".mcp.json"},
+	})
+	assertArgv(t, spawnArgvForTurn(t, e, sp, closed.Name), argvWith(
 		"--strict-mcp-config",
 		"--settings", crossSessionRefusalSettings,
 		"--mcp-config", ".mcp.json",

@@ -87,12 +87,13 @@ headless session reaches the fleet exactly as an interactive one does
 turn from `env.json`'s flag rather than held on the session, so it cannot go stale against the pod.
 An empty `mcpConfig` therefore emits no pair only where the environment holds no fleet reach.
 
-`strictMcpConfig` suppresses the prepended registration — a caller that asked for a closed set gets
-one, which mirrors what strict already does to the worker's loopback server. What `strictMcpConfig`
-costs the session's MCP reach is in [../api/mcp-server.md](../api/mcp-server.md).
-`disableFleetAdmin` is the second way a granted environment's session gives up the fleet tools, and
-the one that gives up the credential too (D295): every turn spawns without the prepend **and** without
-`KUBECODER_MCP_URL` and `KUBECODER_MCP_TOKEN` in `claude`'s environment, where strict leaves both.
+`strictMcpConfig` keeps the prepended registration (D300): it passes `claude` its flag and nothing more, and
+`claude` keeps what arrives as `--mcp-config`. What it costs the session's MCP reach is in
+[../api/mcp-server.md](../api/mcp-server.md). `disableFleetAdmin` is the one way a granted
+environment's session gives up the fleet tools, and it gives up the credential too (D295): every
+turn spawns without the prepend **and** without `KUBECODER_MCP_URL` and `KUBECODER_MCP_TOKEN` in
+`claude`'s environment. The two knobs are independent, so a closed MCP set without the fleet takes
+both.
 The environment's other sessions keep their reach, and neither knob adds a registration where
 `env.json` grants none: a create can narrow what a session reaches, never widen it.
 

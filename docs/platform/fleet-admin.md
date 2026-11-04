@@ -57,9 +57,9 @@ as it always did.
   call `timeout`, which is what makes a held call usable — below.
 - **Both launchers passing it.** The tmux launch line and the headless engine each hand Claude
   `--mcp-config` naming that file, so an interactive session and a headless one reach the fleet
-  alike. A headless session gives it up two ways. Created with `strictMcpConfig`, it gets no
-  registration, mirroring how strict already drops the worker's loopback server. Created with
-  `disableFleetAdmin`, it gets no registration and no credential: the engine strips both variables
+  alike, a strict MCP config included, since the registration arrives as `--mcp-config`. A headless
+  session gives it up only when created with `disableFleetAdmin`: it gets no registration and no
+  credential, the engine stripping both variables
   from that session's `claude` environment, while the environment's other sessions keep fleet reach
   ([headless-engine.md](../../worker/docs/sessions/headless-engine.md)).
 - **A `## KubeCoder fleet access` section in the rendered preamble**, so the agent is told what it

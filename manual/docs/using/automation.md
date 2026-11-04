@@ -690,10 +690,9 @@ below](#the-tools-an-agent-inside-an-environment-already-has) reach a session th
 configuration, registered in the environment for you. A session created with `--strict-mcp-config`
 and no `--mcp-config` covering that server therefore cannot notify you at all.
 
-**In a [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) environment it costs you
-the fleet tools as well.** Every session there is normally launched with the adapter registered for
-it, whether or not you passed `--mcp-config`, and `--strict-mcp-config` suppresses that along with
-everything else.
+**In a [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) environment it keeps the
+fleet tools.** Every session there is launched with the adapter registered for it through
+`--mcp-config`, whether or not you passed one, so `--strict-mcp-config` leaves it in place.
 
 **`--disable-fleet-admin` takes the fleet tools away and nothing else.** A session created with it
 gets neither the adapter's registration nor the credential that reaches it, so it cannot act on
@@ -818,8 +817,8 @@ Neither appears on the MCP adapter above. Whether the adapter's tools appear *he
 on one key: in an ordinary environment they do not, and in one granted
 [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) they do — registered into every
 session the environment launches, interactive and headless alike, so the agent has both sets and can
-act on the whole fleet. A headless session created with `--disable-fleet-admin` or
-`--strict-mcp-config` is the exception: it has no fleet tools. Nothing about the two tools below
+act on the whole fleet. A headless session created with `--disable-fleet-admin` is the exception:
+it has no fleet tools. Nothing about the two tools below
 changes; the fleet tools sit beside them.
 
 ### `notification` — reaching you

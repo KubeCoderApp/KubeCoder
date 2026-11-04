@@ -341,14 +341,13 @@ func (e *Engine) Send(name, message string) error {
 
 // turnMCPConfig is the `--mcp-config` list a turn carries: in a granted environment the `fleetAdmin`
 // registration leads the create-supplied values, so a headless session reaches the fleet exactly as
-// an interactive one does. A session gives the registration up two ways. strictMCPConfig: a caller
-// that asked for a closed set gets one, mirroring how strict already drops the worker's loopback
-// server, which lives in the shared ~/.claude.json rather than in this list. disableFleetAdmin: the
-// registration goes and buildEnv strips the adapter's credential from the turn's environment too.
-// Neither adds a registration where the environment holds no grant.
+// an interactive one does. strictMCPConfig keeps it: `--strict-mcp-config` ignores what is not
+// passed as `--mcp-config`, and this is. disableFleetAdmin alone gives it up, and buildEnv strips the
+// adapter's credential from the turn's environment too. It adds no registration where the
+// environment holds no grant.
 func (e *Engine) turnMCPConfig(s *sessionState) []string {
 	fleet := fleetmcp.ConfigPath(e.cfg)
-	if fleet == "" || s.strictMCPConfig || s.disableFleetAdmin {
+	if fleet == "" || s.disableFleetAdmin {
 		return s.mcpConfig
 	}
 	return append([]string{fleet}, s.mcpConfig...)
