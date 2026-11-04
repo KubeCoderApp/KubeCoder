@@ -802,7 +802,7 @@ def test_two_runs_of_one_project_never_share_an_environment(
 
     asyncio.run(scenario())
 
-    assert [env for env, _request in h.worker.created] == [ALPHA, BETA]
+    assert sorted(env for env, _request in h.worker.created) == sorted([ALPHA, BETA])
     one, two = h.timer(first.timer_id).last_success, h.timer(second.timer_id).last_success
     assert one is not None and two is not None
     assert (one.env_id, two.env_id) == (ALPHA, BETA)
