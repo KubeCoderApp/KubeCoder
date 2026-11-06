@@ -65,7 +65,7 @@ spins forever.
 **A sub-agent waits in the foreground.** Its ended turn is its report to whoever dispatched it,
 and the WAITING nudge never reaches it: ended on backgrounded work, it hands back an interim
 message as its findings. A sub-agent runs a long command in the foreground under `timeout(1)`,
-sized within the Bash tool's 10-minute cap.
+sized within the Bash tool's cap on one call, which the tool's own description gives.
 
 ## Tooling
 

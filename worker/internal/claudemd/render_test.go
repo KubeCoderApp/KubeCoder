@@ -456,7 +456,7 @@ func TestWaitingOnWork(t *testing.T) {
 			"Its ended turn is its report",
 			"the WAITING nudge never reaches it",
 			"in the foreground under `timeout(1)`",
-			"10-minute cap",
+			"the Bash tool's cap on one call",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("sub-agent foreground rule missing %q (ctx %+v)", want, ctx)
