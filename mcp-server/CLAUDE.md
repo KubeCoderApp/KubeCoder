@@ -51,6 +51,6 @@ controller boundary through an `httpx.MockTransport` — never a stubbed FastMCP
 ```bash
 uv run ruff check .        # lint — must be clean before committing
 uv run ruff format --check .   # layout — `ruff format .` fixes
-uv run pytest mcp-server   # this app's tests
-uv run pytest              # the full workspace suite
+uv run --all-packages pytest mcp-server   # this app's tests
+uv run --all-packages pytest              # the full workspace suite
 ```

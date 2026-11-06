@@ -9,7 +9,7 @@
 # would make a full `kc project test` run the same suite six times over — so
 # `root` owns the whole Python gate, exactly as tools/run_tests.py does today. To
 # run one app's tests alone, use the command its own CLAUDE.md documents
-# (`uv run pytest controller`).
+# (`uv run --all-packages pytest controller`).
 #
 # Toolchain commands carry their `cexec` prefix here and only here. The scripts
 # these verbs call (the two package-extension.sh scripts) stay cexec-free, because

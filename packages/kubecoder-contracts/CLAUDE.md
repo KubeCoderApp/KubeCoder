@@ -52,8 +52,8 @@ passes the Python suite green.
 # from the repo root
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest packages/kubecoder-contracts   # this package only
-uv run pytest                                # every Python consumer
+uv run --all-packages pytest packages/kubecoder-contracts   # this package only
+uv run --all-packages pytest                                # every Python consumer
 
 # from worker/, whenever the change reaches the worker
 # (regenerate + commit the Go projection first — docs/go-codegen.md)
