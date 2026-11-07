@@ -86,7 +86,7 @@ func TestRunVerbVerboseSkipsTheTail(t *testing.T) {
 
 // With a LogDir every statement's output streams into one `<verb>-<UTC ts>-<pid>.log`, each behind a
 // header naming it and followed by its status line, the exit status last; the tail and the failure
-// dump are read back from the file, and the run's last line names it.
+// dump are read back from the file, and the run's first and last lines name it.
 func TestRunVerbStreamsIntoTheRunLog(t *testing.T) {
 	r := &fakeRunner{
 		fail: map[string]bool{"a2": true},
@@ -114,7 +114,8 @@ func TestRunVerbStreamsIntoTheRunLog(t *testing.T) {
 	if string(data) != wantLog {
 		t.Errorf("log file:\n%s\nwant:\n%s", data, wantLog)
 	}
-	want := "alpha: a1    [  OK  ]\n" +
+	want := "full output: " + path + "\n" +
+		"alpha: a1    [  OK  ]\n" +
 		"    a1-3\n    a1-4\n    a1-5\n    a1-6\n    a1-7\n" +
 		"alpha: a2    [FAILED]\n" +
 		"boom-1\nboom-2\n" +
@@ -139,7 +140,7 @@ func TestRunVerbFailFastStillNamesTheLog(t *testing.T) {
 		t.Fatalf("exit = %d, want %d", code, exitError)
 	}
 	path := filepath.Join(dir, "build-20261011T020506Z-4242.log")
-	want := "alpha: a1    [FAILED]\ntrace\nfull output: " + path + "\n"
+	want := "full output: " + path + "\nalpha: a1    [FAILED]\ntrace\nfull output: " + path + "\n"
 	if out.String() != want {
 		t.Errorf("transcript %q, want %q", out.String(), want)
 	}
@@ -149,6 +150,46 @@ func TestRunVerbFailFastStillNamesTheLog(t *testing.T) {
 	}
 	if want := "==> alpha: a1 <==\ntrace\nalpha: a1    [FAILED]\n\nexit status: 1\n"; string(data) != want {
 		t.Errorf("log file %q, want %q", data, want)
+	}
+}
+
+// stallingRunner is a fakeRunner that snapshots Out as each statement starts — what a caller that
+// kills the run mid-statement has already been shown.
+type stallingRunner struct {
+	fakeRunner
+	out     *strings.Builder
+	atStart []string
+}
+
+func (s *stallingRunner) Run(spec wexec.Spec) (string, error) {
+	s.atStart = append(s.atStart, s.out.String())
+	return s.fakeRunner.Run(spec)
+}
+
+// Before a statement runs, the console already names the run's log and the statement itself, so a run
+// its caller's timeout kills mid-statement has left both (KC-218); the marker completes the same line
+// once the statement ends.
+func TestRunVerbNamesTheLogAndTheStatementBeforeItRuns(t *testing.T) {
+	r := &stallingRunner{fakeRunner: fakeRunner{out: map[string]string{"a1": "a1-out\n"}}}
+	d, out, _, dir := logDepsFor(t, twoCompFor(VerbTest), &r.fakeRunner)
+	r.out = out
+	d.Runner = r
+	d.Width = 40
+
+	if code := RunVerb(d, VerbTest, nil, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	head := "full output: " + filepath.Join(dir, "test-20261011T020506Z-4242.log") + "\n"
+	first := head + "alpha: a1"
+	second := first + strings.Repeat(" ", 22) + "[  OK  ] \n    a1-out\nalpha: a2"
+	want := []string{first, second, second + strings.Repeat(" ", 22) + "[  OK  ] \nbeta: b1"}
+	if len(r.atStart) != len(want) {
+		t.Fatalf("ran %d statements, want %d", len(r.atStart), len(want))
+	}
+	for i, got := range r.atStart {
+		if got != want[i] {
+			t.Errorf("console as statement %d starts = %q, want %q", i+1, got, want[i])
+		}
 	}
 }
 
@@ -165,7 +206,7 @@ func TestRunVerbStatementReopeningStderrKeepsTheLog(t *testing.T) {
 		t.Fatalf("exit = %d, want %d", code, exitError)
 	}
 	path := filepath.Join(dir, "lint-20261011T020506Z-4242.log")
-	want := "root: echo first    [  OK  ]\n    first\nroot: " + probe + "    [FAILED]\nprobe\nfull output: " + path + "\n"
+	want := "full output: " + path + "\nroot: echo first    [  OK  ]\n    first\nroot: " + probe + "    [FAILED]\nprobe\nfull output: " + path + "\n"
 	if out.String() != want {
 		t.Errorf("transcript %q, want %q", out.String(), want)
 	}

@@ -978,8 +978,9 @@ func newProjectCmd() *cobra.Command {
 			"test and lint run every statement and exit non-zero if any failed; build, test and lint " +
 			"exit 3 when no statement ran in the requested scope. A passing statement prints the last " +
 			"lines of its output under its status line (--tail), and every run streams its full output " +
-			"into a log file under " + projectcli.DefaultLogDir + ", which the run's last line names; " +
-			"the directory keeps the newest 20 runs. test warns, in one line, about a component whose " +
+			"into a log file under " + projectcli.DefaultLogDir + ", which the run names in its first " +
+			"line and again in its last; each status line names its statement before the statement " +
+			"runs, so a killed run still shows both. The directory keeps the newest 20 runs. test warns, in one line, about a component whose " +
 			"pyproject.toml, poetry.lock or uv.lock changed since its last passing setup, and runs its " +
 			"statements regardless. `list` and `info` " +
 			"introspect the manifest without running anything. It is pure-local: it reads the file " +

@@ -182,7 +182,7 @@ repo — which is a different act from a north caller invoking a verb over surfa
   the fan-out's `projectcli.Deps` carries neither a width nor a colour decision, so this wire payload
   cannot drift with whatever terminal the daemon happens to have been started with. Nor does it
   carry a tail or a run log, so the transcript holds no output under a passing statement and no
-  footer naming a file in this pod. **A command that
+  line naming a file in this pod. **A command that
   runs but fails is a normal `200` `{ok:false, exitCode:<nonzero>, output, nothingRan:false}` — not an
   HTTP error.** So is a `build`, `test` or `lint` in which no repo ran anything — each lacking a
   manifest, the selected component, or a statement for the verb: `exitCode` `3` with

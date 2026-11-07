@@ -97,7 +97,8 @@ func writeTail(w io.Writer, lines []string) {
 // runLog is one run's full output on disk: `<verb>-<UTC timestamp>-<pid>.log` in Deps.LogDir, every
 // statement's combined output streamed into it in turn behind a header naming the statement and
 // followed by its status line, and the run's exit status last. The file is opened at the run's first
-// statement, so a run that runs nothing leaves none. With LogDir unset — the remote fan-out and the
+// statement, so a run that runs nothing leaves none, and its path is printed as it opens — before that
+// statement, so a run its caller kills mid-statement has still named it. With LogDir unset — the remote fan-out and the
 // pod-start setup walk — or when the file cannot be opened, each statement's output is buffered
 // instead, exactly as before the log existed.
 type runLog struct {
@@ -112,11 +113,9 @@ func newRunLog(d Deps, verb string) *runLog {
 	return &runLog{d: d, verb: verb, off: d.LogDir == ""}
 }
 
-// run runs one statement and returns its combined output as a region to read back.
+// run runs one statement and returns its combined output as a region to read back. The log is
+// opened first (open), or the output is buffered.
 func (l *runLog) run(prefix string, spec wexec.Spec) (region, error) {
-	if l.f == nil && !l.off {
-		l.open()
-	}
 	if l.f == nil {
 		out, err := l.d.Runner.Run(spec)
 		return region{r: strings.NewReader(out), end: int64(len(out))}, err
@@ -147,9 +146,12 @@ func (l *runLog) status(line string) {
 	io.WriteString(l.f, line+"\n\n")
 }
 
-// open creates the run's log file. A failure is one warning on Err, and the run carries on
-// buffering.
+// open creates the run's log file and names it on Out, `full output: <path>`; once it is open, or
+// when it is off, it does nothing. A failure is one warning on Err, and the run carries on buffering.
 func (l *runLog) open() {
+	if l.f != nil || l.off {
+		return
+	}
 	name := fmt.Sprintf("%s-%s-%d.log", l.verb, l.d.Now().UTC().Format("20060102T150405Z"), l.d.Pid)
 	path := filepath.Join(l.d.LogDir, name)
 	err := os.MkdirAll(l.d.LogDir, 0o755)
@@ -162,10 +164,12 @@ func (l *runLog) open() {
 		return
 	}
 	l.path = path
+	fmt.Fprintf(l.d.Out, "full output: %s\n", l.path)
 }
 
 // finish writes the run's exit status as the log's last line, closes the log, prunes LogDir to the
-// newest logKeep files, and names the file in the run's footer. A run without a log prints no footer.
+// newest logKeep files, and names the file again in the run's footer. A run without a log prints no
+// footer.
 func (l *runLog) finish(code int) {
 	if l.f == nil {
 		return

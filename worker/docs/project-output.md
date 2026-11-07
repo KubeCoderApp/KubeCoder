@@ -6,7 +6,7 @@ status line per statement of the run ([project.md](project.md)), ending `[  OK  
 on failure the `[FAILED]` line is printed and that command's output is dumped in full — so a `test` or
 `lint` run, which carries on past a failure ([project.md](project.md)), dumps every failing command's
 output in turn. The whole output of every statement is kept on disk instead
-([the run log](#the-run-log)), and the run's last line names the file.
+([the run log](#the-run-log)), and the run names the file in its first line and again in its last.
 The shared subprocess runner *does* log every command it runs, but under a CLI arm that handler is
 dead, so the line never appears (D155,
 [binary-modes.md](binary-modes.md#slog-is-the-daemons-channel-d155)).
@@ -73,11 +73,20 @@ stays blank (no trailing indent), and a line that redraws itself with carriage r
 tail reads back at most the output's last 64 KiB, so one enormous line never loads in full.
 
 ```
+full output: /tmp/kc/project/test-20261011T020506Z-4242.log
 backend: poetry run pytest -q               [  OK  ] 
     ........                                          [100%]
     412 passed in 9.81s
 full output: /tmp/kc/project/test-20261011T020506Z-4242.log
 ```
+
+## A killed run names its statement
+
+Each status line is written in two parts: `<component>: <statement>` before the statement runs, the
+padding and the marker once it ends. The finished line is the same bytes either way, but a run its
+caller kills mid-statement — `timeout(1)`, a tool's time cap, even `SIGKILL`, since no signal handler
+is involved — has already printed the log's path and the statement it was in, its line cut off where
+the marker would go (KC-218). The log has whatever the statement printed before it was killed.
 
 ## The run log
 
@@ -87,19 +96,19 @@ Each run streams every statement's combined output into **one file**,
 failure dump are read back from that file** — the output is never held in memory, however much a suite
 prints. The status lines are the console's in the fixed-gap layout and uncoloured, whatever the
 terminal; the console's skip notes and stale-setup warnings stay out. The file is opened at the run's
-first statement, so a run that runs nothing leaves none. On every exit path, a fail-fast stop included,
-the log's last line is `exit status: <code>` and the run's last line, `full output: <path>`, names it.
-An agent reads the whole output and the verdict there instead of re-running the suite, even when the
-console was cut short.
+first statement, so a run that runs nothing leaves none. The run prints `full output: <path>` as the
+file opens, before that statement's status line, and again as its last line on every exit path, a
+fail-fast stop included; the log's last line is `exit status: <code>`. An agent reads the whole
+output and the verdict there instead of re-running the suite, even when the console was cut short.
 
 The timestamp and pid keep **parallel sessions** in one env from clobbering each other's file. After
 the run the directory is **pruned to the newest 20 logs** by modification time, across every verb,
 never removing the file the run just named — so a pod that is up for days under unattended runs never
 grows the directory toward its ephemeral-storage limit. A log that cannot be opened is one warning on
 stderr; the run carries on with each statement's output buffered, prints its tails and dumps as usual,
-and prints no footer.
+and prints no path.
 
 The log, like the tail, is the CLI's alone. `NewDepsForRepo` leaves `Deps.LogDir` and `Deps.Tail` at
 zero, so the remote `/projects` fan-out and the pod-start setup walk buffer each statement as before
-and their transcript stays the status lines and failure dumps — no tail, and no footer naming a file
+and their transcript stays the status lines and failure dumps — no tail, and no line naming a file
 the fleet callers cannot open ([api/surface-3.md](api/surface-3.md#the-remote-project-command-surface)).

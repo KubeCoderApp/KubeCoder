@@ -164,16 +164,19 @@ passing one the last five lines of its output, indented (`--tail N` changes the 
 prints none); and on failure that command's whole output — so a `test` or `lint` run that carries on
 past a failure prints each failing command's output in turn. Every run also writes **all** of its
 output to a log file under `/tmp/kc/project/`, each command's status line under its output and the
-run's exit status at the end, and its last line names it — `full output: <path>` — so you can read
-what a command printed, and how the run ended, without running it again. The directory keeps the
-newest 20 runs, of every verb and every session in the environment, and removes older ones. On a colour-capable terminal the two markers are **coloured**,
-green and red. Nothing else moves with the colour: the marker sits in the same column either way,
+run's exit status at the end, and names it in its first line and again in its last —
+`full output: <path>` — so you can read what a command printed, and how the run ended, without
+running it again. Each status line names its command before the command runs, so a run killed
+mid-command — by `timeout`, or a tool's time limit — still shows the log's path and the command it
+was in. The directory keeps the newest 20 runs, of every verb and every session in the environment,
+and removes older ones. On a colour-capable terminal the two markers are **coloured**, green and
+red. Nothing else moves with the colour: the marker sits in the same column either way,
 and without it the line is exactly the text it always was. KubeCoder makes no colour decision of
 its own here — it follows the usual terminal conventions, so `NO_COLOR` turns colour off everywhere,
 `TERM=dumb` counts as no colour, and `CLICOLOR_FORCE` turns it on even where the output is not a
 terminal. The transcript the [remote project tools](../using/automation.md#the-tools) hand back is
-plain text regardless, whatever the environment sets, and carries neither the tails nor the log
-footer. Full flag reference:
+plain text regardless, whatever the environment sets, and carries neither the tails nor the log's
+path. Full flag reference:
 [`kc project`](cli/kc-project.md).
 
 **`test` warns when setup is stale.** Each time a component's `setup` passes, KubeCoder records the

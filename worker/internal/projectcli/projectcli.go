@@ -163,8 +163,9 @@ type Deps struct {
 	// where a walked checkout's caches and configs land.
 	Env []string
 	// Out is the terse init.d transcript sink (status lines, skip notes, tails, dumped command
-	// output, the log footer); Err is the hard-error sink (absent/malformed/unknown-component) and
-	// takes the warning of a log file that cannot be written.
+	// output, the log's path at its start and in the footer); Err is the hard-error sink
+	// (absent/malformed/unknown-component) and takes the warning of a log file that cannot be
+	// written.
 	Out io.Writer
 	Err io.Writer
 	// Width is the terminal width (columns) the status markers are right-aligned at (WK-04). It is
@@ -184,8 +185,8 @@ type Deps struct {
 	Color bool
 	// LogDir is where each run streams its statements' full output, one
 	// `<verb>-<UTC timestamp>-<pid>.log` per run, pruned after the run to the newest 20 files and
-	// named in the run's footer (runLog). Its zero value keeps no log: each statement's output is
-	// buffered, and no footer is printed. Only NewDeps sets it — the fan-out's transcript is a wire
+	// named as it opens and in the run's footer (runLog). Its zero value keeps no log: each
+	// statement's output is buffered, and no path is printed. Only NewDeps sets it — the fan-out's transcript is a wire
 	// payload whose callers cannot open a file in this pod, and the pod-start setup walk keeps its
 	// own transcript.
 	LogDir string
@@ -263,8 +264,10 @@ func RunManifest(d Deps, m *Manifest, verb string, selected []string) int {
 // unless ContinuesAfterFailure(verb), in which case every remaining statement of this and every
 // later component still runs and the accumulated exit code is non-zero. The success path is
 // untouched by that choice: a passing statement prints its marker and the last Deps.Tail lines of
-// its output (all of it under verbose). When the run keeps a log, every status line goes into it
-// too, and on every exit path the log ends with the exit status and the footer names the file. When
+// its output (all of it under verbose). Each status line's `<component>: <statement>` half is printed
+// before its statement runs and the marker after it. When the run keeps a log, its path is printed
+// as it opens, before the first statement, every status line goes into it too, and on every exit
+// path the log ends with the exit status and the footer names the file again. When
 // every component skipped, the code is ExitNothingRan where ReportsNothingRan(verb); otherwise it
 // comes from the components that ran. A component whose setup passed is stamped with its dependency
 // manifests, and a test run warns, before a component's statements, when they changed since
@@ -292,7 +295,8 @@ func runStatements(d Deps, verb string, comps []Component, verbose bool, log *ru
 			warnStaleSetup(d, c.Name, cwd)
 		}
 		for _, stmt := range stmts {
-			out, err := log.run(c.Name+": "+stmt, wexec.Spec{Args: []string{stmt}, Cwd: cwd, Env: d.Env, Shell: true})
+			writeStart(d, log, c.Name, stmt)
+			out, err := log.run(statusPrefix(c.Name, stmt), wexec.Spec{Args: []string{stmt}, Cwd: cwd, Env: d.Env, Shell: true})
 			if err != nil {
 				writeStatus(d, log, c.Name, stmt, statusFailed)
 				out.dump(d.Out)
@@ -384,11 +388,20 @@ func ResolveCwd(repoRoot string, c Component) string {
 	return filepath.Join(repoRoot, c.Name)
 }
 
-// writeStatus prints one terse init.d status line (WK-04) to d.Out, at the caller's terminal width
-// and colour capability (Deps.Width, Deps.Color) — see statusLine for the two layouts — and writes
-// it into the run log in the fixed-gap layout, uncoloured.
+// writeStart opens the run's log, which names its file the first time, and prints the statement's
+// half of its status line, `<component>: <statement>`, before the statement runs: a run its caller
+// kills mid-statement has already named its log and the statement it was in (KC-218). writeStatus
+// completes the line.
+func writeStart(d Deps, log *runLog, name, stmt string) {
+	log.open()
+	io.WriteString(d.Out, statusPrefix(name, stmt))
+}
+
+// writeStatus completes the status line writeStart began (WK-04) on d.Out, at the caller's terminal
+// width and colour capability (Deps.Width, Deps.Color) — see statusLine for the two layouts — and
+// writes the whole line into the run log in the fixed-gap layout, uncoloured.
 func writeStatus(d Deps, log *runLog, name, stmt string, tag statusTag) {
-	io.WriteString(d.Out, statusLine(d.Width, d.Color, name, stmt, tag)+"\n")
+	io.WriteString(d.Out, statusMarker(d.Width, d.Color, statusPrefix(name, stmt), tag)+"\n")
 	log.status(statusLine(0, false, name, stmt, tag))
 }
 
@@ -409,10 +422,21 @@ func writeStatus(d Deps, log *runLog, name, stmt string, tag statusTag) {
 // straight from the user's project.yaml may hold multi-byte runes. Rune count, not display width:
 // East-Asian wide characters and combining marks count as one column each.
 func statusLine(width int, color bool, name, stmt string, tag statusTag) string {
-	prefix := name + ": " + stmt
+	prefix := statusPrefix(name, stmt)
+	return prefix + statusMarker(width, color, prefix, tag)
+}
+
+// statusPrefix is a status line's first half, `<component>: <statement>`.
+func statusPrefix(name, stmt string) string {
+	return name + ": " + stmt
+}
+
+// statusMarker is what follows prefix on its status line: the padding and the tag, laid out as
+// statusLine describes.
+func statusMarker(width int, color bool, prefix string, tag statusTag) string {
 	pad := width - statusTrailing - utf8.RuneCountInString(tag.text) - utf8.RuneCountInString(prefix)
 	if pad < statusMinGap {
-		return prefix + statusGap + tag.render(color)
+		return statusGap + tag.render(color)
 	}
-	return prefix + strings.Repeat(" ", pad) + tag.render(color) + strings.Repeat(" ", statusTrailing)
+	return strings.Repeat(" ", pad) + tag.render(color) + strings.Repeat(" ", statusTrailing)
 }
