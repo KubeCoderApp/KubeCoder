@@ -1,1 +1,1 @@
-{"exposedPorts":[{"port":9000,"type":"https","url":"https://ns-proj-abc123.home:9000"}],"name":"minio"}
+{"exposedPorts":[{"port":9000,"type":"https","url":"https://ns-proj-abc123.home:9000"}],"memoryLimit":"2Gi","name":"minio"}

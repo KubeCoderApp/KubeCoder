@@ -108,7 +108,9 @@ from .config import (
     FleetAdapter,
     ImageBuilderConfig,
     ProfileConfig,
+    ServiceConfig,
     ToolchainConfig,
+    container_memory_limit,
     profile_memory_limit,
 )
 from .constants import (
@@ -1115,6 +1117,11 @@ class PodComposer:
         # can't drift) then each extra's path verbatim. The worker uses these for launch-cwd
         # candidate discovery; it still never clones (D045).
         repo_dirs = [repo_dir_name(repo)] + [extra.path for extra in manifest.repos]
+        service_resources = {
+            entry.use: entry.resources
+            for entry in manifest.services
+            if isinstance(entry, ServiceSelector)
+        }
         return WorkerEnvConfig(
             env_id=env_id,
             cwd=manifest.cwd,
@@ -1137,6 +1144,9 @@ class PodComposer:
                     name=name,
                     exposed_ports=service_exposed_ports(
                         self._config.services[name], expose, dns_name
+                    ),
+                    memory_limit=_service_memory_limit(
+                        self._config.services[name], service_resources.get(name)
                     ),
                 )
                 for name, expose in normalized_services(manifest)
@@ -2696,6 +2706,17 @@ def _overlay_resources(base: Any, override: dict[str, Any]) -> dict[str, Any]:
         else:
             merged[key] = value
     return merged
+
+
+def _service_memory_limit(service: ServiceConfig, override: dict[str, Any] | None) -> str:
+    """The memory limit :meth:`PodComposer._service_sidecar` composes a service's container with:
+    the catalog container's, with a selector's ``resources`` override laid over it as there."""
+    resources = service.container.get("resources")
+    if override is not None:
+        resources = _overlay_resources(resources, override)
+    limit = container_memory_limit({"resources": resources})
+    assert limit is not None  # the catalog's by assert_memory_limits, an override keeps the key
+    return limit
 
 
 def _selected_toolchains(

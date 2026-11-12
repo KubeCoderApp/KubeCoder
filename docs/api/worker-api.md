@@ -849,8 +849,8 @@ implementer's call; this fixes the *content*.
   "ports": [                                // the env's application ports as the POD was composed with them (the manifest's `ports`), each with the URL its type derives — an `sslOffload` http port's is the https edge host with NO `:port` (D086), an L4 port has none. The `Port` shape surface ① projects, from the same derivation. default []
     { "name": "web", "port": 5000, "type": "http", "url": "http://pvginkel-designassistant-a3efb1.home:5000" }
   ],
-  "services": [                             // the service sidecars the pod carries, in manifest order: the catalog service's own name (the key `instructionSections` uses) and the ports it publishes, typed from the catalog entry. A service exposing nothing carries []. default []
-    { "name": "minio", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://pvginkel-designassistant-a3efb1.home:9000" } ] }
+  "services": [                             // the service sidecars the pod carries, in manifest order: the catalog service's own name (the key `instructionSections` uses), the ports it publishes, typed from the catalog entry, and `memoryLimit`, the limit its container was composed with — the catalog container's, or the manifest selector's `resources` override (a Kubernetes quantity; REQUIRED on every entry). A service exposing nothing carries []. default []
+    { "name": "minio", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://pvginkel-designassistant-a3efb1.home:9000" } ], "memoryLimit": "512Mi" }
   ],
   "packages": ["openjdk-8-jdk"],            // apt packages installed BEFORE the setup hooks. default []
   "setup": ["uv sync"],                     // hooks the worker runs in cwd. default []

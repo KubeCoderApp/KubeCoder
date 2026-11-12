@@ -292,6 +292,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         exposed_ports=[
             ExposedPort(port=9000, type=PortType.https, url="https://ns-proj-abc123.home:9000"),
         ],
+        memory_limit="2Gi",
     ),
     "WorkerEnvConfig": WorkerEnvConfig(
         env_id="ns-proj-abc123",
@@ -329,6 +330,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                         port=9000, type=PortType.https, url="https://ns-proj-abc123.home:9000"
                     ),
                 ],
+                memory_limit="2Gi",
             ),
         ],
         image_builder=True,
@@ -584,7 +586,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     # exercised on the Go remarshal.
     "Port": Port(name="raw", port=6000, type=PortType.tcp),
     "ExposedPort": ExposedPort(port=5432, type=PortType.tcp_udp),
-    "WorkerService": WorkerService(name="postgres"),
+    "WorkerService": WorkerService(name="postgres", memory_limit="1Gi"),
     "WorkerEnvConfig": WorkerEnvConfig(
         env_id="ns-proj-abc123",
         cwd="proj",

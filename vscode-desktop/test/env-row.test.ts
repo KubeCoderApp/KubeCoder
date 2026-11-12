@@ -272,6 +272,7 @@ test('the ports list the app ports and every service exposed port', () => {
         name: 'redis',
         state: 'running',
         exposedPorts: [{ port: 6379, type: 'tcp', url: 'kubecoder-a1b2c3.home:6379' }],
+        lastTermination: null,
       },
     ],
   });

@@ -389,6 +389,20 @@ export interface ServiceStatus {
   name: string;
   state: string;
   exposedPorts?: ExposedPort[];
+  lastTermination: ServiceTermination | null;
+}
+
+/**
+ * The end of one run of a service's container, as the pod's own container status reports it.
+ *
+ * Each field is the status's own, verbatim, and null where the status carries none — never a
+ * synthesized cause. All three are required, with no default (D170): a defaulted null reads as
+ * "the pod reported none" from a construction that forgot to fill it.
+ */
+export interface ServiceTermination {
+  reason: string | null;
+  exitCode: number | null;
+  finishedAt: string | null;
 }
 
 /**
@@ -721,6 +735,7 @@ export interface WorkerPreamble {
 export interface WorkerService {
   name: string;
   exposedPorts?: ExposedPort[];
+  memoryLimit: string;
 }
 
 /**

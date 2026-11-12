@@ -68,6 +68,7 @@ EXPECTED_TS_DEFS = {
     "SambaCapability",
     "ScoredRepoItem",
     "ServiceStatus",
+    "ServiceTermination",
     "SessionCwdsResponse",
     "SessionListResponse",
     "SessionMode",

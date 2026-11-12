@@ -246,13 +246,25 @@ const (
 	EnvReadTransport
 )
 
-// ServiceStatus is the worker-local decode of one composed sidecar service (D029): its name and its
-// lifecycle state. The ports it publishes are NOT decoded here — they are a compose-time fact `kc env
-// describe` reads from the pod's own mounted env file, so the only thing this carries beyond the join
-// key is what the controller alone can know, the service's readiness.
+// ServiceStatus is the worker-local decode of one composed sidecar service (D029): its name, its
+// lifecycle state and its container's last termination. The ports it publishes and its memory limit
+// are NOT decoded here — they are compose-time facts `kc env describe` reads from the pod's own
+// mounted env file, so the only things this carries beyond the join key are what the controller alone
+// can know: the service's readiness, and how its container last stopped.
 type ServiceStatus struct {
 	Name  string `json:"name"`
 	State string `json:"state"`
+	// LastTermination is nil for a service whose container has not terminated.
+	LastTermination *ServiceTermination `json:"lastTermination"`
+}
+
+// ServiceTermination is the pod's record of a service container's most recent termination. Each
+// field is nil where the pod's status carries none. FinishedAt is the controller's RFC 3339 instant,
+// kept as the string it arrived as.
+type ServiceTermination struct {
+	Reason     *string `json:"reason"`
+	ExitCode   *int    `json:"exitCode"`
+	FinishedAt *string `json:"finishedAt"`
 }
 
 // TunnelCapability, SshdCapability, CapacityExemptCapability and Capabilities are the TOLERANT subset

@@ -85,6 +85,8 @@ from kubecoder_contracts import (
     RuntimeState,
     SambaCapability,
     ServiceSelector,
+    ServiceStatus,
+    ServiceTermination,
     SessionCwdsResponse,
     SessionEntry,
     SessionListResponse,
@@ -124,6 +126,7 @@ from kubecoder_contracts import (
     WorkerEnvConfig,
     WorkerGithub,
     WorkerPreamble,
+    WorkerService,
     WorkerSshd,
     WorkerStatus,
     is_platform_env_name,
@@ -2318,8 +2321,9 @@ def test_worker_env_config_ports_round_trip() -> None:
 
 
 def test_worker_env_config_services_round_trip() -> None:
-    # A composed service sidecar is its catalog name plus the ports it publishes, each in the
-    # `ExposedPort` shape; `exposedPorts` is the camelCase wire key.
+    # A composed service sidecar is its catalog name, the ports it publishes, each in the
+    # `ExposedPort` shape, and the memory limit its container was composed with; `exposedPorts`
+    # and `memoryLimit` are the camelCase wire keys.
     cfg = WorkerEnvConfig.model_validate(
         {
             "envId": "pvginkel-designassistant-a3efb1",
@@ -2337,16 +2341,72 @@ def test_worker_env_config_services_round_trip() -> None:
                             "url": "http://pvginkel-designassistant-a3efb1.home:9000",
                         }
                     ],
+                    "memoryLimit": "512Mi",
                 },
-                {"name": "postgres"},
+                {"name": "postgres", "memoryLimit": "1Gi"},
             ],
         }
     )
     assert [s.name for s in cfg.services] == ["minio", "postgres"]
     assert cfg.services[0].exposed_ports[0].port == 9000
     assert cfg.services[1].exposed_ports == []
+    assert [s.memory_limit for s in cfg.services] == ["512Mi", "1Gi"]
     wire = cfg.model_dump(by_alias=True)
     assert wire["services"][0]["exposedPorts"][0]["type"] == "http"
+    assert wire["services"][1]["memoryLimit"] == "1Gi"
+
+
+def test_worker_service_memory_limit_is_required() -> None:
+    # Slice 253 (D170): no default — an env.json service entry without its limit is refused rather
+    # than read as a service with none.
+    with pytest.raises(ValidationError) as exc:
+        WorkerService.model_validate({"name": "postgres", "exposedPorts": []})
+    assert [e["loc"] for e in exc.value.errors()] == [("memoryLimit",)]
+
+
+def test_service_status_last_termination_is_required_and_nullable() -> None:
+    # Slice 253 (D170): `lastTermination` has no default — null is a statement the producer makes
+    # (the container has not terminated), never what an unfilled construction reads as. The same
+    # holds for each of the termination's three fields.
+    with pytest.raises(ValidationError) as exc:
+        ServiceStatus.model_validate({"name": "postgres", "state": "ready"})
+    assert [e["loc"] for e in exc.value.errors()] == [("lastTermination",)]
+    with pytest.raises(ValidationError) as exc:
+        ServiceTermination.model_validate({})
+    assert sorted(e["loc"] for e in exc.value.errors()) == [
+        ("exitCode",),
+        ("finishedAt",),
+        ("reason",),
+    ]
+
+    never = ServiceStatus.model_validate(
+        {"name": "postgres", "state": "ready", "lastTermination": None}
+    )
+    assert never.last_termination is None
+    assert never.model_dump(by_alias=True, mode="json")["lastTermination"] is None
+
+
+def test_service_status_last_termination_round_trips_a_full_timestamp() -> None:
+    # Slice 253: `finishedAt` is an instant, with its date, time and offset, so a reader can order
+    # it against another moment.
+    killed = ServiceStatus.model_validate(
+        {
+            "name": "postgres",
+            "state": "ready",
+            "lastTermination": {
+                "reason": "OOMKilled",
+                "exitCode": 137,
+                "finishedAt": "2026-11-12T08:15:30Z",
+            },
+        }
+    )
+    assert killed.last_termination is not None
+    assert killed.last_termination.finished_at == datetime(2026, 11, 12, 8, 15, 30, tzinfo=UTC)
+    assert killed.model_dump(by_alias=True, mode="json")["lastTermination"] == {
+        "reason": "OOMKilled",
+        "exitCode": 137,
+        "finishedAt": "2026-11-12T08:15:30Z",
+    }
 
 
 def test_worker_env_config_ports_services_and_samba_default_empty() -> None:

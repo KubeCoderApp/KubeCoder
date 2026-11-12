@@ -268,10 +268,28 @@ class ExposedPort(CamelModel):
     url: str | None = None
 
 
+class ServiceTermination(CamelModel):
+    """The end of one run of a service's container, as the pod's own container status reports it.
+
+    Each field is the status's own, verbatim, and null where the status carries none — never a
+    synthesized cause. All three are required, with no default (D170): a defaulted null reads as
+    "the pod reported none" from a construction that forgot to fill it.
+    """
+
+    reason: str | None  # the pod's token: OOMKilled | Error | Completed | ...
+    exit_code: int | None
+    finished_at: datetime | None  # the instant that run ended
+
+
 class ServiceStatus(CamelModel):
     name: str
     state: str  # ready | ... (derived from the native sidecar)
     exposed_ports: list[ExposedPort] = Field(default_factory=list)
+    # The most recent termination of the service's container, the only one a pod's status keeps.
+    # Null when the container has not terminated since its pod was created, and for an env with no
+    # pod. Required, no default (D170): a defaulted null reads as "never terminated" from a
+    # construction that forgot to fill it.
+    last_termination: ServiceTermination | None
 
 
 class Port(CamelModel):

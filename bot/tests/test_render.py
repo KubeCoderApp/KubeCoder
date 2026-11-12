@@ -643,6 +643,7 @@ def test_port_links_count_spans_ports_and_services() -> None:  # R5
             exposed_ports=[
                 ExposedPort(port=6000 + i, type=PortType.http, url=f"http://e-1.home:{6000 + i}")
             ],
+            last_termination=None,
         )
         for i in range(render._PORT_LINKS_CAP)
     ]
@@ -672,6 +673,7 @@ def _maxed_env(status: EnvStatus, *, nports: int, logs_url: str | None = None) -
             name="s" * 60,
             state="ready",
             exposed_ports=[ExposedPort(port=6000 + i, type=PortType.http, url=long_url)],
+            last_termination=None,
         )
         for i in range(nports)
     ]

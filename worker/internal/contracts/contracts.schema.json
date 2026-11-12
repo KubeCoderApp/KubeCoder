@@ -1140,13 +1140,18 @@
           "title": "Exposedports",
           "type": "array"
         },
+        "memoryLimit": {
+          "title": "Memorylimit",
+          "type": "string"
+        },
         "name": {
           "title": "Name",
           "type": "string"
         }
       },
       "required": [
-        "name"
+        "name",
+        "memoryLimit"
       ],
       "title": "WorkerService",
       "type": "object"

@@ -980,6 +980,9 @@ type WorkerService struct {
 	// ExposedPorts corresponds to the JSON schema field "exposedPorts".
 	ExposedPorts []ExposedPort `json:"exposedPorts,omitempty"`
 
+	// MemoryLimit corresponds to the JSON schema field "memoryLimit".
+	MemoryLimit string `json:"memoryLimit"`
+
 	// Name corresponds to the JSON schema field "name".
 	Name string `json:"name"`
 }

@@ -685,7 +685,8 @@ func newEnvDescribeCmd() *cobra.Command {
 		Short: "Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, memory limit, and declared repos; --output=json emits the projected view",
 		Long: "describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs " +
 			"(what each tool or service is for, including any operator-authored dev credentials the blurb " +
-			"carries), the service and application ports, the env DNS name, the memory limit, the image " +
+			"carries), the service and application ports, each service's memory limit and the last " +
+			"termination of its container, the env DNS name, the memory limit, the image " +
 			"builder where this pod carries one, capabilities (github / fleet-admin / capacity-exempt / " +
 			"code-tunnel / samba / sshd), status, the environment's mode (normal or recovery), its outstanding errors and " +
 			"warnings, and the repos its .kubecoder/config.yaml declares (each one's URL, in-pod " +
@@ -693,7 +694,8 @@ func newEnvDescribeCmd() *cobra.Command {
 			"the pod was composed with is read from the pod's own mounted env file, which the controller " +
 			"writes only just before creating the pod, so a config.yaml edit still waiting on a restart " +
 			"is never reported as live; what the controller alone knows — status, mode, name, issues, " +
-			"the code-tunnel and sshd states, and each service's readiness — is self-read with this " +
+			"the code-tunnel and sshd states, and each service's readiness and last termination — is " +
+			"self-read with this " +
 			"env's self-action token. The repo list and the capacity exemption are self-read too, and they " +
 			"are the exception: both are config.yaml as it stands now, so after an edit the repo list can " +
 			"run ahead of a restart and list a repo the pod does not check out yet, and the exemption is " +

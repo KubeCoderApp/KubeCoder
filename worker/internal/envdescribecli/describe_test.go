@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
@@ -41,6 +43,8 @@ func (f *fakeEnvReadClient) ImageDrift(envId string) controllerclient.ImageDrift
 }
 
 func strptr(s string) *string { return &s }
+
+func intptr(i int) *int { return &i }
 
 // modeValue returns the value on the rundown's `mode:` header line. Grepping the whole rundown for
 // the mode word cannot pin it: a recovery env's issue title and detail carry "recovery" too, so a
@@ -92,8 +96,9 @@ const (
 
 // composedPod lays the COMPOSE-TIME half over a Deps: what this pod's own mounted env file carries —
 // its DNS name, its memory limit, its three composed capabilities, one application port, and two
-// composed service sidecars with the ports each publishes (postgres, matched by an instruction
-// section for its ports; minio, unmatched). A test that needs a differently-composed pod overrides
+// composed service sidecars with the ports each publishes and the memory limit each runs under
+// (postgres, matched by an instruction section for its ports; minio, unmatched). A test that needs a
+// differently-composed pod overrides
 // these on the Deps depsFor hands back.
 func composedPod(d *Deps) {
 	d.DNSName = "my-env.home"
@@ -105,8 +110,8 @@ func composedPod(d *Deps) {
 		{Name: "web", Port: 5000, Type: contracts.PortTypeHttp, Url: strptr("http://my-env.home:5000")},
 	}
 	d.Services = []contracts.WorkerService{
-		{Name: "postgres", ExposedPorts: []contracts.ExposedPort{{Port: 5432, Type: contracts.PortTypeTcp}}},
-		{Name: "minio", ExposedPorts: []contracts.ExposedPort{
+		{Name: "postgres", MemoryLimit: "1Gi", ExposedPorts: []contracts.ExposedPort{{Port: 5432, Type: contracts.PortTypeTcp}}},
+		{Name: "minio", MemoryLimit: "512Mi", ExposedPorts: []contracts.ExposedPort{
 			{Port: 9000, Type: contracts.PortTypeHttp, Url: strptr("http://my-env.home:9000")},
 		}},
 	}
@@ -551,6 +556,171 @@ func TestServiceListIsComposedAndOnlyItsStateIsLive(t *testing.T) {
 	}
 	if strings.Contains(s, "redis") {
 		t.Errorf("a service only the self-read names is not this pod's and must not render; got:\n%s", s)
+	}
+
+	// The same holds for a termination: the self-read's `redis` one reaches no entry, and the composed
+	// service it does not name carries none.
+	env.Services[1].LastTermination = &controllerclient.ServiceTermination{Reason: strptr("OOMKilled")}
+	d2, _, out2, _ := depsFor(env, "", nil)
+	d2.Services = d.Services
+	if code := Run(d2, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	var view describeView
+	if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+	}
+	if len(view.Services) != 2 || view.Services[0].LastTermination != nil || view.Services[1].LastTermination != nil {
+		t.Errorf("no composed service terminated; got %+v", view.Services)
+	}
+}
+
+// Slice 253 (R3): each `services[]` entry of `--output=json` carries the memory limit the service was
+// composed with, off the env file, and its container's last termination, off the self-read: an object
+// with `reason`, `exitCode` and `finishedAt` for a container that terminated, an explicit null for one
+// that has not. `finishedAt` is the controller's instant, unaltered, and it parses as RFC 3339 — which
+// is what lets a reader order it against another moment. The state beside it stays the readiness.
+func TestServicesCarryTheirMemoryLimitAndLastTerminationInJSON(t *testing.T) {
+	env := fullEnv()
+	env.Services = []controllerclient.ServiceStatus{
+		{Name: "postgres", State: "ready", LastTermination: &controllerclient.ServiceTermination{
+			Reason: strptr("OOMKilled"), ExitCode: intptr(137), FinishedAt: strptr("2026-11-12T08:15:30Z"),
+		}},
+		{Name: "minio", State: "ready"},
+	}
+	d, _, out, _ := depsFor(env, "", nil)
+
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	var view struct {
+		Services []map[string]json.RawMessage `json:"services"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out.String())
+	}
+	if len(view.Services) != 2 {
+		t.Fatalf("services = %d entries, want 2:\n%s", len(view.Services), out.String())
+	}
+	wantKeys := []string{"lastTermination", "memoryLimit", "name", "ports", "state"}
+	for _, s := range view.Services {
+		keys := make([]string, 0, len(s))
+		for k := range s {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		if !reflect.DeepEqual(keys, wantKeys) {
+			t.Errorf("service entry keys = %v, want %v", keys, wantKeys)
+		}
+	}
+
+	postgres, minio := view.Services[0], view.Services[1]
+	if string(postgres["memoryLimit"]) != `"1Gi"` || string(minio["memoryLimit"]) != `"512Mi"` {
+		t.Errorf("memoryLimit = %s / %s, want the env file's 1Gi / 512Mi", postgres["memoryLimit"], minio["memoryLimit"])
+	}
+	if string(postgres["state"]) != `"ready"` {
+		t.Errorf("state = %s, want the self-read's readiness beside the termination", postgres["state"])
+	}
+	if string(minio["lastTermination"]) != "null" {
+		t.Errorf("a service that has not terminated must carry an explicit null; got %s", minio["lastTermination"])
+	}
+	var killed struct {
+		Reason     string `json:"reason"`
+		ExitCode   int    `json:"exitCode"`
+		FinishedAt string `json:"finishedAt"`
+	}
+	if err := json.Unmarshal(postgres["lastTermination"], &killed); err != nil {
+		t.Fatalf("lastTermination is not an object: %v\n%s", err, postgres["lastTermination"])
+	}
+	if killed.Reason != "OOMKilled" || killed.ExitCode != 137 || killed.FinishedAt != "2026-11-12T08:15:30Z" {
+		t.Errorf("lastTermination = %+v, want OOMKilled / 137 / 2026-11-12T08:15:30Z", killed)
+	}
+	finished, err := time.Parse(time.RFC3339, killed.FinishedAt)
+	if err != nil {
+		t.Fatalf("finishedAt %q is not an RFC 3339 instant: %v", killed.FinishedAt, err)
+	}
+	gateStarted := time.Date(2026, 11, 12, 8, 0, 0, 0, time.UTC)
+	if !finished.After(gateStarted) {
+		t.Errorf("finishedAt %v must order after %v", finished, gateStarted)
+	}
+}
+
+// What the pod left out of a termination stays null in `--output=json` — no reason, exit code or
+// time is invented on the way through.
+func TestATerminationThePodGaveNoDetailForCarriesNullsInJSON(t *testing.T) {
+	env := fullEnv()
+	env.Services = []controllerclient.ServiceStatus{
+		{Name: "postgres", State: "ready", LastTermination: &controllerclient.ServiceTermination{}},
+	}
+	d, _, out, _ := depsFor(env, "", nil)
+
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	var view describeView
+	if err := json.Unmarshal(out.Bytes(), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out.String())
+	}
+	got := view.Services[0].LastTermination
+	if got == nil || got.Reason != nil || got.ExitCode != nil || got.FinishedAt != nil {
+		t.Errorf("lastTermination = %+v, want an object of three nulls", got)
+	}
+	if !strings.Contains(out.String(), `"reason": null`) || !strings.Contains(out.String(), `"exitCode": null`) ||
+		!strings.Contains(out.String(), `"finishedAt": null`) {
+		t.Errorf("each absent part must be an explicit null; got:\n%s", out.String())
+	}
+}
+
+// The human rundown shows every service's memory limit, and its last termination only when there is
+// one, as the parts the pod reported.
+func TestHumanRundownShowsAServicesLimitAndItsTerminationOnlyWhenThereIsOne(t *testing.T) {
+	env := fullEnv()
+	env.Services = []controllerclient.ServiceStatus{
+		{Name: "postgres", State: "ready", LastTermination: &controllerclient.ServiceTermination{
+			Reason: strptr("OOMKilled"), ExitCode: intptr(137), FinishedAt: strptr("2026-11-12T08:15:30Z"),
+		}},
+		{Name: "minio", State: "ready"},
+	}
+	d, _, out, _ := depsFor(env, "", nil)
+
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	s := out.String()
+	wantServices := "services:\n" +
+		"  postgres (ready)\n" +
+		"    memory limit: 1Gi\n" +
+		"    last termination: OOMKilled, exit code 137, finished 2026-11-12T08:15:30Z\n" +
+		"    ports: 5432/tcp\n" +
+		"  minio (ready)\n" +
+		"    memory limit: 512Mi\n" +
+		"    ports: 9000/http http://my-env.home:9000\n"
+	if !strings.Contains(s, wantServices) {
+		t.Errorf("services section wrong; want:\n%s\ngot:\n%s", wantServices, s)
+	}
+	if strings.Count(s, "last termination:") != 1 {
+		t.Errorf("only the terminated service carries a termination line; got:\n%s", s)
+	}
+}
+
+// A termination line carries only the parts the pod reported, in a fixed order, and `(none)` when it
+// reported none.
+func TestTerminationLineRendersOnlyWhatThePodReported(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   terminationView
+		want string
+	}{
+		{"all three", terminationView{Reason: strptr("Error"), ExitCode: intptr(1), FinishedAt: strptr("2026-11-12T08:15:30Z")}, "Error, exit code 1, finished 2026-11-12T08:15:30Z"},
+		{"a clean exit", terminationView{Reason: strptr("Completed"), ExitCode: intptr(0)}, "Completed, exit code 0"},
+		{"no reason", terminationView{ExitCode: intptr(143), FinishedAt: strptr("2026-11-12T08:15:30Z")}, "exit code 143, finished 2026-11-12T08:15:30Z"},
+		{"nothing", terminationView{}, "(none)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := terminationLine(tc.in); got != tc.want {
+				t.Errorf("terminationLine = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

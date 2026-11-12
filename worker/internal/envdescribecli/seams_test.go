@@ -28,7 +28,7 @@ const seamEnvJSON = `{
   "preamble": {"instructions": "The seam env builds the worker."},
   "instructionSections": [{"name": "redis", "instructions": "Redis 7. Login with dev/dev123."}],
   "ports": [{"name": "api", "port": 8080, "type": "http", "url": "http://seam-env.home:8080"}],
-  "services": [{"name": "redis", "exposedPorts": [{"port": 6379, "type": "tcp"}]}]
+  "services": [{"name": "redis", "exposedPorts": [{"port": 6379, "type": "tcp"}], "memoryLimit": "256Mi"}]
 }`
 
 // newDepsFromEnvJSON writes body to a temp env.json and points the process environment at it
@@ -88,7 +88,7 @@ func TestNewDepsSourcesTheComposeTimeHalfFromTheMountedEnvFile(t *testing.T) {
 		t.Errorf("Ports = %#v, want %#v", d.Ports, wantPorts)
 	}
 	wantServices := []contracts.WorkerService{
-		{Name: "redis", ExposedPorts: []contracts.ExposedPort{{Port: 6379, Type: contracts.PortTypeTcp}}},
+		{Name: "redis", ExposedPorts: []contracts.ExposedPort{{Port: 6379, Type: contracts.PortTypeTcp}}, MemoryLimit: "256Mi"},
 	}
 	if !reflect.DeepEqual(d.Services, wantServices) {
 		t.Errorf("Services = %#v, want %#v", d.Services, wantServices)
@@ -114,6 +114,7 @@ func TestTheMountedEnvFileReachesTheRenderedRundown(t *testing.T) {
 		"memory limit: 12Gi\n",
 		"dns name:     seam-env.home\n",
 		"  redis (ready)\n",
+		"    memory limit: 256Mi\n",
 		"    ports: 6379/tcp\n",
 		"  api  8080/http  http://seam-env.home:8080\n",
 		"  " + imageBuilderName + "\n",

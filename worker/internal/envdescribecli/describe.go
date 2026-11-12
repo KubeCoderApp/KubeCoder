@@ -5,20 +5,22 @@
 //
 //   - the mounted env.json, for every COMPOSE-TIME fact — the env-level `preamble.instructions` and
 //     the per-service/tool `instructionSections` (D147), the application ports, the composed service
-//     list with the ports each publishes, the memory limit, the DNS name, the image-builder flag and
+//     list with the ports each publishes and the memory limit each runs under, the dev container's
+//     memory limit, the DNS name, the image-builder flag and
 //     the three composed capabilities (the github grant level, fleet reach, the Samba sidecar).
 //     That file is written only immediately before the pod that mounts it is created
 //     (worker-api.md), so what it carries is what THIS pod was composed from: a `.kubecoder/config.yaml`
 //     edit still waiting on a restart cannot reach any of these facts.
 //   - the controller's env self-read (`GET /environments/{envId}`, D184) presented with the per-env
 //     self-action token, for what is genuinely LIVE — status, mode, name, the issues channel, the
-//     code-tunnel and sshd lifecycle states, and each composed service's readiness — and for the
+//     code-tunnel and sshd lifecycle states, and each composed service's readiness and its
+//     container's last termination — and for the
 //     repos the env declares and its capacity exemption. Both are the controller's live read of
 //     config.yaml as it stands now: a repo added there is listed before the restart that clones it,
 //     and the exemption is the one the admission gate applies, which no pod is composed from.
 //
 // Two blocks join the sources rather than taking one: `services:` pairs the composed list with the
-// self-read's readiness, and `capabilities:` splits leaf by leaf — the three composed grants off the
+// self-read's readiness and last termination, and `capabilities:` splits leaf by leaf — the three composed grants off the
 // file, the capacity exemption and the two lifecycle states off the wire. The fleet-facing surfaces keep reading the
 // controller's whole capability block, so between a config edit and the restart that applies it this
 // command and an env card may disagree about a grant.
@@ -171,10 +173,24 @@ type sectionView struct {
 	Ports        []portView `json:"ports"`
 }
 
+// serviceView is one composed service. MemoryLimit is the limit its container was composed with, off
+// the env file; State and LastTermination are the self-read's. LastTermination is null for a service
+// whose container has not terminated, and for one the self-read does not name.
 type serviceView struct {
-	Name  string     `json:"name"`
-	State string     `json:"state"`
-	Ports []portView `json:"ports"`
+	Name            string           `json:"name"`
+	State           string           `json:"state"`
+	MemoryLimit     string           `json:"memoryLimit"`
+	LastTermination *terminationView `json:"lastTermination"`
+	Ports           []portView       `json:"ports"`
+}
+
+// terminationView is a service container's most recent termination, projected one-to-one from the
+// self-read: each field stays null where the pod reported none, and FinishedAt is an RFC 3339
+// instant.
+type terminationView struct {
+	Reason     *string `json:"reason"`
+	ExitCode   *int    `json:"exitCode"`
+	FinishedAt *string `json:"finishedAt"`
 }
 
 type portView struct {
@@ -244,8 +260,9 @@ func Run(d Deps, jsonOutput bool) int {
 }
 
 // buildView assembles the projected view from the pod's own compose-time facts (d) joined with the
-// live self-read (env). The composed service list is d's — a service the self-read names but the pod
-// does not carry is not this pod's — and each entry's state is the self-read's, matched by name. The
+// live self-read (env). The composed service list is d's, each entry with the memory limit it was
+// composed with — a service the self-read names but the pod does not carry is not this pod's — and
+// each entry's state and last termination are the self-read's, matched by name. The
 // declared repos are the self-read's alone. An instruction section's ports come from the composed
 // service that shares its name (empty for a tool with no service ports). All slices are non-nil (make with len 0) so an empty section/service/port
 // set renders `[]` under --output=json, the `kc project list` idiom.
@@ -261,10 +278,13 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 
 	services := make([]serviceView, 0, len(d.Services))
 	for _, s := range d.Services {
+		live := liveService(s.Name, env.Services)
 		services = append(services, serviceView{
-			Name:  s.Name,
-			State: serviceState(s.Name, env.Services),
-			Ports: toPortViews(s.ExposedPorts),
+			Name:            s.Name,
+			State:           live.State,
+			MemoryLimit:     s.MemoryLimit,
+			LastTermination: toTerminationView(live.LastTermination),
+			Ports:           toPortViews(s.ExposedPorts),
 		})
 	}
 
@@ -326,17 +346,25 @@ func exposedPortsForService(name string, services []contracts.WorkerService) []p
 	return []portView{}
 }
 
-// serviceState returns the live state the self-read reports for the named composed service, or "" —
-// rendered `(none)` — when the self-read names no such service. That gap is real rather than
-// defensive: the controller re-derives its list from the env's on-disk config.yaml, so an edit
-// removing a service leaves the pod still carrying it with nothing live to say about it.
-func serviceState(name string, services []controllerclient.ServiceStatus) string {
+// liveService returns what the self-read reports for the named composed service, or the zero value —
+// a state of "", rendered `(none)`, and no termination — when the self-read names no such service.
+// That gap is real rather than defensive: the controller re-derives its list from the env's on-disk
+// config.yaml, so an edit removing a service leaves the pod still carrying it with nothing live to
+// say about it.
+func liveService(name string, services []controllerclient.ServiceStatus) controllerclient.ServiceStatus {
 	for _, s := range services {
 		if s.Name == name {
-			return s.State
+			return s
 		}
 	}
-	return ""
+	return controllerclient.ServiceStatus{}
+}
+
+func toTerminationView(t *controllerclient.ServiceTermination) *terminationView {
+	if t == nil {
+		return nil
+	}
+	return &terminationView{Reason: t.Reason, ExitCode: t.ExitCode, FinishedAt: t.FinishedAt}
 }
 
 func toPortViews(ports []contracts.ExposedPort) []portView {
@@ -447,6 +475,10 @@ func renderHuman(out io.Writer, v describeView) {
 	}
 	for _, s := range v.Services {
 		fmt.Fprintf(out, "  %s (%s)\n", s.Name, orNone(s.State))
+		fmt.Fprintf(out, "    memory limit: %s\n", orNone(s.MemoryLimit))
+		if s.LastTermination != nil {
+			fmt.Fprintf(out, "    last termination: %s\n", terminationLine(*s.LastTermination))
+		}
 		if line := portLine(s.Ports); line != "" {
 			fmt.Fprintf(out, "    ports: %s\n", line)
 		}
@@ -530,6 +562,23 @@ func portLine(ports []portView) string {
 		parts[i] = s
 	}
 	return strings.Join(parts, ", ")
+}
+
+// terminationLine renders a termination as the parts the pod reported, in a fixed order: the reason
+// token, the exit code, the instant it finished. A termination carrying none of them renders
+// `(none)`.
+func terminationLine(t terminationView) string {
+	var parts []string
+	if t.Reason != nil {
+		parts = append(parts, *t.Reason)
+	}
+	if t.ExitCode != nil {
+		parts = append(parts, fmt.Sprintf("exit code %d", *t.ExitCode))
+	}
+	if t.FinishedAt != nil {
+		parts = append(parts, "finished "+*t.FinishedAt)
+	}
+	return orNone(strings.Join(parts, ", "))
 }
 
 func orNone(s string) string {

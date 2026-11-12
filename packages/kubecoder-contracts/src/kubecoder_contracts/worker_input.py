@@ -94,6 +94,9 @@ class WorkerService(CamelModel):
 
     name: str
     exposed_ports: list[ExposedPort] = Field(default_factory=list)
+    # The memory limit the service's container was composed with, as the pod carries the quantity
+    # (e.g. "1Gi"): the catalog container's, or the manifest selector's `resources` override.
+    memory_limit: str
 
 
 class WorkerEnvConfig(CamelModel):

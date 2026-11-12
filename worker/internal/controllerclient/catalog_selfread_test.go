@@ -210,7 +210,7 @@ func TestSelfReadBearerRequestShapingAndDecode(t *testing.T) {
 }
 
 // A 200 decodes the LIVE env-facts subset `kc env describe` renders — each composed service's
-// readiness, the two lifecycle capabilities (codeTunnel / sshd) and the declared repos — from a
+// readiness and last termination, the two lifecycle capabilities (codeTunnel / sshd) and the declared repos — from a
 // realistic Environment payload; the name+status `kc status` reads still decode alongside them. The payload's compose-time
 // keys ride along undecoded on purpose: `exposedPorts`, `ports`, `endpoints`, `memoryLimit` and the
 // `github` / `fleetAdmin` / `samba` capability leaves are read from the pod's own mounted env file,
@@ -233,8 +233,10 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 				"sshd": { "enabled": true, "state": "running", "url": "https://kubecoder.home/environments/` + testEnvID + `/ssh/open" }
 			},
 			"services": [
-				{ "name": "postgres", "state": "ready", "exposedPorts": [] },
-				{ "name": "minio", "state": "ready", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://` + testEnvID + `.home:9000" } ] }
+				{ "name": "postgres", "state": "ready", "exposedPorts": [],
+				  "lastTermination": { "reason": "OOMKilled", "exitCode": 137, "finishedAt": "2026-11-12T08:15:30Z" } },
+				{ "name": "minio", "state": "ready", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://` + testEnvID + `.home:9000" } ],
+				  "lastTermination": null }
 			],
 			"ports": [ { "name": "web", "port": 5000, "type": "http", "url": "http://` + testEnvID + `.home:5000" } ],
 			"endpoints": { "dnsName": "` + testEnvID + `.home", "loadBalancerIP": "10.2.1.37" },
@@ -277,6 +279,15 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	if len(env.Services) != 2 || env.Services[0].Name != "postgres" || env.Services[0].State != "ready" ||
 		env.Services[1].Name != "minio" {
 		t.Fatalf("services = %+v, want postgres+minio with their states", env.Services)
+	}
+	killed := env.Services[0].LastTermination
+	if killed == nil || killed.Reason == nil || *killed.Reason != "OOMKilled" ||
+		killed.ExitCode == nil || *killed.ExitCode != 137 ||
+		killed.FinishedAt == nil || *killed.FinishedAt != "2026-11-12T08:15:30Z" {
+		t.Errorf("postgres lastTermination = %+v, want OOMKilled / 137 / 2026-11-12T08:15:30Z", killed)
+	}
+	if env.Services[1].LastTermination != nil {
+		t.Errorf("minio lastTermination = %+v, want nil for the wire's null", env.Services[1].LastTermination)
 	}
 	develop := "develop"
 	wantRepos := []controllerclient.DeclaredRepo{

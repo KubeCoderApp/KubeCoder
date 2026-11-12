@@ -185,9 +185,42 @@ def test_env_config_map_carries_the_composed_ports_and_services() -> None:
         {
             "name": "minio",
             "exposedPorts": [{"port": 9000, "type": "http", "url": f"http://{ENV_ID}.home:9000"}],
+            "memoryLimit": "512Mi",
         },
-        {"name": "postgres", "exposedPorts": []},
+        {"name": "postgres", "exposedPorts": [], "memoryLimit": "1Gi"},
     ]
+
+
+def test_env_config_map_service_memory_limit_is_the_composed_sidecars() -> None:
+    # Slice 253 (R3, D186): each service's `memoryLimit` in env.json is the limit its sidecar
+    # carries in the pod spec — the selector's `resources` override where it has one, the
+    # catalog's for a bare name — under the service's own name where the catalog names the
+    # container otherwise.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["edge"] = {
+        "container": {
+            "name": "edge-proxy",
+            "image": "registry:5000/edge:latest",
+            "resources": {"limits": {"memory": "256Mi"}},
+        }
+    }
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "services": [
+                {"use": "postgres", "resources": {"limits": {"memory": "4Gi"}}},
+                {"use": "edge", "resources": {"limits": {"memory": "256Mi", "cpu": "1"}}},
+                "minio",
+            ],
+        },
+        config_dict=config_dict,
+    )
+    services = json.loads(composed.config_map["data"]["env.json"])["services"]
+    limits = {service["name"]: service["memoryLimit"] for service in services}
+    assert limits == {"postgres": "4Gi", "edge": "256Mi", "minio": "512Mi"}
+    containers = {"postgres": "postgres", "edge": "edge-proxy", "minio": "minio"}
+    for service, container in containers.items():
+        assert limits[service] == _sidecar(composed, container)["resources"]["limits"]["memory"]
 
 
 def test_env_config_map_port_urls_come_from_the_projections_derivation() -> None:
@@ -2067,7 +2100,8 @@ def test_service_selector_resources_leave_the_shared_catalog_block_untouched() -
 
 def test_service_selector_resources_change_nothing_but_that_sidecars_resources() -> None:
     # Slice 252: the override reaches the service's sidecar alone — the env's other containers,
-    # its volumes, its Services and its env file compose exactly as without it.
+    # its volumes and its Services compose exactly as without it. Slice 253: its env file states
+    # that service's limit, and is otherwise as without it.
     override = {"limits": {"memory": "2Gi"}}
     services = [{"use": "minio", "expose": [9000], "resources": override}, "postgres"]
     plain = _compose_manifest(SAMPLE_MANIFEST)
@@ -2077,6 +2111,13 @@ def test_service_selector_resources_change_nothing_but_that_sidecars_resources()
         "requests": {"memory": "256Mi"},
     }
     _sidecar(composed, "minio")["resources"] = _sidecar(plain, "minio")["resources"]
+    env_file = json.loads(composed.config_map["data"]["env.json"])
+    plain_env_file = json.loads(plain.config_map["data"]["env.json"])
+    minio = next(s for s in env_file["services"] if s["name"] == "minio")
+    assert minio["memoryLimit"] == "2Gi"
+    minio["memoryLimit"] = "512Mi"
+    assert env_file == plain_env_file
+    composed.config_map["data"]["env.json"] = plain.config_map["data"]["env.json"]
     assert composed == plain
 
 

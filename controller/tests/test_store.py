@@ -3752,6 +3752,182 @@ def test_a_dropped_service_is_not_projected_as_a_running_one(
     assert env.services[0].state == "ready"
 
 
+# --- a service's last termination (slice 253) -------------------------------------------
+
+
+def _env_with_service_terminations(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    env_id: str,
+    terminations: dict[str, ContainerTermination],
+    *,
+    ready: bool = True,
+) -> EnvironmentStore:
+    """A running env composed with the sample manifest's two services, its pod carrying
+    ``terminations`` as its sidecars' last terminations."""
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=ready,
+            node_name="srvk8s4",
+            sidecar_terminations=frozenset(terminations.items()),
+            container_names=frozenset({"postgres", "minio"}),
+        ),
+    )
+    return store
+
+
+def test_a_service_carries_its_containers_last_termination(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R3: the pod's record of the service container's most recent termination rides the service
+    # entry, field for field; a service whose container has not terminated carries null.
+    finished = datetime(2026, 11, 12, 8, 15, 30, tzinfo=UTC)
+    store = _env_with_service_terminations(
+        config,
+        settings,
+        metadata_store,
+        "e-service-oom",
+        {"postgres": ContainerTermination("OOMKilled", 137, finished)},
+    )
+
+    env = store.get("e-service-oom")
+    assert env is not None
+    services = {s.name: s for s in env.services}
+    killed = services["postgres"].last_termination
+    assert killed is not None
+    assert (killed.reason, killed.exit_code, killed.finished_at) == ("OOMKilled", 137, finished)
+    assert services["minio"].last_termination is None
+
+    wire = {s["name"]: s for s in env.model_dump(by_alias=True, mode="json")["services"]}
+    assert wire["postgres"]["lastTermination"] == {
+        "reason": "OOMKilled",
+        "exitCode": 137,
+        "finishedAt": "2026-11-12T08:15:30Z",
+    }
+    assert wire["minio"]["lastTermination"] is None
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_a_service_termination_leaves_its_state_the_pods_readiness(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, ready: bool
+) -> None:
+    # A killed service container restarts in place: `state` stays what the pod's readiness says,
+    # and the termination is what tells the kill.
+    store = _env_with_service_terminations(
+        config,
+        settings,
+        metadata_store,
+        "e-service-state",
+        {"postgres": ContainerTermination("OOMKilled", 137, datetime(2026, 11, 12, tzinfo=UTC))},
+        ready=ready,
+    )
+
+    env = store.get("e-service-state")
+    assert env is not None
+    assert {s.name: s.state for s in env.services} == dict.fromkeys(
+        ("minio", "postgres"), "ready" if ready else "pending"
+    )
+
+
+def test_a_service_termination_the_pod_gives_no_detail_for_carries_nulls(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # What the pod's status leaves out stays null — no reason, exit code or time is made up.
+    store = _env_with_service_terminations(
+        config,
+        settings,
+        metadata_store,
+        "e-service-bare",
+        {"postgres": ContainerTermination(None, None, None)},
+    )
+
+    env = store.get("e-service-bare")
+    assert env is not None
+    wire = {s["name"]: s for s in env.model_dump(by_alias=True, mode="json")["services"]}
+    assert wire["postgres"]["lastTermination"] == {
+        "reason": None,
+        "exitCode": None,
+        "finishedAt": None,
+    }
+
+
+def test_a_service_termination_joins_on_the_catalog_containers_own_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The pod keys a termination by CONTAINER name; the entry is listed under the catalog service's
+    # name. A catalog container named otherwise than its service is read under its own name, and a
+    # termination recorded under the service's name — another container's — is not this service's.
+    cfg = ControllerConfig.model_validate(
+        {
+            **SAMPLE_CONFIG,
+            "services": {
+                **SAMPLE_CONFIG["services"],
+                "edge": {
+                    "container": {
+                        "name": "edge-proxy",
+                        "image": "registry:5000/edge:latest",
+                        "resources": {"limits": {"memory": "256Mi"}},
+                    },
+                },
+                "cache": {
+                    "container": {
+                        "name": "cache-server",
+                        "image": "registry:5000/cache:latest",
+                        "resources": {"limits": {"memory": "256Mi"}},
+                    },
+                },
+            },
+        }
+    )
+    env_id = "e-service-renamed"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest={**SAMPLE_MANIFEST, "services": ["edge", "cache"]},
+    )
+    store, cache, _wsc = _store(cfg, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            node_name="srvk8s4",
+            sidecar_terminations=frozenset(
+                {
+                    ("edge-proxy", ContainerTermination("Error", 1, None)),
+                    ("cache", ContainerTermination("OOMKilled", 137, None)),
+                }
+            ),
+            container_names=frozenset({"edge-proxy", "cache-server", "cache"}),
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env is not None
+    services = {s.name: s for s in env.services}
+    edge = services["edge"].last_termination
+    assert edge is not None and (edge.reason, edge.exit_code) == ("Error", 1)
+    assert services["cache"].last_termination is None
+
+
+def test_a_service_of_an_env_with_no_pod_carries_no_termination(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(metadata_store, "e-service-stopped", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get("e-service-stopped")
+    assert env is not None
+    assert [s.name for s in env.services] == ["minio", "postgres"]
+    assert [s.last_termination for s in env.services] == [None, None]
+
+
 # --- one poison record among healthy envs (slice 063) -----------------------------------
 
 

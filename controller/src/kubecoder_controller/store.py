@@ -49,6 +49,7 @@ from kubecoder_contracts import (
     Port,
     SambaCapability,
     ServiceStatus,
+    ServiceTermination,
     SessionEntry,
     SessionMode,
     SessionState,
@@ -875,6 +876,17 @@ def _restarted_tools(manifest: Manifest | None, pod: LivePod | None) -> list[_Re
     ]
 
 
+def _service_termination(termination: ContainerTermination | None) -> ServiceTermination | None:
+    """The pod's record of a service container's most recent termination, field for field."""
+    if termination is None:
+        return None
+    return ServiceTermination(
+        reason=termination.reason,
+        exit_code=termination.exit_code,
+        finished_at=termination.finished_at,
+    )
+
+
 def _declared_repos(repo: str, manifest: Manifest | None, clone_host: str) -> list[DeclaredRepo]:
     """The repos the env declares: the primary as the controller clones it, then the manifest's
     extras in declared order. A manifest-less env (recovery, absent, invalid) declares its primary
@@ -1123,6 +1135,7 @@ class EnvironmentBuilder:
         if manifest is None:
             return []
         state = "ready" if (pod is not None and pod.ready) else "pending"
+        terminations = dict(pod.sidecar_terminations) if pod is not None else {}
         result: list[ServiceStatus] = []
         for name, expose in normalized_services(manifest):
             catalog = self._config.services.get(name)
@@ -1136,6 +1149,7 @@ class EnvironmentBuilder:
                     name=name,
                     state=state,
                     exposed_ports=service_exposed_ports(catalog, expose, dns_name),
+                    last_termination=_service_termination(terminations.get(composed_name)),
                 )
             )
         return result
