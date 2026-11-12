@@ -789,33 +789,42 @@ def zeroOf(node):
         return 0
     return "" if isinstance(node, str) else node
 
+# A `type` that is a string names what its record or block is, and stays; a tool schema's property
+# named `type` holds an object, which is payload like any other.
+def kindOf(node):
+    kind = node.get("type")
+    return kind if isinstance(kind, str) else None
+
+def namesKind(key, value):
+    return key == "type" and isinstance(value, str)
+
 def liveValues(node):  # every value a blanked payload must no longer hold
     if isinstance(node, dict):
-        return [v for key, value in node.items() if key != "type" for v in liveValues(value)]
+        return [v for key, value in node.items() if not namesKind(key, value) for v in liveValues(value)]
     if isinstance(node, list):
         return [v for value in node for v in liveValues(value)]
     return [] if node == zeroOf(node) else [node]
 
 def blanked(node):  # the same walk, writing the zero wherever liveValues would report
     if isinstance(node, dict):
-        return {key: value if key == "type" else blanked(value) for key, value in node.items()}
+        return {key: value if namesKind(key, value) else blanked(value) for key, value in node.items()}
     if isinstance(node, list):
         return [blanked(value) for value in node]
     return zeroOf(node)
 
 def rendersRedacted(node):  # a record whose `rendered` prose repeats the attachment beside it
     attachment = node.get("attachment")
-    return (isinstance(attachment, dict) and attachment.get("type") in REDACTED_ATTACHMENTS
+    return (isinstance(attachment, dict) and kindOf(attachment) in REDACTED_ATTACHMENTS
             and "rendered" in node)
 
 def blankRedacted(node):
     if isinstance(node, dict):
-        if node.get("type") in REDACTED_ATTACHMENTS:
+        if kindOf(node) in REDACTED_ATTACHMENTS:
             return blanked(node)
         rewritten = {key: blankRedacted(value) for key, value in node.items()}
         if rendersRedacted(node):
             rewritten["rendered"] = blanked(node["rendered"])
-        payload = REDACTED_RECORDS.get(node.get("type"))
+        payload = REDACTED_RECORDS.get(kindOf(node))
         if payload in node:
             rewritten[payload] = blanked(node[payload])
         return rewritten
@@ -935,7 +944,7 @@ def verify(name, text):
         for node in walk(record):
             if not isinstance(node, dict):
                 continue
-            if node.get("type") in REDACTED_ATTACHMENTS:
+            if kindOf(node) in REDACTED_ATTACHMENTS:
                 live = liveValues(node)
                 if live:
                     raise SystemExit("%s still carries a live %s payload: %.60s"
@@ -945,7 +954,7 @@ def verify(name, text):
                 if live:
                     raise SystemExit("%s still carries a rendered %s payload: %.60s"
                                      % (name, node["attachment"]["type"], live[0]))
-            payload = REDACTED_RECORDS.get(node.get("type"))
+            payload = REDACTED_RECORDS.get(kindOf(node))
             if payload in node:
                 live = liveValues(node[payload])
                 if live:
