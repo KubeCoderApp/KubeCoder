@@ -51,6 +51,11 @@ function timer(overrides: Partial<Timer> = {}): Timer {
   };
 }
 
+// A one-off whose `at` occurrence is consumed: no next run until an override gives it a retry.
+function oneOff(overrides: Partial<Timer> = {}): Timer {
+  return timer({ cron: null, at: '2026-09-19T07:00:00Z', nextRunAt: null, ...overrides });
+}
+
 function success(overrides: Partial<TimerSuccess> = {}): TimerSuccess {
   return {
     scheduledFor: '2026-09-19T01:00:00Z',
@@ -197,6 +202,128 @@ test('the description is the repo and the next run', () => {
   );
 });
 
+// Slice 255 (V09): a one-off's pending retry is its next run, read by its number and its due time
+// in the timer's zone — on the row and on the hover's `Next run:` line. A retry already started is
+// no next run, and a cron timer never reads as a retry.
+test('a pending retry reads as its number and when it is due', () => {
+  const pending = oneOff({
+    failedRuns: 2,
+    retryAt: '2026-09-19T09:20:00Z',
+    nextRunAt: '2026-09-19T09:20:00Z',
+    lastFailure: failure({ startedAt: '2026-09-19T08:10:00Z', outcome: 'failed', reason: 'timeout' }),
+  });
+  assert.strictEqual(timerNext(pending, NOW), 'retry 2 at 11:20');
+  assert.strictEqual(timerDescription(pending, NOW), 'pvginkel/KubeCoder · retry 2 at 11:20');
+  assert.ok(
+    timerTooltip(pending, labelFor, NOW)
+      .split(HARD_BREAK)
+      .includes('Next run: retry 2 at 11:20')
+  );
+
+  // Due on another day, the retry is dated as every other time is.
+  const tomorrow = oneOff({
+    failedRuns: 1,
+    retryAt: '2026-09-19T22:30:00Z',
+    nextRunAt: '2026-09-19T22:30:00Z',
+  });
+  assert.strictEqual(timerNext(tomorrow, NOW), 'retry 1 at 20 Sep 00:30');
+
+  // Overdue behind a run now in flight, it is still the next run.
+  const overdue = oneOff({
+    failedRuns: 1,
+    retryAt: '2026-09-19T09:00:00Z',
+    nextRunAt: '2026-09-19T09:00:00Z',
+    running: {
+      scheduledFor: '2026-09-19T08:50:00Z',
+      startedAt: '2026-09-19T08:50:00Z',
+      startedEnvironment: false,
+    },
+  });
+  assert.strictEqual(timerDescription(overdue, NOW), 'pvginkel/KubeCoder · retry 1 at 11:00');
+
+  // The retry's own run in flight: the count stays, nothing is pending, and no retry is named.
+  const inFlight = oneOff({
+    failedRuns: 2,
+    running: {
+      scheduledFor: '2026-09-19T09:20:00Z',
+      startedAt: '2026-09-19T09:20:01Z',
+      startedEnvironment: false,
+    },
+  });
+  assert.strictEqual(timerDescription(inFlight, NOW), 'pvginkel/KubeCoder · no next run');
+
+  assert.strictEqual(timerNext(timer({ lastFailure: failure() }), NOW), '20 Sep 03:00');
+});
+
+// Slice 255 (V09): the error state reads `in error` where the next run does, and the hover says
+// so on a line of its own, after the next run and before the records — while the last failure
+// stays the ordinary line it is on any timer.
+test('a one-off in the error state says so on the row and in the hover', () => {
+  const inError = oneOff({
+    failedRuns: 4,
+    inError: true,
+    lastFailure: failure({
+      scheduledFor: '2026-09-19T09:20:00Z',
+      startedAt: '2026-09-19T09:20:01Z',
+      endedAt: '2026-09-19T09:25:00Z',
+      outcome: 'failed',
+      reason: 'timeout',
+      envId: 'env-a',
+    }),
+  });
+
+  assert.strictEqual(timerDescription(inError, NOW), 'pvginkel/KubeCoder · in error');
+  assert.strictEqual(
+    timerTooltip(inError, labelFor, NOW),
+    [
+      '**Nightly triage** · pvginkel/KubeCoder',
+      'Schedule: at 09:00',
+      'Next run: no next run',
+      'In error. Its retries are used up: it runs again only on Run Now.',
+      'Last success: never',
+      'Last failure: 11:20 — failed: timed out in KubeCoder\\-1',
+    ].join(HARD_BREAK)
+  );
+
+  // The same last failure outside the error state — a failed run now of a one-off, a cron timer's
+  // — carries neither mark.
+  const ordinary = oneOff({ lastFailure: inError.lastFailure });
+  assert.strictEqual(timerDescription(ordinary, NOW), 'pvginkel/KubeCoder · no next run');
+  assert.doesNotMatch(timerTooltip(ordinary, labelFor, NOW), /In error/);
+  assert.doesNotMatch(timerTooltip(timer({ lastFailure: failure() }), labelFor, NOW), /In error/);
+});
+
+// A run now of a one-off in the error state: while it waits for a slot the row says until when, as
+// any queued run does, and the hover keeps the error line above it.
+test('a run now in the error state reads as the run it is, the hover still saying in error', () => {
+  const queued = oneOff({
+    failedRuns: 4,
+    inError: true,
+    running: {
+      scheduledFor: '2026-09-19T09:50:00Z',
+      startedAt: '2026-09-19T09:50:00Z',
+      startedEnvironment: false,
+      queuedUntil: '2026-09-19T10:20:00Z',
+    },
+  });
+  const line = 'Queued until 12:20 — waiting for an environment slot';
+
+  assert.strictEqual(timerDescription(queued, NOW), 'pvginkel/KubeCoder · ' + line);
+  const lines = timerTooltip(queued, labelFor, NOW).split(HARD_BREAK);
+  assert.deepStrictEqual(lines.slice(2, 5), [
+    'Next run: no next run',
+    'In error. Its retries are used up: it runs again only on Run Now.',
+    line,
+  ]);
+
+  const started = oneOff({
+    failedRuns: 4,
+    inError: true,
+    running: { ...(queued.running as NonNullable<Timer['running']>), queuedUntil: null },
+  });
+  assert.strictEqual(timerDescription(started, NOW), 'pvginkel/KubeCoder · in error');
+});
+
 // The more recent of the two records, compared as instants — a failure written with an offset
 // that is later than a success written in UTC is later, whatever the strings compare as.
 test('the failure is the latest record only when it started after the success', () => {
@@ -220,9 +347,10 @@ test('the failure is the latest record only when it started after the success', 
   );
 });
 
-// The row's icon: a run in flight spins whatever the records say; otherwise the more recent record
-// decides, and a success or a timer never run reads as the clock.
-test('the icon follows the run in flight, then the more recent record', () => {
+// The row's icon: a run in flight spins whatever the records say; then the error state wears an
+// icon of its own, whatever the last failure's outcome (slice 255, V09); otherwise the more recent
+// record decides, and a success or a timer never run reads as the clock.
+test('the icon follows the run in flight, then the error state, then the more recent record', () => {
   const running = {
     scheduledFor: '2026-09-19T01:00:00Z',
     startedAt: '2026-09-19T01:00:05Z',
@@ -262,6 +390,50 @@ test('the icon follows the run in flight, then the more recent record', () => {
       icon: 'sync~spin',
       color: 'charts.blue',
     },
+    {
+      name: 'in error, the last run failed',
+      timer: oneOff({
+        failedRuns: 4,
+        inError: true,
+        lastFailure: failure({ outcome: 'failed', reason: 'timeout' }),
+      }),
+      icon: 'circle-slash',
+      color: 'charts.red',
+    },
+    {
+      name: 'in error, the last run skipped',
+      timer: oneOff({ failedRuns: 4, inError: true, lastFailure: failure() }),
+      icon: 'circle-slash',
+      color: 'charts.red',
+    },
+    {
+      name: 'a run now in flight in the error state',
+      timer: oneOff({ failedRuns: 4, inError: true, running, lastFailure: failure() }),
+      icon: 'sync~spin',
+      color: 'charts.blue',
+    },
+    {
+      name: 'a retry pending after a skip',
+      timer: oneOff({
+        failedRuns: 1,
+        retryAt: '2026-09-19T11:00:00Z',
+        nextRunAt: '2026-09-19T11:00:00Z',
+        lastFailure: failure(),
+      }),
+      icon: 'warning',
+      color: 'charts.yellow',
+    },
+    {
+      name: 'a retry pending after a failure',
+      timer: oneOff({
+        failedRuns: 3,
+        retryAt: '2026-09-19T11:00:00Z',
+        nextRunAt: '2026-09-19T11:00:00Z',
+        lastFailure: failure({ outcome: 'failed', reason: 'turn-error' }),
+      }),
+      icon: 'error',
+      color: 'charts.red',
+    },
   ];
   for (const entry of cases) {
     assert.deepStrictEqual(
@@ -291,6 +463,16 @@ test('a row offers Run now unless a run is in flight, and Delete always', () => 
     ),
     [TIMER_ROW_CONTEXT, TIMER_DELETE_TOKEN].join(' ')
   );
+  // Slice 255 (V04): a retry pending and the error state take neither verb off the row.
+  for (const held of [
+    oneOff({ failedRuns: 1, retryAt: '2026-09-19T11:00:00Z', nextRunAt: '2026-09-19T11:00:00Z' }),
+    oneOff({ failedRuns: 4, inError: true }),
+  ]) {
+    assert.strictEqual(
+      timerContextValue(held),
+      [TIMER_ROW_CONTEXT, TIMER_RUN_TOKEN, TIMER_DELETE_TOKEN].join(' ')
+    );
+  }
 });
 
 // The bot's words for all nine reasons (bot/src/kubecoder_bot/render.py, the D2 ruling): a skip

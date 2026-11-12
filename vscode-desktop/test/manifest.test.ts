@@ -1315,6 +1315,22 @@ test('the manifest matches the timer buttons a run in flight allows', () => {
       buttons: TIMER_VERBS,
     },
     { name: 'running', timer: timer({ running }), buttons: [DELETE_TIMER_COMMAND_ID] },
+    {
+      name: 'a one-off with a retry pending',
+      timer: timer({
+        cron: null,
+        at: '2026-09-19T07:00:00Z',
+        failedRuns: 1,
+        retryAt: '2026-09-19T09:00:00Z',
+        nextRunAt: '2026-09-19T09:00:00Z',
+      }),
+      buttons: TIMER_VERBS,
+    },
+    {
+      name: 'a one-off in the error state',
+      timer: timer({ cron: null, at: '2026-09-19T07:00:00Z', failedRuns: 4, inError: true }),
+      buttons: TIMER_VERBS,
+    },
   ];
   for (const entry of cases) {
     const contextValue = timerContextValue(entry.timer);

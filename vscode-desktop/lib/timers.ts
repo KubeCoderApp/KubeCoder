@@ -129,8 +129,12 @@ export function timersDayChange(timers: Timer[], now: number): number | undefine
   return soonest;
 }
 
-// When the timer next runs.
+// When the timer next runs. A one-off's pending retry reads as its number and when it is due, in
+// the bot's words: while `retryAt` is set, `failedRuns` is that retry's number.
 export function timerNext(timer: Timer, now: number): string {
+  if (typeof timer.retryAt === 'string') {
+    return 'retry ' + timer.failedRuns + ' at ' + timerTime(timer.retryAt, timer.timezone, now);
+  }
   return typeof timer.nextRunAt === 'string'
     ? timerTime(timer.nextRunAt, timer.timezone, now)
     : 'no next run';
@@ -147,11 +151,19 @@ function queuedLine(timer: Timer, now: number): string | undefined {
   return 'Queued until ' + until + ' — waiting for an environment slot';
 }
 
+// The error state on the row, and in the hover: the bot's words for both.
+const IN_ERROR = 'in error';
+const IN_ERROR_LINE = 'In error. Its retries are used up: it runs again only on Run Now.';
+
 // The row's description, beside the title: the project, because two projects can hold a timer
-// titled alike, and when it next runs — or, while its run waits for a slot, until when it waits.
+// titled alike, and when it next runs — `in error` for a one-off in the error state, which has no
+// next run — or, while its run waits for a slot, until when it waits.
 export function timerDescription(timer: Timer, now: number): string {
   const queued = queuedLine(timer, now);
-  return timer.repo + ' · ' + (queued === undefined ? timerNext(timer, now) : queued);
+  if (queued !== undefined) {
+    return timer.repo + ' · ' + queued;
+  }
+  return timer.repo + ' · ' + (timer.inError ? IN_ERROR : timerNext(timer, now));
 }
 
 // The failure record, where it is the more recent of the timer's two — by when each run started,
@@ -170,9 +182,10 @@ export function latestFailure(timer: Timer): TimerFailure | undefined {
   return failure;
 }
 
-// A run in flight spins, whatever the records say; otherwise the more recent record decides — a
-// skip is a warning, a failure an error, and a success or a timer never run reads as the clock.
-// The spinner takes the blue the environment rows' in-motion statuses wear (env-row.ts).
+// A run in flight spins, whatever the records say; then a one-off in the error state wears an icon
+// no last failure does; otherwise the more recent record decides — a skip is a warning, a failure
+// an error, and a success or a timer never run reads as the clock. The spinner takes the blue the
+// environment rows' in-motion statuses wear (env-row.ts).
 const FAILURE_ICONS: Record<TimerFailureOutcome, RowIcon> = {
   skipped: { icon: 'warning', color: 'charts.yellow' },
   failed: { icon: 'error', color: 'charts.red' },
@@ -181,6 +194,9 @@ const FAILURE_ICONS: Record<TimerFailureOutcome, RowIcon> = {
 export function timerIcon(timer: Timer): RowIcon {
   if (timer.running !== null && timer.running !== undefined) {
     return { icon: 'sync~spin', color: 'charts.blue' };
+  }
+  if (timer.inError) {
+    return { icon: 'circle-slash', color: 'charts.red' };
   }
   const failure = latestFailure(timer);
   if (failure !== undefined) {
@@ -254,10 +270,10 @@ function where(envId: string | null | undefined, labelFor: (envId: string) => st
 }
 
 // The row's hover: what the row does not say, in the bot's detail order — the schedule, the next
-// run, the run in flight, then the last success and the last failure kept apart (the operator's
-// ruling: split like Jenkins), the failure with its outcome, its reason and every environment the
-// run judged and could not use. No zone is named, and no length budget applies: a hover has no
-// ceiling, where the bot's clamps exist for Telegram's.
+// run, the error state, the run in flight, then the last success and the last failure kept apart
+// (the operator's ruling: split like Jenkins), the failure with its outcome, its reason and every
+// environment the run judged and could not use. No zone is named, and no length budget applies: a
+// hover has no ceiling, where the bot's clamps exist for Telegram's.
 //
 // Built out of wire text — the title, the cron, a judged environment's detail — so the string is
 // never flagged `supportThemeIcons` (docs/environment-rows.md).
@@ -277,6 +293,9 @@ export function timerTooltip(
     'Schedule: ' + schedule,
     'Next run: ' + timerNext(timer, now),
   ];
+  if (timer.inError) {
+    lines.push(IN_ERROR_LINE);
+  }
   const running = timer.running;
   const queued = queuedLine(timer, now);
   if (queued !== undefined) {

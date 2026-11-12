@@ -5094,6 +5094,63 @@ test('a timer frame replaces its row in place and a timer-gone removes it', asyn
   }
 });
 
+// Slice 255 (V09): a one-off's retry cycle as the timer channel carries it — the failure a retry
+// follows, then the fourth failure and the error state. The row shows each as its frame lands,
+// Run Now and Delete stay on it, and nothing is announced (D231).
+test('a one-off row follows its retries into the error state and announces nothing', async () => {
+  const digest: Timer = {
+    ...NIGHTLY,
+    cron: null,
+    at: '2030-01-05T02:00:00Z',
+    nextRunAt: '2030-01-05T02:00:00Z',
+  };
+  const skipped = {
+    scheduledFor: '2030-01-05T02:00:00Z',
+    startedAt: '2030-01-05T02:00:00Z',
+    endedAt: '2030-01-05T02:00:01Z',
+    outcome: 'skipped',
+    reason: 'in-use',
+  };
+  const harness = await timersHarness(timerSeed(digest));
+  try {
+    harness.controller.stream.push('timer', {
+      ...digest,
+      failedRuns: 1,
+      retryAt: '2030-01-05T03:00:01Z',
+      nextRunAt: '2030-01-05T03:00:01Z',
+      lastFailure: skipped,
+    });
+    await waitFor(() => timerRow(harness, 't-a').failedRuns === 1, 'the first failure');
+    const [retrying] = await timerItems(harness);
+    assert.strictEqual(retrying.description, 'pvginkel/KubeCoder · retry 1 at 5 Jan 2030 04:00');
+    assert.strictEqual(retrying.iconPath && retrying.iconPath.id, 'warning');
+    assert.strictEqual(retrying.contextValue, TIMER_ROW_CONTEXT + ' run delete');
+    assert.match(markdownTooltip(retrying)?.value || '', /Next run: retry 1 at 5 Jan 2030 04:00/);
+
+    harness.controller.stream.push('timer', {
+      ...digest,
+      failedRuns: 4,
+      retryAt: null,
+      inError: true,
+      nextRunAt: null,
+      lastFailure: { ...skipped, startedAt: '2030-01-05T05:00:03Z', endedAt: '2030-01-05T05:00:04Z' },
+    });
+    await waitFor(() => timerRow(harness, 't-a').inError, 'the error state');
+    const [inError] = await timerItems(harness);
+    assert.strictEqual(inError.description, 'pvginkel/KubeCoder · in error');
+    assert.strictEqual(inError.iconPath && inError.iconPath.id, 'circle-slash');
+    assert.strictEqual(inError.contextValue, TIMER_ROW_CONTEXT + ' run delete');
+    const hover = markdownTooltip(inError);
+    assert.ok(hover !== undefined);
+    assert.notStrictEqual(hover.supportThemeIcons, true);
+    assert.match(hover.value, /In error\. Its retries are used up: it runs again only on Run Now\./);
+
+    assert.deepStrictEqual(harness.host.messages, []);
+  } finally {
+    await harness.close();
+  }
+});
+
 // The views move with their own readings: a timer moves no environment row, and a session set no
 // timer row — while an environment's state does re-render the timers, whose hovers name it.
 test('a timer frame re-renders the timers view alone', async () => {
