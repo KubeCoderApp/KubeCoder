@@ -611,7 +611,7 @@ kinds:
   without being asked to and comes back up **with a reason Kubernetes recorded**: *🔁 dev 3
   restarted: OOMKilled (exit 137)*. It arrives once, when it happens. A restart that reports no
   reason passes without a message. A **tool container** restarting is not announced this way: it
-  goes on the card as a warning naming the container, with no reason recorded
+  goes on the card as a warning naming the container and why it stopped
   ([errors and warnings](../behavior/lifecycle.md#errors-and-warnings)).
 - **Leftover repository copies** — when an environment comes up with leftover repository copies on
   disk (checkouts nothing uses any more), the bot posts the environment's name and what it is

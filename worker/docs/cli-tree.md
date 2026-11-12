@@ -42,6 +42,7 @@ registration passes no argument.
 | `kc session status <name> [--output=json]` | render one session's status, both kinds |
 | `kc session end <name>` | end a session, both kinds, idempotent |
 | `kc env restart` | apply this pod's own env config by having the controller recreate the pod (D101); no flag, no argument |
+| `kc env check <config.yaml>` | restart's composition check on a file, restarting nothing; the file is checked as the config of the repo its git checkout's `origin` names ([lifecycle/restart.md](../../controller/docs/lifecycle/restart.md#step-2-on-its-own-the-manifest-check-d302)) |
 | `kc env stop` | stop this pod's own env, and with it this pod; fires immediately, asks nothing |
 | `kc env rename <new name>` | rename this env's display name via the controller, then wait for it to reach the in-pod prompt |
 | `kc env describe [--output=json]` | full rundown of this env ([env-describe.md](env-describe.md)) |
@@ -52,7 +53,7 @@ registration passes no argument.
 | `kc timer list [--output=json]` | this project's timers, each with its next run, last success and last failure |
 | `kc timer delete <timer-id>` | delete one of this project's timers |
 | `kc catalog [--output=json]` | the deploy-time catalog names for authoring `config.yaml`; a **token-less** read of the controller's open endpoint |
-| `kc status` | system health: the worker daemon over loopback `/healthz` **and** the controller (reachable *and* authenticated); both always print, exit 0 iff both pass. The report also names the env's `mode:` and, when the channel is non-empty, its `issues:` |
+| `kc status` | system health: the worker daemon over loopback `/healthz` **and** the controller (reachable *and* authenticated); both always print, exit 0 iff both pass. The report also names the env's status, with the setup state beside a `running` one ([env-describe.md](env-describe.md#the-status-line-setup-beside-running-d303)), its `mode:` and, when the channel is non-empty, its `issues:` |
 | `kc sandbox-hook` | the write-scope PreToolUse hook a sandboxed headless turn registers in its `--settings` value: reads the payload on stdin and the scope from `KUBECODER_SANDBOX_SCOPE`, and exits 2 with the reason, naming the scope, when the target lies outside it |
 | `kc cexec <container> [-s \| <cmd>…]` | exec into a sibling container ([cexec.md](cexec.md)) |
 
@@ -74,7 +75,7 @@ The six `[--output=json]` rows above share one accepted value set and one reject
 ## Which commands leave the pod
 
 This is the split that matters when reading the tree. Most verbs are pure-local or talk to the
-worker's own loopback listeners. **Nine dial the controller's surface ①** through
+worker's own loopback listeners. **Ten dial the controller's surface ①** through
 `internal/controllerclient`, each for this env only, as a short-lived client process acting as the
 operator:
 
@@ -83,6 +84,7 @@ operator:
 | `env restart` | `POST /environments/{envId}/restart` | the env self-action token |
 | `env stop` | `POST /environments/{envId}/stop` | the env self-action token |
 | `env rename` | `POST /environments/{envId}/rename` | the env self-action token |
+| `env check` | `POST /environments/{envId}/manifest-check` | the env self-action token |
 | `env describe` | `GET /environments/{envId}` | the env self-action token |
 | `status` | `GET /environments/{envId}` | the env self-action token |
 | `timer create` | `POST /environments/{envId}/timers` | the env self-action token |

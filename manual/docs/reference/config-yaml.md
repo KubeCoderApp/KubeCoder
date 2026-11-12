@@ -63,7 +63,9 @@ entry marked `shared: true` — and the keys that are read while the pod is bein
 the same build; an existing checkout is never pulled, moved or deleted.
 
 A restart re-reads the file and composes the environment **before** it stops anything, so an edit
-that leaves the file invalid costs you a refusal quoting what was wrong, not your environment. What
+that leaves the file invalid costs you a refusal quoting what was wrong, not your environment.
+[`kc env check`](cli/kc-env-check.md) runs that check on its own and restarts nothing, so you can
+find out whether an edit composes before you restart on it. What
 that rebuild costs, and where you run it from: [restarting an
 environment](../behavior/restart.md).
 

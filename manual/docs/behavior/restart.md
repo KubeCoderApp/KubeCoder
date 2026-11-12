@@ -46,6 +46,29 @@ carrying the reason, like any other failed build — **Retry** on the card start
 The answer comes back as soon as the restart is under way, not when it is finished: the environment
 then goes through `stopping` → `starting` → `running` on its own.
 
+## Checking a file without restarting
+
+[`kc env check`](../reference/cli/kc-env-check.md) runs the same check on a file and stops there —
+nothing is stopped, rebuilt or changed, in this environment or any other:
+
+```sh
+kc env check .kubecoder/config.yaml
+```
+
+A file that composes prints *check passed: `<file>` composes as the configuration of
+`<owner>/<repo>`* and exits **0**. A file that does not prints *check refused:* with the complaint
+a refused restart would quote, the full composition error under it, and exits **3** — as does a
+deployment whose secret catalog cannot be read.
+
+The file need not be this environment's own. It is checked as the configuration of the repository
+it belongs to: the git checkout it sits in, as that checkout's `origin` remote names it. So a clone
+of another repository can be checked before any environment restarts on it. A file in no git
+checkout, or in one whose `origin` names no `owner/repo`, is refused before anything is sent, and
+exits **1**.
+
+A pass is about the file alone. A restart can still be refused for the two things a check does not
+look at: the environment has to be running, and its node has to have room.
+
 ## What it reads
 
 Restart reads `.kubecoder/config.yaml` **from the checkout inside the pod** — the copy under

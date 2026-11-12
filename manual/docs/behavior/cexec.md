@@ -75,9 +75,29 @@ Restart it from outside instead — **Restart** on the environment's Telegram ca
 A tool container that is still starting — a new pod's first moments — gets a few seconds to start
 answering, so a command sent then waits for it rather than failing. A name that resolves to a
 container that still will not answer fails one step further on instead: after about six seconds,
-exit **125**, with a line naming the tool and saying the environment is at fault — a restart again. Two
-lines come out on that path, because [the check `kc cexec` makes first](#the-checks-it-makes-first)
+exit **125**, with a line naming the tool, saying the environment is at fault, and sending you to
+[`kc env describe`](../reference/cli/kc-env-describe.md) first and to a restart only if that says
+nothing about the tool:
+
+```
+cexec: could not reach the <tool> tool (<the connection's error>); the tool should be available, so this is a fault in the environment — run `kc env describe`, which reports a tool container that restarted and why, and `kc env restart` if it reports nothing about this tool
+```
+
+Two lines come out on that path, because [the check `kc cexec` makes first](#the-checks-it-makes-first)
 could not reach the container either; the second one is the failure.
+
+**A connection lost while your command runs** is the other exit **125**. The tool answered and
+started your command, then the connection broke before the command reported how it ended — the
+tool container stopping under it, for instance:
+
+```
+cexec: the connection to the <tool> tool container was lost while the command was running (<the connection's error>); the loss was abrupt and the command reported no exit status, which is abnormal and needs looking into — run `kc env describe`, which reports a tool container that restarted and why
+```
+
+`kc cexec` cannot see why the connection broke, so it names no cause and offers no restart.
+`kc env describe` shows the [*a tool container restarted*](lifecycle.md#errors-and-warnings) warning
+when the container went down: why it stopped and, for an out-of-memory kill, the memory limit and
+the key that raises it.
 
 ## Where you can run it
 
@@ -302,7 +322,7 @@ mode, and `reset` is what gets your shell back. Use Ctrl-C.
 | --- | --- |
 | the command's own | your command ran and exited; a signal-killed remote command reports **128+N**, as a shell reports one |
 | **1** | the tool could not *start* the command — a working directory that does not exist there, an image with no `bash`. A remote failure, not a `kc cexec` one |
-| **125** | the connection to the tool failed, with a line on stderr saying so |
+| **125** | the connection to the tool failed — the tool could not be reached, or the connection was lost while your command ran — with a line on stderr saying which ([above](#which-containers-you-can-reach)) |
 | **255** | a `kc cexec` problem: a tool this environment does not have, an environment that cannot report its tools, a declared activation wrapper that cannot be run, a request the tool refuses — a [sandboxed session's](#from-a-sandboxed-session) command it cannot box among them — a bad invocation |
 | **128+N** | a terminating signal reached `kc cexec` itself |
 

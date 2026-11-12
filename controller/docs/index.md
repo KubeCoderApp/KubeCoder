@@ -30,12 +30,13 @@ changing. Plan-writers assemble a slice's required reading from here.
   optional `wait`/`waitMs` pair, including the two state streams, the headless-drive and
   project-command proxies, the client-credential and enrollment routes, the two timer families and
   a timer's run log, the prompt-run route, the env file routes, the usage route, `kill`, `restart`,
-  `rename` and `repos/cleanup`.
+  `manifest-check`, `rename` and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
   named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
   a handler, the default-deny self-action guard, why the open surface is wider than the routes this
-  API declares, the unauthenticated `/catalog` (D182), the env self-read whitelist (D184) and the
-  `timers` self-action scoped to the env's own project, plus the per-hop outbound tokens (D004).
+  API declares, the unauthenticated `/catalog` (D182), the env self-read whitelist (D184), the
+  `timers` self-action scoped to the env's own project and the `check` one that is not open (D302),
+  plus the per-hop outbound tokens (D004).
 - [architecture/client-credentials.md](architecture/client-credentials.md) — the named-client
   credential lifecycle (D227): the chart-provisioned half beside the durable hashed store on the
   share, why a minted credential resolves and a revoked one stops without a restart, one record per
@@ -130,8 +131,9 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [lifecycle/restart.md](lifecycle/restart.md) — the one verb that applies a running env's on-disk
   config (D206): the body-less route and its always-`202`, why a caller that wants the new pod
   passes a `wait`, the step order that puts every refusal ahead of the stop, the hoisted admission
-  pre-check that ignores a timer overflow lease, and the start refusal that is recorded rather than
-  left as a silent `stopped`.
+  pre-check that ignores a timer overflow lease, the start refusal that is recorded rather than
+  left as a silent `stopped`, and the manifest check that runs the composition step alone on a sent
+  manifest through the same seam (D302).
 - [lifecycle/stuck-env.md](lifecycle/stuck-env.md) — an env with no pod long past grace: the pod-alive
   marker splits it into the env that was up, which is **started again, once** (D215) — whether its
   pod vanished unseen or was read as a planned eviction — and the one nothing ever saw, which is

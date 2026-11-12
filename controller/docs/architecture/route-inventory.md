@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 62 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 63 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the three open redirects have their own doc,
@@ -29,7 +29,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `GET /environments` | list, optionally filtered by `status`, `repo` and `managedBy`, in the fleet's own envelope — `items` plus the `unprojectable` env-ids it could not project ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)) | operator | `200` |
 | `GET /environments/{envId}` | one environment snapshot; optional `wait=ready\|settled` + `waitMs` hold it until the env is there | operator · env `read` (D184) | `200`, `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
 | `GET /environments/{envId}/state` | that snapshot **pushed**: an SSE stream carrying the whole `Environment` on connect and on every change ([env-state-stream.md](../surfaces/env-state-stream.md)) | operator · env `read` | `200` `text/event-stream`, or before the first byte `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
-| `GET /environments/{envId}/image-drift` | the live pod's digest-composed containers whose tag now resolves to another digest (`stale`) or got no answer (`unchecked`), asked of the registry at the call under the bring-up's 5 s budget, nothing cached (D274) | operator · env `read` | `200` `ImageDrift`, both lists empty with no pod; `404` / `503 environment-unreadable` as the snapshot |
+| `GET /environments/{envId}/image-drift` | the live pod's digest-composed images — each container's, and the local-home image volume's — whose tag now resolves to another digest (`stale`) or got no answer (`unchecked`), one `{kind, name, image}` row for both lists, asked of the registry at the call under the bring-up's 5 s budget, nothing cached (D274) | operator · env `read` | `200` `ImageDrift`, both lists empty with no pod; `404` / `503 environment-unreadable` as the snapshot |
 | `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `sessions` / `notification` / `enrollment` / `timer` / `timer-gone` / `usage` frames, no env snapshot on connect — though the enrollment, session, timer and usage channels are seeded ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
 | `POST /environments` | create from an `owner/Name` repo, optionally managed by the caller and named, and schedule bring-up; optional `wait`, `waitMs` | operator | `202` + `Location` |
 | `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator · env `stop` | `200` if already stopped, else `202` |
@@ -38,6 +38,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `DELETE /environments/{envId}` | schedule full teardown | operator | `202` |
 | `POST /environments/{envId}/reset` | clear the env folder down to `metadata.json` and re-provision under the same env-id; `stopped` only; optional `wait`, `waitMs` | operator | `202` |
 | `POST /environments/{envId}/restart` | apply the env's on-disk config by recreating its pod, refusing before any mutation if it does not compose; `running` only; body-less; optional `wait`, `waitMs` | operator · env `restart` | `202` `Environment`, always |
+| `POST /environments/{envId}/manifest-check` | restart's composition check on a sent `{repo, manifest}`, composed as this env with `repo` as the primary; any status, nothing read off the checkout, nothing written ([restart.md](../lifecycle/restart.md#step-2-on-its-own-the-manifest-check-d302), D302) | operator · env `check` | `204`; restart's `422` / `503 secret-catalog-unavailable`; `404` |
 | `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `RepoCleanupResult` — the `Environment` plus the `removedCopies` it removed; `409` when a copy was left in place |
 | `POST /environments/{envId}/rename` | set the display name, then best-effort push it to a live worker (D112) | operator · env `rename` | `200` `Environment` |
 

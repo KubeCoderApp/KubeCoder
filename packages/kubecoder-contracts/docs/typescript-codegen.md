@@ -25,7 +25,7 @@ controller-side half — the envelopes the list routes answer in (the fleet's ow
 bodies, `SessionOpResult`, `SessionCwdsResponse`, the three enrollment shapes, and the timer
 channel's `Timer` and `TimerGone`.
 
-The file is the full transitive closure of those roots, unpruned: 65 defs today, 52 interfaces and
+The file is the full transitive closure of those roots, unpruned: 68 defs today, 55 interfaces and
 13 enum unions, `Environment`'s controller-side companions (`EnvIssue`, `Capabilities`, `Storage`,
 …) included. Pruning it to the members either extension happens to read is deliberately not done —
 the rest costs file size and stays correct by construction. `ProblemType` is not in it: that enum is

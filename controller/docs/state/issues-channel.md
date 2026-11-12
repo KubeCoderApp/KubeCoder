@@ -67,8 +67,8 @@ clamp keeps is the opening **and** the closing, eliding the middle
 the operator to *do* — Start it, Kill then Start, fix the file — it says it in the **last** sentence,
 the one that survives; and the fixed prose is held inside 400, so an ordinary entry renders with
 nothing elided at all. Four producers interpolate a variable part nothing here caps — the recovery
-refusal, the joined failed setup commands, the joined restarted tool names, the joined dead-weight
-repo names — and each holds a headroom for it. Past that headroom the middle gives way, so what the
+refusal, the joined failed setup commands, the joined restarted tools with their causes, the joined
+dead-weight repo names — and each holds a headroom for it. Past that headroom the middle gives way, so what the
 operator loses on a long one is the variable part itself — which commands, which tools, which repos,
 which refusal — never the instruction behind it. Every construction site is measured against the real
 budgets by `bot/tests/test_issue_detail_budgets_crossapp.py`, which lives on the bot's side because only the
@@ -88,7 +88,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | a manifest asking for an image builder (`imageBuilder: true`) on a deployment that carries no image-builder configuration ([image-builder.md](../../../docs/platform/image-builder.md)) | `warning` | any status |
 | a manifest asking for fleet reach (`capabilities.fleetAdmin: true`) on a deployment that was handed no MCP adapter endpoint or bearer reference ([fleet-admin.md](../../../docs/platform/fleet-admin.md)) | `warning` | any status |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
-| a [tool sidecar](../kubernetes/sidecars.md) whose restart counter has moved, naming the tools | `warning` | any status |
+| a [tool sidecar](../kubernetes/sidecars.md) whose restart counter has moved, naming the tools and why each stopped | `warning` | any status |
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
 | the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of four, below | `warning` | a worker-status entry, plus a grace for two of them |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
@@ -138,13 +138,24 @@ contributes nothing, the same divergence rule the service list follows. It is ke
 rather than on a termination reason: the count catches every cause, and it stays clear of the
 crash-loop verdict, which needs a pod that has never been Ready plus `CRASH_LOOP_RESTART_THRESHOLD`
 restarts and so never fires for a single OOMKill on a healthy pod
-([status-derivation.md](status-derivation.md)). Its `detail` names the tools and carries **no count,
-no age and no timestamp** — the change gate compares assembled prose, so a number that moved on every
-restart would push a frame to every subscriber.
+([status-derivation.md](status-derivation.md)). The termination only supplies the **cause**: the
+`detail` names each tool with why it stopped, off the sidecar's most recent termination on the live
+pod (`LivePod.sidecar_terminations` — the run that just ended where the container is down, else the
+previous one). An `OOMKilled` reason reads *ran out of memory* with the memory limit the pod's spec
+declares for that container (`LivePod.container_memory_limits`, left out where none is declared);
+any other reason and exit code read verbatim; a pod reporting neither reads *the pod reports no
+cause*. It carries **no count, no age and no timestamp**, the termination's own `finishedAt`
+included — the change gate compares assembled prose, so a number that moved on every restart would
+push a frame to every subscriber. The prose moves only when a different tool restarts or a tool's
+cause changes.
 
 It is a `warning` rather than an `error` on the same demarcation the setup failure takes: the pod is
 up and every other container is untouched. What is gone is what the advisory sequence installed into
 that container, and nothing puts it back — setup runs once per pod, and this producer is report-only.
+So its closing sentence is a restart, which runs setup again — except after an out-of-memory kill,
+where a restart alone composes the same limit back: the remedy then names
+`resources.limits.memory` on the tool's `use:` entry, or on its entry under `tools:` where an inline
+tool is among the killed, in `.kubecoder/config.yaml`, and the restart after it.
 
 **The fleet-reach gap entry is the image-builder one's twin**, in every respect that matters here:
 same two-half shape, same `warning` severity, same absent status gate, same prose naming the

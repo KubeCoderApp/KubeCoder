@@ -135,7 +135,7 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
 
 ## The pod's controller-internal annotations
 
-The composer writes up to three annotations onto the **Pod**, and none is a wire contract. (The
+The composer writes up to four annotations onto the **Pod**, and none is a wire contract. (The
 Services it composes carry annotations of their own, from the deployment's exposure config —
 [env-exposure.md](env-exposure.md).)
 
@@ -147,6 +147,12 @@ Services it composes carry annotations of their own, from the deployment's expos
   [upgrade-roll.md](../lifecycle/upgrade-roll.md).
 - **`kubecoder.local/catalog-images`** (D274) is a JSON object from container name to the image its
   catalog entry wrote, present only when some container was composed at a digest (below).
+- **`kubecoder.local/catalog-image-volumes`** (D274) is the same record for the image volumes, keyed
+  by volume name, present only when one was composed at a digest — today the local-home volume
+  (`home-local`) alone, the worker and vsix volumes being composed as written. It is an annotation
+  of its own rather than more keys in the containers' one because a container and a volume may share
+  a name, and `live` reads the containers' record by container name. A pod without it is a pod
+  composed before the volume was recorded, and reports its containers' drift alone.
 - **`kubecoder.local/overflow-lease`** (D283) is the id of the timer whose scheduled run started the
   env on an overflow slot above the node's cap, present only on the pod such a start composes —
   recovery mode's floor pod included, since it holds the same slot. No pod inherits it from the one
@@ -250,11 +256,12 @@ composed with, so the composer records each digest-composed container's catalog 
 `kubecoder.local/catalog-images` annotation, and `live` reads it: "Downloading <image>" and "Image
 pull failed: <image>" name the repository and tag, never a digest.
 
-**A running pod's drift is reported, never acted on.** The same annotation, joined with the digest
-each container's spec carries (`LivePod.pinned_images`), is what
+**A running pod's drift is reported, never acted on.** The two annotations, joined with the digest
+each container's `image` and each image volume's `image.reference` carries (`LivePod.pinned_images`,
+one `DigestPin(kind, name, image, digest)` per image, ordered by kind then name), are what
 `GET /environments/{envId}/image-drift` compares with the registry: `ImageDigestResolver.drift` asks
-each tag again under the same budget, reading and writing no cache, and names the containers whose
-tag has moved on, which `kc env describe` turns into a restart suggestion. Nothing restarts an
+each tag again under the same budget, reading and writing no cache, and names each container and
+image volume whose tag has moved on, which `kc env describe` turns into a restart suggestion. Nothing restarts an
 environment onto a new digest unasked.
 
 **What this supersedes, and why.** D274 supersedes D145, which pinned cluster images by version

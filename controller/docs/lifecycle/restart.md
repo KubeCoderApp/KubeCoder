@@ -66,6 +66,28 @@ The candidate composed in step 2 is **thrown away** — bring-up composes the po
 So the seam hands the composer throwaway control and self-action tokens rather than reading the
 env's real ones, and passes the display name only to keep the candidate honest.
 
+## Step 2 on its own: the manifest check (D302)
+
+`POST /environments/{envId}/manifest-check` runs step 2 on a manifest the caller sends, and nothing
+else: no status check, no admission, no stop and no start. Restart and the check share **one** seam,
+`EnvironmentService._compose_candidate(env_id, repo, text)` — restart hands it the text it re-reads
+off the checkout (`_restart_candidate_text`), the check the request's `manifest` — so a manifest the
+check passes is one restart's step 2 passes, and a refusal is the problem document restart would
+answer, `422` or `503` alike. Two implementations of the question, one in the controller and one in
+`kc`, would drift apart the first time composition grew a rule; one seam cannot. The manifest reader
+is split to make that possible: `read_manifest_text` and `parse_manifest`, which `read_manifest`
+joins.
+
+The body's `repo` (`owner/Name`, held to create's format and not to the namespace whitelist, since
+nothing is cloned) is the primary the candidate is composed as, so a manifest is checked as the
+configuration of the repository it belongs to, not necessarily the env's own. The candidate is
+otherwise composed as the route's env, under its id and display name; no composition refusal reads
+the env id. The env may be in any status, nothing is read off its checkout and nothing is written.
+The check needs no running env, but its caller is always one: `kc env check` sends the file with the
+env's own self-action token (`check`, [auth.md](../architecture/auth.md)), and places the file in a
+repository by its git checkout's `origin` remote. A pass says nothing about admission or the env's
+status, which restart checks around step 2.
+
 ## The start half never strands the env
 
 Step 4's `start` re-checks admission of its own, and that re-check can refuse **after** the pod is

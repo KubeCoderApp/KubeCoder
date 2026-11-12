@@ -18,7 +18,7 @@ the root [`docs/`](../../docs/index.md).
   verbs dial the controller** while the daemon dials nothing, and shell completion: how it is enabled, the four
   targets that register candidates, and the in-pod-only, silent-on-failure rules they all obey (D195).
 - [cli-exit-codes.md](cli-exit-codes.md) — the single `exit` seam, cobra's two rejection shapes and
-  why none is silent, the per-command code map, and the words the nine controller-talking verbs
+  why none is silent, the per-command code map, and the words the ten controller-talking verbs
   share: the three-arm summary, the media type that decides whether an answer is a problem document
   at all, and why a document-less `503` is unreachable rather than a refusal (D212).
 - [cli-output-flag.md](cli-output-flag.md) — `--output`'s six carriers, the `human`/`json`/absent
@@ -84,9 +84,12 @@ the root [`docs/`](../../docs/index.md).
 - [project-introspection.md](project-introspection.md) — `kc project list` / `info`: what each prints,
   the JSON shape, and how they diverge on an absent manifest.
 - [env-describe.md](env-describe.md) — `kc env describe`: the pod's own compose-time facts — the D147
-  instruction feeds, the ports, the composed services, the memory limit, the DNS name, the image
-  builder and the three composed capabilities — joined with the live env self-read, which also
-  carries the repos `config.yaml` declares now and its capacity exemption (D186).
+  instruction feeds, the ports, the composed services and their memory limits, the memory limit, the
+  DNS name, the image builder and the three composed capabilities — joined with the live env
+  self-read, which also carries each service's last termination, the repos `config.yaml` declares now
+  and its capacity exemption (D186); the setup state beside a `running` status, shared with
+  `kc status` (D303); and the image warning for a container or the `.local` volume on an older
+  digest.
 - [timer-cli.md](timer-cli.md) — `kc timer create` / `list` / `delete`: this env's own project's
   timers over the env-scoped routes, why they are CLI verbs and not in-pod MCP tools (D270), the
   prompt passed verbatim, the list's columns and verbatim JSON, and times in the timer's own zone

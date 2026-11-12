@@ -122,8 +122,8 @@ is not a projection.
 
 The rule is about the **principal**, not about which in-pod binary holds it: a client acting for the
 environment it runs in dials the controller's inbound REST API, while the daemon does not. Two
-clients hold that principal: the `kc` verbs `env restart`, `env stop`, `env rename`, `env describe`,
-`status`, `catalog` and `timer create` / `list` / `delete`, through `internal/controllerclient`; and
+clients hold that principal: the `kc` verbs `env restart`, `env stop`, `env rename`, `env check`,
+`env describe`, `status`, `catalog` and `timer create` / `list` / `delete`, through `internal/controllerclient`; and
 the in-pod VS Code extension, on its own HTTP client, holding one stream of its env's pushed state
 for the life of the window
 ([environment-warnings.md](../../vscode-extension/docs/environment-warnings.md)) and restarting or
@@ -131,7 +131,8 @@ stopping the environment when the operator asks. The **desktop** extension is no
 runs on the operator's machine, holds no per-env token, and calls ① as a named operator client with
 the fleet-wide reach that principal has. Between them they reach
 `POST /environments/{envId}/restart`, `POST /environments/{envId}/stop`,
-`POST /environments/{envId}/rename`, `GET /environments/{envId}`, `GET /environments/{envId}/state`,
+`POST /environments/{envId}/rename`, `POST /environments/{envId}/manifest-check`,
+`GET /environments/{envId}`, `GET /environments/{envId}/state`,
 `GET /environments/{envId}/image-drift`,
 `GET` and `POST /environments/{envId}/timers`, `DELETE /environments/{envId}/timers/{timerId}` and
 `GET /catalog`.
@@ -142,7 +143,8 @@ delivered alongside the controller's base URL — **never** the surface-③ cont
 validates, which is a separate credential travelling the other way.
 `kc catalog` presents no token at all, `GET /catalog` being an open route (D182). The controller
 resolves the bearer to an **env-scoped principal** authorized only on its own env's whitelisted
-self-actions — the in-pod verb set `restart`, `stop`, `rename`, `read`, `timers` — and default-denied
+self-actions — the in-pod verb set `restart`, `stop`, `rename`, `read`, `timers`, `check` — and
+default-denied
 everywhere else, so what that token reaches is bounded by that guard rather than by which program
 presents it
 ([controller auth.md](../../controller/docs/architecture/auth.md), D102/D184).

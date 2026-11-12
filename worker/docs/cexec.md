@@ -61,8 +61,8 @@ every other external effect here. It separates those two arms and nothing else: 
 diagnosed without consulting it.
 
 None of the three names an internal noun: `container`, `socket`, `pod`, `JSON`, `sidecar` and
-`activation` are barred from `cexec`'s user-facing text, because the mechanism is nothing the person
-at the prompt can act on. That is also why the unparseable arm describes the fault in `cexec`'s own
+`activation` are barred from them, as from the not-available message below, because the mechanism
+is nothing the person at the prompt can act on. That is also why the unparseable arm describes the fault in `cexec`'s own
 words instead of carrying the decoder's error, which would smuggle one back in. A test asserts the
 bar on every message.
 
@@ -83,6 +83,25 @@ All of them are setup errors (255), raised before anything is dialed, so a wrong
 usage error rather than as an opaque transport failure. A socket that resolves but will not connect
 is an environment fault one step later and says so, as a transport failure (125) rather than a setup
 error ([cli-exit-codes.md](cli-exit-codes.md)).
+
+A transport failure prints one of **two** lines, both exit 125, told apart by the socket's own phase:
+whether the daemon had answered `started`. A session exists only after that answer, so the seam
+marks every error `Wait` returns — a reply of the wrong kind included — as a `*ConnectionLost`
+(`waitStarted`, `seams.go`), on the plain and the terminal transport alike, and `mapExit` reads the
+marker off the error chain:
+
+- **never reached** — the dial failed, or the daemon closed the connection before `started`. The line
+  says the tool should be available, so the environment is at fault, and sends the reader to
+  `kc env describe`, which reports a tool container that restarted and why, and to `kc env restart`
+  only if that reports nothing about the tool.
+- **lost** — the connection broke under a running command, which then reported no exit status. The
+  line says the loss was abrupt and abnormal and needs looking into, and sends the reader to
+  `kc env describe` alone: an abnormal loss is looked into before anything is restarted.
+
+Neither line names a cause. The exec daemon is the sidecar's own process, so the socket cannot tell an
+out-of-memory kill from a crash or a pod deletion, and `cexec` asks nothing outside the pod for one
+(D192): the cause is the controller's to report, on the tool-restart warning `kc env describe` shows
+([issues-channel.md](../../controller/docs/state/issues-channel.md)).
 
 That verdict waits out a sidecar still coming up. A tool sidecar is a native sidecar with no startup
 probe, so a command run at pod start — a walked checkout's setup statement — can reach its socket

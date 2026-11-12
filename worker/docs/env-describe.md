@@ -5,7 +5,7 @@ it can do (D186). It **joins two halves, split by nature rather than by convenie
 the pod was *composed* with comes off the pod's own mounted `env.json`, and only what the controller
 alone knows is self-read — that, and the repos the environment declares and its capacity exemption.
 Beside that self-read it makes one more read, the controller's image drift, which only ever adds a
-warning ([below](#the-image-warning-a-container-on-an-older-digest)).
+warning ([below](#the-image-warning-an-image-on-an-older-digest)).
 
 That split is what makes the rundown a uniform picture of **this pod**. The env ConfigMap is written
 only immediately before the pod that mounts it is created (D260,
@@ -40,11 +40,12 @@ These fields do not reach the eager preamble; the preamble carries a short point
 ### The composed facts
 
 Beside the blurbs, the same file carries what this pod was built with: the **application ports**, the
-**composed service list** with the ports each publishes, the **memory limit** the dev container runs
-under, the env's **DNS name**, the **image-builder** flag, and the three composed capability flags —
-the github grant level, fleet reach and the Samba `/work` sidecar. The two port shapes are surface
-①'s own, out of the same derivation the env card is projected from, so the pod's picture of a port and
-the fleet's cannot differ in type or URL
+**composed service list** with the ports each publishes and the memory limit its container was
+composed with, the **memory limit** the dev container runs under, the env's **DNS name**, the
+**image-builder** flag, and the three composed capability flags — the github grant level, fleet
+reach and the Samba `/work` sidecar. The two port shapes are surface ①'s own, out of the same
+derivation the env card is projected from, so the pod's picture of a port and the fleet's cannot
+differ in type or URL
 ([env-configmap.md](../../controller/docs/kubernetes/env-configmap.md)). A `url` the file omits means
 the port is not URL-addressable — an L4 port — never that the URL is unknown.
 
@@ -54,16 +55,27 @@ service ports gets none.
 ## The live half: the env self-read
 
 The command reads `GET /environments/{envId}` with this env's self-action token (D184) for what only
-the controller knows: the **status**, the environment's **mode**, its display **name**, its **issues
-channel**, the two lifecycle capabilities (code-tunnel and sshd), and each composed service's
-**readiness**. The self-read is required either way — an unreachable controller is exit 1 with no
-output, even though most of the rundown is local.
+the controller knows: the **status** and where pod-start **setup** stands beside it
+([below](#the-status-line-setup-beside-running-d303)), the environment's **mode**, its display
+**name**, its **issues channel**, the two lifecycle capabilities (code-tunnel and sshd), and each
+composed service's **readiness** and **last termination**. The self-read is required either way —
+an unreachable controller is exit 1 with no output, even though most of the rundown is local.
 
-The service list is the pod's and the state is the controller's, joined by name. A service the
-self-read names but the pod does not carry renders nowhere; a composed service the self-read does not
-name renders `(none)` for its state, which is real rather than defensive — the controller re-derives
-its list from the on-disk config, so a service removed there leaves the pod still carrying it with
-nothing live to say about it.
+The service list is the pod's, each entry with its memory limit, and the state and last termination
+are the controller's, joined by name. A service the self-read names but the pod does not carry renders
+nowhere; a composed service the self-read does not name renders `(none)` for its state and carries no
+termination, which is real rather than defensive — the controller re-derives its list from the
+on-disk config, so a service removed there leaves the pod still carrying it with nothing live to say
+about it.
+
+The **last termination** is the pod's own record of how the service's container last stopped — its
+`reason` token (`OOMKilled`, `Error`, `Completed`), `exitCode` and `finishedAt`, each null where the
+pod reported none — and is null for a container that has not terminated since its pod was created. It
+is what tells a kill: `state` is the pod's readiness, the same on every entry, and says nothing about
+one container. `finishedAt` is when that run ended, passed through as the RFC 3339 string the
+controller sent. The limit beside it is the one the container was composed with — the catalog
+container's, or the selector's `resources` override — which is why it comes off the file rather
+than the wire.
 
 The mode and the issues are what let an agent inside the pod learn *why* the rundown looks the way it
 does. An environment in [recovery mode](../../controller/docs/lifecycle/recovery-mode.md) is running
@@ -115,24 +127,58 @@ inside the same pod keeps the hash the pod started with, and a new pod records a
 `config.yaml` missing at startup records nothing, and with no record there is no warning; one
 recorded and since removed counts as changed. `--output=json` does not carry the warning.
 
-## The image warning: a container on an older digest
+## The image warning: an image on an older digest
 
 An environment's facility images are composed by the digest their tag resolved to at the pod's start
 (D274), so a build pushed since then reaches it only at its next start. After a good self-read, the
 human render also asks the controller's `GET /environments/{envId}/image-drift` with the same token
 ([controller-api.md](../../docs/api/controller-api.md)), and prints one line above `issues:`, under
-the config.yaml warning, for each container it names as stale —
-`The <container> container runs an older image than <image> now resolves to. Run kc env restart to pick it up.`
-The controller asks the registry as the call comes in, under its 5 s lookup budget, so a describe in an
+the config.yaml warning, for each image it names as stale. A container's reads
+`The <container> container runs an older image than <image> now resolves to. Run kc env restart to pick it up.`,
+and an image volume's
+`The <volume> image volume, the deployment's local-home image mounted at .local, holds an older image than <image> now resolves to. Run kc env restart to pick it up.`
+The volume line states the local-home fact for any `image-volume` row, because the contract names that
+volume as the only one compared. The controller asks the registry as the call comes in, under its 5 s lookup budget, so a describe in an
 environment whose registry does not answer takes about that much longer.
 
-Any answer short of a decoded `200` prints nothing: a registry that does not answer (the containers
-come back `unchecked`), an older controller's `404`, a fault, or the client's 10 s timeout. The
+Any answer short of a decoded `200` prints nothing: a registry that does not answer (the images
+come back `unchecked`, a list `kc` does not decode), an older controller's `404`, a fault, or the client's 10 s timeout. The
 warning is a hint, never a reason for describe to fail. `--output=json` does not ask for it at all.
+
+## The status line: setup beside `running` (D303)
+
+The self-read's `setup` blob and `setupRunning` flag ride the same document, and the command decodes
+them too — each step's name and status, and the flag. The status line of a `running` environment
+carries where pod-start setup stands: `running, setting up: <step>` while a step runs,
+`running, setting up` between two steps, `running` once setup has ended, `running, setup failed`
+once it ended with a failed step, and `running, setup not reported yet` before the worker's first
+report. Any other status prints alone. `kc status`'s environment line prints the same text: both
+take it from one derivation on the decoded `Environment` (`internal/controllerclient`,
+`SetupState` and `StatusText`), so the two commands cannot disagree.
+
+The setup state is an attribute **beside** the status, never a value of it. The advisory phase gates
+no readiness ([setup/advisory.md](setup/advisory.md)), so the environment is usable while setup runs
+and stays so when a step fails, and the controller's `status` is a pure function of the record and
+the live pod ([status-derivation.md](../../controller/docs/state/status-derivation.md), D012). So the
+controller keeps answering `running` and `kc` alone reports setup beside it, from facts the self-read
+already carried. `--output=json` keeps `status` and adds `setup`, derived whatever the status:
+
+- `running` while `setupRunning` is true, a step that already failed included — the sequence carries
+  on past a failure;
+- else `not-reported` when the self-read carries no setup blob: the controller holds no report from
+  this pod's worker, and the sequence may not have begun, so reading it as done would tell a session
+  setup is over before it started;
+- else `failed` when a step failed, and `done` otherwise.
+
+A failure is read off the steps. The blob's `overall` is deliberately not decoded: it reads `failed`
+from the first failed step while later steps still run, and `succeeded` in every gap between two
+steps, so it says neither that setup has ended nor that it is running. The step named is the last
+one whose status is `running`; `setupRunning` with no blob reads running with no step named.
 
 ## Output
 
-The human render is sectioned: a header block (name, status, `mode:`, memory limit, DNS name), then
+The human render is sectioned: a header block (name, the status line, `mode:`, memory limit, DNS
+name), then
 the `issues:` block, then the capabilities, the env-level instructions, the three joined sections,
 and last the `repos:` block — one line per repo, its `dir` and `url` followed by a `(shared, ref …)`
 note carrying whichever of the two applies. `fleet-admin` renders as a bare `enabled`/`disabled` —
@@ -155,8 +201,11 @@ gains cannot quietly stop appearing here, and neither form may carry anything th
 claim
 ([capabilities-inventory.md](../../packages/kubecoder-contracts/docs/capabilities-inventory.md)).
 
-The three joined sections are the tool/service blurbs, the composed services with their state, and
-the application ports. Where the pod carries the **image builder**, it is named under
+The three joined sections are the tool/service blurbs, the composed services, and the application
+ports. Each service prints with its state, then `memory limit:` always and `last termination:` only
+where there is one — the parts the pod reported, in a fixed order
+(`OOMKilled, exit code 137, finished 2026-11-12T08:15:30Z`), or `(none)` where it reported none of
+them. Where the pod carries the **image builder**, it is named under
 `tools & services` after the D147 blurbs — the controller pins that list's order and this entry is
 not on it — with a blurb of kc's own, because the builder is in neither catalog and so has an
 `instructions` field nowhere ([image-builder.md](../../docs/platform/image-builder.md)). A block
@@ -173,7 +222,8 @@ here that is **not** folded: it is the controller's own refusal text and prints 
 `--output=json` emits **kc's own projected view**, not the raw controller `Environment` — a
 deliberately narrower shape that excludes the pod's composed `repoDirs` and packages, carries the
 declared repos as `repos: [{url, dir, shared, ref}]`, and carries `mode`, `issues[]` and `repos[]` in
-the same positions the human render puts them. The decision logic lives in
+the same positions the human render puts them. Each service there carries `memoryLimit` and
+`lastTermination` (`{reason, exitCode, finishedAt}`, or null), and `setup` sits beside `status`. The decision logic lives in
 `internal/envdescribecli`; the worker-local tolerant decode of the controller's document is in
 `internal/controllerclient` ([contracts.md](contracts.md)).
 

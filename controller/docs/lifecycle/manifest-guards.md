@@ -15,7 +15,10 @@ environment may run at all is [admission.md](admission.md).
   the stop→start it fronts, so a manifest refused at compose leaves the running env untouched
   ([restart.md](restart.md)). It maps `ManifestInvalid` **and** `ManifestNotFound` — the file deleted
   from the checkout under a live env — to `422 validation-error`, told apart by `title` rather than
-  by slug, and `CatalogUnavailable` to `503 secret-catalog-unavailable`. It maps **nothing else**:
+  by slug, and `CatalogUnavailable` to `503 secret-catalog-unavailable`. The seam takes the
+  manifest's **text**, so the manifest check hands it a sent one through the same path and gets the
+  same verdict ([restart.md](restart.md#step-2-on-its-own-the-manifest-check-d302)); the absent-file
+  arm is restart's own read, ahead of the seam. It maps **nothing else**:
   anything else the composer raises is a generic `500 internal` like any unmapped failure
   ([errors.md](../architecture/errors.md)). Restart **refuses** on both
   manifest faults rather than falling back — swapping a running env onto the floor would drop its

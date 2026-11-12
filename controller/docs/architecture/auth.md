@@ -82,7 +82,7 @@ keyed by the client that made the call.
 
 Authorization is expressed as **data**. A route declares its self-action, or `None` for
 operator-only, and `WHITELIST_SELF_ACTIONS` holds the permitted set — **the in-pod verb set**:
-`restart`, `stop`, `rename`, `read`, `timers`. A recognized env principal is authorized **only** on a
+`restart`, `stop`, `rename`, `read`, `timers`, `check`. A recognized env principal is authorized **only** on a
 whitelisted self-action **and only** when the route's `{env_id}` matches the principal's own env.
 Everything else is refused before the action runs:
 
@@ -108,6 +108,16 @@ capability. `timers` is one entry for the three env-scoped timer routes. They ca
 the own-env check governs them, and they then serve only the project that env's record names. So an
 in-pod caller never names a repository and cannot reach another project's timers
 ([store.md](../timers/store.md)).
+
+`check` (D302) is the manifest check, `POST /environments/{env_id}/manifest-check`: restart's
+composition step run on a manifest the caller sends, which changes nothing
+([restart.md](../lifecycle/restart.md#step-2-on-its-own-the-manifest-check-d302)). It is on the set
+for the reason `restart` is — a dev checks a configuration from inside the pod before restarting on
+it — and it is a self-action rather than an open route beside `/catalog` because what it answers is
+more than the catalog shows: a capability grant the deployment does not declare is refused with the
+grant names the deployment *does* declare, which `/catalog` leaves out. Every caller runs inside an
+environment, so the token costs it nothing. The route carries `{env_id}`, so the own-env check
+governs it, and the env it names is only the one the candidate is composed as.
 
 The controller delivers the token to the pod as the `KUBECODER_ENV_TOKEN` secretKeyRef and its own
 in-cluster origin as the plain `KUBECODER_CONTROLLER_URL` env var — those two plus the env-id the pod

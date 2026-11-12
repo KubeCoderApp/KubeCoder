@@ -204,14 +204,18 @@ Seven warnings ask something specific of you:
   file is right and editing it changes nothing: **this one is for whoever runs KubeCoder**.
   Everything else about the environment works as usual.
 - **a tool container restarted** — one of the environment's
-  [tool containers](../reference/config-yaml.md#tools) went down and came back on its own; an
-  out-of-memory kill is the usual reason. It comes back from its **image**, so anything the
-  environment's [`packages:`](../reference/config-yaml.md#packages) and
-  [`setup:`](../reference/config-yaml.md#setup) commands installed *into that container* went with
-  the old one — while everything else about the environment keeps running and reporting itself
-  healthy. Nothing puts it back on its own: setup runs once per pod. **Restart the environment**,
-  which is what runs setup again. The warning names the containers that restarted, and it stays
-  until the environment gets a new pod.
+  [tool containers](../reference/config-yaml.md#tools) went down and came back on its own. It comes
+  back from its **image**, so anything the environment's
+  [`packages:`](../reference/config-yaml.md#packages) and [`setup:`](../reference/config-yaml.md#setup)
+  commands installed *into that container* went with the old one — while everything else about the
+  environment keeps running and reporting itself healthy. Nothing puts it back on its own: setup runs
+  once per pod. The warning names each container that restarted and why it stopped, as Kubernetes
+  recorded it: *ran out of memory* with the container's memory limit, Kubernetes' own reason and
+  exit code (*Error, exit code 1*), or *the pod reports no cause*. **Restart the environment**, which
+  is what runs setup again. After an out-of-memory kill a restart alone brings back the same limit,
+  so the warning says what to do first: raise `resources.limits.memory` on that tool's entry under
+  [`tools:`](../reference/config-yaml.md#tools) in `.kubecoder/config.yaml`, then restart. The
+  warning stays until the environment gets a new pod.
 - **the environment's setup failed** — one of the commands the environment runs at pod start failed:
   the apt installs behind [`packages:`](../reference/config-yaml.md#packages), a checkout's own
   [`project.yaml`](../reference/project-yaml.md#setup-build-test-lint) setup, or a
@@ -255,8 +259,8 @@ bot was away, both pass without a message.
 
 A **tool container** restarting is the case that *does* leave something outstanding, which is why it
 gets a warning of its own ([above](#errors-and-warnings)) rather than a message that scrolls away.
-That message and its reason are the dev container's alone: a tool container's restart sends no
-message, and no reason is recorded for it — the warning says which containers restarted, not why.
+That message is the dev container's alone: a tool container's restart sends no message, and the
+reason it stopped goes on the warning instead, beside the container's name.
 
 Those two words are about **severity**. How long an entry lasts is a separate question, and it
 turns on where the entry came from rather than on how serious it is.
@@ -301,6 +305,26 @@ Which buttons the bot offers depends on the status:
 | `stopping` | the pod is going away | **Kill**, Rename |
 | `deleting` | teardown under way | **Delete** (re-trigger) |
 | `error` | the last build failed, the pod was lost, or the pod cannot start or stay up | **Retry**, **Kill**, **Delete**, Rename |
+
+**`running` does not wait for setup.** The commands an environment runs at pod start — the installs
+behind [`packages:`](../reference/config-yaml.md#packages), each checkout's
+[`project.yaml`](../reference/project-yaml.md#setup-build-test-lint) setup, the
+[`setup:`](../reference/config-yaml.md#setup) entries — run with the environment already up and
+usable, and it reads `running` while they run and after they end, whether they succeed or fail (a
+failure is [a warning](#errors-and-warnings) of its own). From inside the environment,
+[`kc status`](../reference/cli/kc-status.md) and
+[`kc env describe`](../reference/cli/kc-env-describe.md) say where setup stands, beside the status:
+
+```text
+environment:    my-env (running, setting up: project-setup-my-repo)
+```
+
+It reads *running, setting up* until the last step has ended, naming the step while one runs, even
+after an earlier step failed; then *running*, or *running, setup failed* when a step failed; and
+*running, setup not reported yet* in the moments after a start before the environment has reported
+any. `kc env describe --output=json`
+keeps `status` at `running` and carries the same fact as `setup`: `running`, `done`, `failed` or
+`not-reported`.
 
 **Retry is a Start.** An environment lands in `error` when a build fails (a repository that would
 not clone, for instance) or when its pod goes away unasked-for and unexplained, with KubeCoder there

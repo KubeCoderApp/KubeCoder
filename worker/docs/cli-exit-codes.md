@@ -91,9 +91,9 @@ and `environment-unreadable` are the two it raises
 ([errors.md](../../controller/docs/architecture/errors.md#the-catalog)) — and keeps whatever class
 the verb that met it already gives a refusal. A `503` carrying **none** came from in front of the
 controller: an ingress answering while it rolls, with nothing behind it to consider the request.
-That is a transport failure wearing a status code, so all nine controller-talking verbs classify it
+That is a transport failure wearing a status code, so all ten controller-talking verbs classify it
 as **unreachable** and give the same cause under their own leads — *a bare 503 with no problem
-document — nothing considered the request* — and the six that have a `5` arm exit **5** for it.
+document — nothing considered the request* — and the seven that have a `5` arm exit **5** for it.
 
 - **`env restart`** and **`env stop`** — one mapping, shared (`internal/lifecyclecli`): 3 a refusal,
   folding every refusal the two routes can answer (`409` not-running and `admission-blocked`, `422`
@@ -101,6 +101,12 @@ document — nothing considered the request* — and the six that have a `5` arm
   unreadable catalog) / 4 a `403` / 5 unreachable — a transport failure or a document-less `503` /
   1 a missing precondition or any other status. Both carry no flag and `cobra.NoArgs`, so a stray
   token is a cobra usage 2 before the seam.
+- **`env check`** — the same map, through `lifecyclecli.Failure`, led by `check`: 0 the file composes
+  / 3 a refusal (a `422` composition refusal, a documented `503` unreadable catalog) / 4 a `403` / 5
+  unreachable / 1 a missing precondition, a file it cannot read, a file it cannot place in a
+  repository — no git checkout, or an `origin` naming no `owner/Name` — or any other status. The two
+  file cases are **1**, not 3, and send nothing: 3 stays the controller's refusal, so a script reads
+  3 as "does not compose". `cobra.ExactArgs(1)` makes a missing or extra path a cobra usage 2.
 - **`timer create`**, **`timer list`** and **`timer delete`** — the same map, through
   `lifecyclecli.Failure` ([timer-cli.md](timer-cli.md)): 3 a refusal (a `422` from the controller's
   timer rules, the `409` of an unreadable timer store, a documented `503`) / 4 a `403` / 5
@@ -146,8 +152,9 @@ Local commands:
 - **`cexec`** — the remote command's code passes through **verbatim**, and a signal-killed remote
   command reports 128+N the way a shell does; **1** when the daemon could not *start* the command (a
   working directory that does not exist in the target, a container image carrying no `bash`) — a
-  remote failure, not a `cexec` one; 125 an exec-socket transport failure (with a distinguishing stderr
-  line); 255 a cexec setup or usage error, including a tool this environment does not have, an
+  remote failure, not a `cexec` one; 125 an exec-socket transport failure (with one of two
+  distinguishing stderr lines, a tool never reached or a connection lost under a running command —
+  [cexec.md](cexec.md#how-it-reaches-the-sibling)); 255 a cexec setup or usage error, including a tool this environment does not have, an
   activation channel it cannot read, an unresolvable declared activation wrapper, a
   `KUBECODER_SANDBOX_SCOPE` that does not parse, and a request the daemon refuses — a write-scope box
   the target cannot build among them, the command then never having run
