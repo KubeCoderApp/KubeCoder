@@ -299,9 +299,9 @@ var taskNotices = map[string]bool{
 }
 
 // keptInNudgeTurn reports a line of the nudge's own turn, short of its `result`, the raw file still
-// keeps: a task-status notice, without which a reader would show a task the nudge stopped as running for good, or a
-// background sub-agent's own line — one carrying its `parent_tool_use_id` — which is that
-// sub-agent's transcript, not the nudge's exchange.
+// keeps: a task-status notice, without which a reader would show a task the nudge stopped as
+// running for good, or a background sub-agent's own line — one carrying its `parent_tool_use_id` —
+// which is that sub-agent's transcript, not the nudge's exchange.
 func keptInNudgeTurn(obj map[string]any) bool {
 	if getStr(obj, "parent_tool_use_id") != "" {
 		return true

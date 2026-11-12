@@ -1321,8 +1321,9 @@ stateless, proxy-gated and worker-origin-mapped as above. Headless-only ops live
   before the worker is called. Every frame passes through unchanged — `log`, `message` (one assistant
   message whole, with its `final` flag), `raw` (one line of `claude`'s stdout, its `id:` line and,
   where the worker tags the line, its `tag:` line included), `result` and `incomplete`, as
-  [`worker-api.md`](worker-api.md#response-stream-sse) defines them. The upstream status is read at stream-open: a non-200 is mapped as above and
-  returned as problem+json with **no** SSE body; only a `200` upstream starts the stream.
+  [`worker-api.md`](worker-api.md#response-stream-sse) defines them. The upstream status is read at
+  stream-open: a non-200 is mapped as above and returned as problem+json with **no** SSE body; only
+  a `200` upstream starts the stream.
 - **`GET /environments/{envId}/sessions/headless/{name}/log?head=N&tail=N`** — read the condensed
   log; proxies `GET /sessions/headless/{name}/log`. `200` → a **session log response**
   `{ "lines": [ … ] }`.
