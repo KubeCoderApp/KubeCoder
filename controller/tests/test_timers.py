@@ -20,6 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from kubecoder_contracts import (
+    Timer,
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
@@ -35,6 +36,7 @@ from kubecoder_controller.timer_store import StoredTimer, TimerStore
 from kubecoder_controller.timers import (
     MAX_PROMPT_LENGTH,
     ONE_OFF_RETENTION,
+    RETRY_DELAY,
     due_occurrence,
     next_occurrence,
 )
@@ -113,6 +115,9 @@ def test_a_cron_timer_reads_its_next_run_in_the_deployment_zone(
         "lastSuccess": None,
         "lastFailure": None,
         "lastForcedStop": None,
+        "failedRuns": None,
+        "retryAt": None,
+        "inError": False,
     }
 
 
@@ -659,6 +664,16 @@ def test_a_one_off_is_due_at_its_at_until_consumed() -> None:
     assert due_occurrence(consumed, AMSTERDAM, at + timedelta(days=2)) is None
 
 
+def test_a_consumed_one_offs_pending_retry_is_its_next_occurrence() -> None:
+    # Slice 255: the retry is due from its own instant on, however late the pass.
+    at = datetime(2026, 9, 18, 9, 0, tzinfo=UTC)
+    retry = at + timedelta(minutes=80)
+    timer = _stored(cron=None, at=at, last_scheduled_for=at, failed_runs=1, retry_at=retry)
+    assert next_occurrence(timer, AMSTERDAM) == retry
+    assert due_occurrence(timer, AMSTERDAM, retry - timedelta(seconds=1)) is None
+    assert due_occurrence(timer, AMSTERDAM, retry + timedelta(days=2)) == retry
+
+
 # --- across a DST change ------------------------------------------------------------------
 # Vixie cron's rule: a fixed-time cron runs a match the clock skips once, at the first minute after
 # the skipped interval, and a match the clock repeats in its first pass alone; a cron with a
@@ -987,3 +1002,259 @@ def test_retention_counts_from_the_last_run_and_spares_what_can_still_run(
     assert service.retire(NOW + timedelta(days=3) + ONE_OFF_RETENTION) == ["0a1b2c3d"]
     assert service.retire(NOW + timedelta(days=60)) == []
     assert [t.timer_id for t in service.list()] == ["1b2c3d4e", "2c3d4e5f", "3d4e5f6a"]
+
+
+# --- a one-off's retries (slice 255) ---------------------------------------------------------
+
+
+def _ended(
+    ended_at: datetime,
+    outcome: TimerFailureOutcome = TimerFailureOutcome.failed,
+    reason: TimerFailureReason = TimerFailureReason.turn_error,
+) -> TimerFailure:
+    return TimerFailure(
+        scheduled_for=ended_at,
+        started_at=ended_at,
+        ended_at=ended_at,
+        outcome=outcome,
+        reason=reason,
+    )
+
+
+def _retries(timer: Timer) -> tuple[int | None, datetime | None, bool, datetime | None]:
+    return timer.failed_runs, timer.retry_at, timer.in_error, timer.next_run_at
+
+
+NO_RETRIES = (None, None, False, None)
+
+
+def test_a_one_offs_failed_or_skipped_scheduled_run_is_retried_hourly_then_held_in_error(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01 / V02 / V07: four scheduled runs, a skip counting as a failure does and whatever the
+    # reason; each retry is due an hour after the run before it ended and is consumed as its own
+    # run starts; the fourth failure is the error state, and no fifth run follows.
+    _seed(metadata_store, cron=None, at=NOW)
+    service = _context(config, settings, metadata_store).timers
+    endings = [
+        (TimerFailureOutcome.skipped, TimerFailureReason.no_environment),
+        (TimerFailureOutcome.failed, TimerFailureReason.timeout),
+        (TimerFailureOutcome.skipped, TimerFailureReason.in_use),
+        (TimerFailureOutcome.failed, TimerFailureReason.controller_restarted),
+    ]
+    due = NOW
+    for failed, (outcome, reason) in enumerate(endings, start=1):
+        assert service.run_pass(due - timedelta(seconds=1)) == []
+        [started] = service.run_pass(due + timedelta(seconds=30))
+        assert started.running is not None
+        assert (started.running.scheduled_for, started.last_scheduled_for) == (due, due)
+        assert _retries(service.get("0a1b2c3d")) == (failed - 1 or None, None, False, None)
+
+        ended = due + timedelta(minutes=20)
+        service.finish("0a1b2c3d", _ended(ended, outcome, reason), None)
+        if failed < len(endings):
+            due = ended + RETRY_DELAY
+            assert _retries(service.get("0a1b2c3d")) == (failed, due, False, due)
+
+    assert RETRY_DELAY == timedelta(hours=1)
+    assert _retries(service.get("0a1b2c3d")) == (4, None, True, None)
+    assert service.run_pass(ended + timedelta(days=30)) == []
+
+
+def test_a_failure_and_the_retry_it_leads_to_ride_one_frame(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # One write: no frame shows a one-off's failure without whether a retry follows it.
+    _seed(metadata_store, cron=None, at=NOW)
+    context = _context(config, settings, metadata_store)
+    service = context.timers
+
+    async def scenario() -> None:
+        stream = await context.fleet_stream_hub.open("bot")
+        assert _frame(await anext(stream))[0] == "usage"  # the connect seed (slice 251)
+        assert _frame(await anext(stream))[0] == "timer"  # the seed
+        service.run_pass(NOW)
+        assert _frame(await anext(stream))[1]["running"] is not None
+        for failed in (1, 2, 3):
+            ended = NOW + (failed - 1) * RETRY_DELAY
+            service.finish("0a1b2c3d", _ended(ended), None)
+            frame = _frame(await anext(stream))[1]
+            retry = (ended + RETRY_DELAY).isoformat().replace("+00:00", "Z")
+            assert frame["lastFailure"]["endedAt"] == ended.isoformat().replace("+00:00", "Z")
+            assert (frame["failedRuns"], frame["retryAt"], frame["inError"]) == (
+                failed,
+                retry,
+                False,
+            )
+            assert frame["nextRunAt"] == retry
+            service.run_pass(ended + RETRY_DELAY)
+            assert _frame(await anext(stream))[1]["retryAt"] is None
+        service.finish("0a1b2c3d", _ended(NOW + 3 * RETRY_DELAY), None)
+        frame = _frame(await anext(stream))[1]
+        assert frame["lastFailure"] is not None
+        assert (frame["failedRuns"], frame["retryAt"], frame["inError"]) == (4, None, True)
+        assert await _quiet(stream)
+
+    asyncio.run(scenario())
+
+
+def test_a_retry_that_succeeds_ends_the_retries_and_the_week_counts_from_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    _seed(metadata_store, cron=None, at=NOW)
+    service = _context(config, settings, metadata_store).timers
+    service.run_pass(NOW)
+    service.finish("0a1b2c3d", _ended(NOW), None)
+    retry = NOW + RETRY_DELAY
+    service.run_pass(retry)
+
+    service.finish("0a1b2c3d", _success(retry), ["ok"])
+
+    read = service.get("0a1b2c3d")
+    assert read.running is None
+    assert _retries(read) == NO_RETRIES
+    assert service.retire(retry + ONE_OFF_RETENTION - timedelta(seconds=1)) == []
+    assert service.retire(retry + ONE_OFF_RETENTION) == ["0a1b2c3d"]
+
+
+def test_a_run_now_neither_begins_nor_advances_the_retries_and_a_success_cancels_them(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06: a failed run now begins no retries and leaves a pending one as it was; one that
+    # succeeds cancels it.
+    at = NOW + timedelta(minutes=5)
+    _seed(metadata_store, cron=None, at=at)
+    service = _context(config, settings, metadata_store).timers
+
+    service.run_now("0a1b2c3d")
+    service.finish("0a1b2c3d", _ended(NOW), None)
+    assert _retries(service.get("0a1b2c3d")) == (None, None, False, at)
+
+    service.run_pass(at)
+    service.finish("0a1b2c3d", _ended(at), None)
+    retry = at + RETRY_DELAY
+    assert _retries(service.get("0a1b2c3d")) == (1, retry, False, retry)
+
+    answered = service.run_now("0a1b2c3d")
+    assert (answered.failed_runs, answered.retry_at, answered.last_scheduled_for) == (1, retry, at)
+    service.finish("0a1b2c3d", _ended(at + timedelta(minutes=10)), None)
+    read = service.get("0a1b2c3d")
+    assert read.last_failure == _ended(at + timedelta(minutes=10))
+    assert _retries(read) == (1, retry, False, retry)
+
+    service.run_now("0a1b2c3d")
+    service.finish("0a1b2c3d", _success(at + timedelta(minutes=20)), None)
+    assert _retries(service.get("0a1b2c3d")) == NO_RETRIES
+    assert service.run_pass(retry) == []
+
+
+def test_a_one_off_in_error_stays_past_the_week_until_a_run_now_succeeds(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01 / V04 / V06: the error state is not retired; a run now still runs it, one that fails
+    # leaves it in error, and one that succeeds leaves the state and starts the week.
+    _seed(
+        metadata_store,
+        cron=None,
+        at=NOW,
+        last_scheduled_for=NOW,
+        last_failure=_ended(NOW),
+        failed_runs=4,
+    )
+    service = _context(config, settings, metadata_store).timers
+    assert _retries(service.get("0a1b2c3d")) == (4, None, True, None)
+    assert service.retire(NOW + timedelta(days=60)) == []
+
+    assert service.run_now("0a1b2c3d").running is not None
+    service.finish("0a1b2c3d", _ended(NOW + timedelta(days=61)), None)
+    assert _retries(service.get("0a1b2c3d")) == (4, None, True, None)
+    assert service.retire(NOW + timedelta(days=120)) == []
+
+    service.run_now("0a1b2c3d")
+    ended = NOW + timedelta(days=121)
+    service.finish("0a1b2c3d", _success(ended), None)
+    assert _retries(service.get("0a1b2c3d")) == NO_RETRIES
+    assert service.retire(ended + ONE_OFF_RETENTION - timedelta(seconds=1)) == []
+    assert service.retire(ended + ONE_OFF_RETENTION) == ["0a1b2c3d"]
+
+
+def test_a_one_off_with_a_retry_pending_is_never_retired(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V04
+    _seed(
+        metadata_store,
+        cron=None,
+        at=NOW,
+        last_scheduled_for=NOW,
+        last_failure=_ended(NOW),
+        failed_runs=2,
+        retry_at=NOW + RETRY_DELAY,
+    )
+    service = _context(config, settings, metadata_store).timers
+    assert service.retire(NOW + timedelta(days=60)) == []
+    assert [timer.timer_id for timer in service.list()] == ["0a1b2c3d"]
+
+
+@pytest.mark.parametrize("succeeds", [False, True])
+def test_a_retry_due_during_a_run_now_stays_pending_until_that_run_ends(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, succeeds: bool
+) -> None:
+    # V07: the overlap rule does not take a retry. It stays the timer's next run past its time,
+    # and the first pass after the run now ends starts it, unless that run ended the retries.
+    retry = NOW + RETRY_DELAY
+    _seed(
+        metadata_store,
+        cron=None,
+        at=NOW,
+        last_scheduled_for=NOW,
+        last_failure=_ended(NOW),
+        failed_runs=1,
+        retry_at=retry,
+    )
+    service = _context(config, settings, metadata_store).timers
+    service.run_now("0a1b2c3d")
+    in_flight = service.get("0a1b2c3d")
+
+    assert service.run_pass(retry + timedelta(minutes=1)) == []
+    assert service.get("0a1b2c3d") == in_flight
+    assert (in_flight.last_scheduled_for, *_retries(in_flight)) == (NOW, 1, retry, False, retry)
+
+    ended = retry + timedelta(minutes=2)
+    if succeeds:
+        service.finish("0a1b2c3d", _success(ended), None)
+        assert _retries(service.get("0a1b2c3d")) == NO_RETRIES
+        assert service.run_pass(ended + timedelta(minutes=1)) == []
+        return
+    service.finish("0a1b2c3d", _ended(ended), None)
+    assert _retries(service.get("0a1b2c3d")) == (1, retry, False, retry)
+    [started] = service.run_pass(ended + timedelta(minutes=1))
+    assert started.running is not None
+    assert (started.running.scheduled_for, started.last_scheduled_for) == (retry, retry)
+    assert _retries(service.get("0a1b2c3d")) == (1, None, False, None)
+
+
+def test_a_cron_timers_failed_or_skipped_run_is_never_retried(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V03: a recurring timer's next occurrence stays its next chance; it never shows a retry or
+    # the error state, however many of its runs fail in a row.
+    _seed(metadata_store, cron="*/5 * * * *")
+    service = _context(config, settings, metadata_store).timers
+    endings = [
+        (TimerFailureOutcome.skipped, TimerFailureReason.in_use),
+        (TimerFailureOutcome.failed, TimerFailureReason.timeout),
+        (TimerFailureOutcome.skipped, TimerFailureReason.no_capacity),
+        (TimerFailureOutcome.failed, TimerFailureReason.turn_error),
+        (TimerFailureOutcome.failed, TimerFailureReason.controller_restarted),
+    ]
+    for run, (outcome, reason) in enumerate(endings, start=1):
+        occurrence = NOW + timedelta(minutes=5 * run)
+        [started] = service.run_pass(occurrence)
+        assert started.running is not None
+        assert started.running.scheduled_for == occurrence
+        service.finish("0a1b2c3d", _ended(occurrence, outcome, reason), None)
+        read = service.get("0a1b2c3d")
+        assert read.last_failure == _ended(occurrence, outcome, reason)
+        assert _retries(read) == (None, None, False, occurrence + timedelta(minutes=5))
+        assert service.run_pass(occurrence + timedelta(minutes=1)) == []

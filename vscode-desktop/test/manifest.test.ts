@@ -1280,6 +1280,9 @@ function timer(overrides: Partial<Timer> = {}): Timer {
     timezone: 'Europe/Amsterdam',
     createdAt: '2026-09-18T08:00:00Z',
     lastForcedStop: null,
+    failedRuns: null,
+    retryAt: null,
+    inError: false,
     ...overrides,
   };
 }

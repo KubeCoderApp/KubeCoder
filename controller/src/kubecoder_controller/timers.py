@@ -7,7 +7,8 @@ The env-scoped route family names no repo: it resolves the project from the envi
 record, and a timer of any other project is not found there.
 
 ``nextRunAt`` is computed on every read, never stored: the next occurrence after
-``lastScheduledFor`` (the last occurrence consumed), else after ``createdAt``. ``cron`` is read in
+``lastScheduledFor`` (the last occurrence consumed), else after ``createdAt``; a consumed one-off's
+is its pending retry. ``cron`` is read in
 the deployment's ``timezone``, resolved once at construction, and crosses a DST change as Vixie
 cron does (:func:`_instants`); a name that does not resolve falls back to UTC with an error log
 rather than refusing startup, and every read echoes the zone in effect.
@@ -21,6 +22,14 @@ an extra one the operator asked for, and a run ends in :meth:`TimerService.finis
 run's condensed log beside its record; :meth:`TimerService.log` reads it back. A one-off whose
 occurrence is consumed is kept :data:`ONE_OFF_RETENTION` from its last run, so its outcome stays
 readable; then :meth:`TimerService.retire` deletes it, its logs with it.
+
+**A one-off's scheduled run that fails or is skipped is retried** (slice 255): the write that lands
+the failure (:func:`_end_run`) counts it in ``failedRuns`` and sets ``retryAt``
+:data:`RETRY_DELAY` after the run ended, and the pass starts the retry as the one-off's next
+occurrence, clearing ``retryAt`` in the write that starts it. The :data:`MAX_FAILED_RUNS`-th
+failure sets no retry: the one-off is in the error state, where it is kept until a run now of it
+succeeds or it is deleted. A run now never counts; one that succeeds ends the retries. A cron timer
+has none: its next occurrence is its next chance.
 """
 
 from __future__ import annotations
@@ -64,6 +73,11 @@ TIMER_ID_BYTES = 4
 
 ONE_OFF_RETENTION = timedelta(days=7)
 
+# A one-off's failed scheduled run is retried this long after it ended, until this many of its
+# scheduled runs have failed in a row: its `at` run and three retries.
+RETRY_DELAY = timedelta(hours=1)
+MAX_FAILED_RUNS = 4
+
 # croniter's own bound between two matches. A cron whose matches all fall where the clock skips —
 # a wildcard one such as `* 2 * 3 L0` in Europe/Amsterdam — has no occurrence.
 SEARCH_HORIZON = timedelta(days=50 * 366)
@@ -85,10 +99,11 @@ def resolve_timezone(name: str) -> ZoneInfo:
 
 def next_occurrence(timer: StoredTimer, zone: ZoneInfo) -> datetime | None:
     """The timer's next occurrence, in UTC: the first after ``last_scheduled_for``, else after
-    ``created_at``. A one-off has one occurrence, its ``at``, and none once that is consumed. A cron
-    timer has none when no match within :data:`SEARCH_HORIZON` has an instant."""
+    ``created_at``. A one-off's is its ``at`` and, once that is consumed, its pending retry: none
+    when no retry is pending. A cron timer has none when no match within :data:`SEARCH_HORIZON` has
+    an instant."""
     if timer.cron is None:
-        return timer.at if timer.last_scheduled_for is None else None
+        return timer.at if timer.last_scheduled_for is None else timer.retry_at
     base = timer.last_scheduled_for or timer.created_at
     wildcard = _follows_wall_clock(timer.cron)
     # A match in a repeated interval can precede the base's reading in wall time and still have
@@ -178,6 +193,11 @@ def _repeat_length(reading: datetime, zone: ZoneInfo) -> timedelta:
     """How long ``zone``'s clock repeats the naive ``reading``; zero for one it reads once."""
     first, second = _folds(reading, zone)
     return max(second - first, timedelta(0))
+
+
+def in_error(timer: StoredTimer) -> bool:
+    """Whether ``timer`` is a one-off whose retries are used up."""
+    return timer.failed_runs == MAX_FAILED_RUNS
 
 
 def project_slug(repo: str) -> str:
@@ -307,7 +327,8 @@ class TimerService:
 
         A timer whose run is still in flight has its occurrence consumed and nothing more: no
         second run and no record (the overlap rule). The moved ``lastScheduledFor`` still commits,
-        and so publishes."""
+        and so publishes. A one-off's retry is the exception: one due while a run is in flight —
+        a run now, the only run a pending retry can meet — stays pending."""
         started: list[StoredTimer] = []
         for timer in self._store.list():
             changed = self._store.update(timer.timer_id, partial(self._consume, now=now))
@@ -320,9 +341,9 @@ class TimerService:
 
     def run_now(self, timer_id: str) -> StoredTimer:
         """Mark an extra run of the timer started, and answer the timer with ``running`` set. The
-        schedule is left alone: ``lastScheduledFor`` does not move, and the run is scheduled for
-        the moment it was asked for. ``404`` for an unknown timer, ``409`` while a run is in
-        flight."""
+        schedule is left alone: ``lastScheduledFor`` and a pending retry do not move, and the run
+        is scheduled for the moment it was asked for. ``404`` for an unknown timer, ``409`` while a
+        run is in flight."""
         try:
             changed = self._store.update(timer_id, partial(_start_run, now=self._clock()))
         except TimerStoreUnreadable as exc:
@@ -342,7 +363,7 @@ class TimerService:
     def retire(self, now: datetime) -> list[str]:
         """Delete every one-off whose occurrence is consumed and whose last run ended
         :data:`ONE_OFF_RETENTION` or more before ``now``, and answer their ids. A timer whose run
-        is in flight is kept."""
+        is in flight is kept, and so is a one-off with a retry pending or in the error state."""
         retired: list[str] = []
         for timer in self._store.list():
             if self._store.delete(timer.timer_id, partial(_expired, now=now)):
@@ -363,18 +384,12 @@ class TimerService:
         self, timer_id: str, record: TimerSuccess | TimerFailure, log: list[str] | None
     ) -> None:
         """Record a run's outcome with its condensed log — ``None``: the run left none — and clear
-        ``running``. A timer deleted mid-run stays deleted, and the outcome and log are
+        ``running``, in one write with what the outcome does to a one-off's retries
+        (:func:`_end_run`). A timer deleted mid-run stays deleted, and the outcome and log are
         discarded."""
-        if isinstance(record, TimerSuccess):
-            field, kind = "last_success", TimerLogRecord.success
-        else:
-            field, kind = "last_failure", TimerLogRecord.failure
-        self._store.record_run(
-            timer_id,
-            kind,
-            lambda timer: timer.model_copy(update={field: record, "running": None}),
-            log,
-        )
+        success = isinstance(record, TimerSuccess)
+        kind = TimerLogRecord.success if success else TimerLogRecord.failure
+        self._store.record_run(timer_id, kind, partial(_end_run, record=record), log)
 
     def record_forced_stop(self, timer_id: str, record: TimerForcedStop) -> None:
         """Land ``record`` as the timer's ``lastForcedStop``. A deleted timer records nothing."""
@@ -387,6 +402,8 @@ class TimerService:
         if occurrence is None:
             return timer
         if timer.running is not None:
+            if timer.retry_at is not None:
+                return timer
             logger.info(
                 "timer %s: the occurrence of %s is not scheduled — the run of %s is in flight",
                 timer.timer_id,
@@ -395,12 +412,20 @@ class TimerService:
             )
             return timer.model_copy(update={"last_scheduled_for": occurrence})
         running = TimerRunning(scheduled_for=occurrence, started_at=now, started_environment=False)
-        return timer.model_copy(update={"last_scheduled_for": occurrence, "running": running})
+        return timer.model_copy(
+            update={
+                "last_scheduled_for": occurrence,
+                "running": running,
+                "running_scheduled": True,
+                "retry_at": None,
+            }
+        )
 
     # --- helpers -------------------------------------------------------------------------
 
     def project(self, timer: StoredTimer) -> Timer:
-        """The wire ``Timer``: the stored record plus the zone in effect and ``nextRunAt``."""
+        """The wire ``Timer``: the stored record plus the zone in effect, ``nextRunAt`` and
+        ``inError``."""
         return Timer(
             timer_id=timer.timer_id,
             repo=timer.repo,
@@ -418,6 +443,9 @@ class TimerService:
             last_success=timer.last_success,
             last_failure=timer.last_failure,
             last_forced_stop=timer.last_forced_stop,
+            failed_runs=timer.failed_runs,
+            retry_at=timer.retry_at,
+            in_error=in_error(timer),
         )
 
     def _publish(self, timers: tuple[StoredTimer, ...]) -> None:
@@ -459,11 +487,33 @@ def _start_run(timer: StoredTimer, now: datetime) -> StoredTimer:
     return timer.model_copy(update={"running": running})
 
 
+def _end_run(timer: StoredTimer, record: TimerSuccess | TimerFailure) -> StoredTimer:
+    """``timer`` with its run ended in ``record`` and ``running`` cleared. A success ends a
+    one-off's retries, the error state included. A failure of a one-off's scheduled run counts in
+    ``failed_runs`` and sets the retry :data:`RETRY_DELAY` after the run ended, or none once
+    :data:`MAX_FAILED_RUNS` have failed; a failed run now leaves both as they were."""
+    update: dict[str, Any] = {"running": None, "running_scheduled": False}
+    if isinstance(record, TimerSuccess):
+        update |= {"last_success": record, "failed_runs": None, "retry_at": None}
+    else:
+        update["last_failure"] = record
+        if timer.cron is None and timer.running_scheduled:
+            failed = (timer.failed_runs or 0) + 1
+            retry = failed < MAX_FAILED_RUNS
+            update |= {
+                "failed_runs": failed,
+                "retry_at": record.ended_at + RETRY_DELAY if retry else None,
+            }
+    return timer.model_copy(update=update)
+
+
 def _expired(timer: StoredTimer, now: datetime) -> bool:
     """Whether ``timer`` is a one-off past its retention: its occurrence consumed, no run in flight,
-    and its last run — else the consumed occurrence — ended :data:`ONE_OFF_RETENTION` before
-    ``now``."""
+    no retry pending, not in the error state, and its last run — else the consumed occurrence —
+    ended :data:`ONE_OFF_RETENTION` before ``now``."""
     if timer.cron is not None or timer.last_scheduled_for is None or timer.running is not None:
+        return False
+    if timer.retry_at is not None or in_error(timer):
         return False
     ends = [r.ended_at for r in (timer.last_success, timer.last_failure) if r is not None]
     return max([timer.last_scheduled_for, *ends]) + ONE_OFF_RETENTION <= now

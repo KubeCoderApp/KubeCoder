@@ -2516,6 +2516,246 @@ def test_a_fired_one_off_is_deleted_a_week_after_its_last_run_and_never_mid_run(
     assert h.published(timer.timer_id) is None
 
 
+# --- a one-off's retries (slice 255) -----------------------------------------------------------
+
+HOUR = timedelta(hours=1)
+
+
+def _retries(timer: Timer) -> tuple[int | None, datetime | None, bool, datetime | None]:
+    return timer.failed_runs, timer.retry_at, timer.in_error, timer.next_run_at
+
+
+NO_RETRIES = (None, None, False, None)
+
+
+def test_a_one_offs_retry_runs_as_its_scheduled_firing_an_hour_after_the_failed_run_ended(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01 / V02 / V07: a skipped `at` run is retried an hour after it ended. The retry is the
+    # scheduler's firing, scheduled for its due time: it waits for a slot and names its timer for
+    # an overflow slot, and it is consumed as its run starts — no pending retry and no next run
+    # while it is in flight.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))  # the project has no environment: skipped
+
+    read = h.timer(timer.timer_id)
+    assert read.last_failure is not None
+    assert (read.last_failure.outcome, read.last_failure.reason) == (
+        TimerFailureOutcome.skipped,
+        TimerFailureReason.no_environment,
+    )
+    retry = AT + HOUR
+    assert _retries(read) == (1, retry, False, retry)
+    assert h.published(timer.timer_id) == read
+    assert asyncio.run(h.tick_at(retry - timedelta(minutes=1))) == []
+
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    h.streams.default = [result_frame()]
+    late = retry + timedelta(minutes=2)
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(late)
+        await _until(lambda: _queued_until(h, timer.timer_id) is not None)
+        waiting = h.timer(timer.timer_id)
+        assert waiting.running is not None
+        assert (waiting.running.scheduled_for, waiting.running.started_at) == (retry, late)
+        assert waiting.last_scheduled_for == retry
+        assert _retries(waiting) == (1, None, False, None)
+        assert h.published(timer.timer_id) == waiting
+        slots.free = 1
+        await run
+
+    asyncio.run(scenario())
+
+    read = h.timer(timer.timer_id)
+    assert read.last_success is not None
+    assert (read.last_success.scheduled_for, read.last_success.env_id) == (retry, BETA)
+    assert _retries(read) == NO_RETRIES
+    assert h.published(timer.timer_id) == read
+    assert h.overflow_timers == [timer.timer_id]
+    assert asyncio.run(h.tick_at(late + HOUR)) == []
+
+
+def test_a_one_off_whose_four_scheduled_runs_fail_is_held_in_error_until_a_run_now_succeeds(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01 / V04 / V06: the `at` run and three hourly retries; the fourth failure is the error
+    # state, which no pass retries or retires. A run now still runs it: a failed one leaves it in
+    # error, a successful one ends the state, and the week counts from that run.
+    h = make_harness(config, settings, metadata_store)
+    timer = h.create()
+    due = AT
+    for failed in (1, 2, 3, 4):
+        asyncio.run(h.run_at(due))
+        read = h.timer(timer.timer_id)
+        assert read.last_failure is not None
+        assert read.last_failure.scheduled_for == due
+        if failed < 4:
+            assert _retries(read) == (failed, due + HOUR, False, due + HOUR)
+        due += HOUR
+    assert _retries(read) == (4, None, True, None)
+    assert h.published(timer.timer_id) == read
+
+    later = due + timedelta(days=30)
+    assert asyncio.run(h.tick_at(later)) == []
+    assert h.timer(timer.timer_id) == read
+
+    asyncio.run(_run_now(h, timer.timer_id))
+    read = h.timer(timer.timer_id)
+    assert read.last_failure is not None
+    assert read.last_failure.scheduled_for == later
+    assert _retries(read) == (4, None, True, None)
+
+    h.add_env(ALPHA)
+    h.streams.default = [result_frame()]
+    asyncio.run(_run_now(h, timer.timer_id))
+    read = h.timer(timer.timer_id)
+    assert read.last_success is not None
+    assert _retries(read) == NO_RETRIES
+    assert h.published(timer.timer_id) == read
+    asyncio.run(h.tick_at(later + timedelta(days=7) - timedelta(seconds=1)))
+    assert h.timer(timer.timer_id) == read
+    asyncio.run(h.tick_at(later + timedelta(days=7)))
+    assert h.context.timers.list() == []
+
+
+def test_a_retry_due_while_a_run_now_is_in_flight_waits_it_out(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V07: the overlap rule does not take a pending retry. It stays the timer's next run past its
+    # time, and the first pass after the run now ends — failed, so the retries stand — starts it,
+    # scheduled for its due time.
+    h = make_harness(config, settings, metadata_store)
+    timer = h.create()
+    asyncio.run(h.run_at(AT))
+    retry = AT + HOUR
+    h.add_env(ALPHA)
+    gate = Gate()
+    h.streams.default = [gate, result_frame("boom", is_error=True)]
+    asked = retry - timedelta(minutes=5)
+    h.clock.now = asked
+
+    async def scenario() -> None:
+        await h.scheduler.recover()
+        await h.scheduler.run_now(timer.timer_id)
+        [run] = h.scheduler._runs
+        await _until(lambda: len(h.worker.sent) == 1)
+        assert await h.tick_at(retry + timedelta(minutes=1)) == []
+        read = h.timer(timer.timer_id)
+        assert read.running is not None
+        assert read.running.scheduled_for == asked
+        assert (read.last_scheduled_for, *_retries(read)) == (AT, 1, retry, False, retry)
+        gate.open()
+        await run
+        read = h.timer(timer.timer_id)
+        assert read.last_failure is not None
+        assert read.last_failure.reason is TimerFailureReason.turn_error
+        assert _retries(read) == (1, retry, False, retry)
+        h.streams.default = [result_frame()]
+        await h.run_at(retry + timedelta(minutes=2))
+
+    asyncio.run(scenario())
+
+    read = h.timer(timer.timer_id)
+    assert read.last_success is not None
+    assert read.last_success.scheduled_for == retry
+    assert _retries(read) == NO_RETRIES
+    assert len(h.worker.created) == 2
+
+
+def test_a_scheduled_run_lost_to_a_restart_is_a_failed_run_and_the_retries_survive_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V08: the `at` run a restart lost counts, and so does a retry's run, though the retry was
+    # consumed as it started; the count and the pending retry are read back off the share.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(BETA, running=False)
+    Slots(h)
+    timer = h.create()
+
+    async def crash(scheduler: TimerScheduler, now: datetime) -> None:
+        h.clock.now = now
+        await scheduler.tick_once()
+        await _until(lambda: _queued_until(h, timer.timer_id) is not None)
+        await scheduler.stop()  # the run dies with its controller, `running` still set
+
+    def restart(now: datetime) -> tuple[TimerService, TimerScheduler]:
+        h.clock.now = now
+        timers, _ = h.restarted()
+        return timers, h.new_scheduler(timers, queue=QUEUE)
+
+    asyncio.run(crash(h.scheduler, AT))
+    back = AT + timedelta(minutes=3)
+    timers, scheduler = restart(back)
+    asyncio.run(_recover(scheduler))
+
+    read = timers.get(timer.timer_id)
+    assert read.last_failure is not None
+    assert read.last_failure.reason is TimerFailureReason.controller_restarted
+    retry = back + HOUR
+    assert _retries(read) == (1, retry, False, retry)
+    assert h.published(timer.timer_id) == read
+
+    asyncio.run(crash(scheduler, retry))
+    again = retry + timedelta(minutes=4)
+    timers, scheduler = restart(again)
+    lost = timers.get(timer.timer_id)
+    assert lost.running is not None
+    assert lost.running.scheduled_for == retry
+    assert _retries(lost) == (1, None, False, None)
+    asyncio.run(_recover(scheduler))
+
+    read = timers.get(timer.timer_id)
+    assert read.last_failure is not None
+    assert read.last_failure.scheduled_for == retry
+    assert _retries(read) == (2, again + HOUR, False, again + HOUR)
+    assert h.started == []
+
+
+def test_a_run_now_lost_to_a_restart_is_no_failed_run_of_the_retries(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06 / V08: the boot pass tells the lost run now from a scheduled run, and leaves the count
+    # and the pending retry as they were.
+    h = make_harness(config, settings, metadata_store)
+    timer = h.create()
+    asyncio.run(h.run_at(AT))
+    retry = AT + HOUR
+    h.clock.now = AT + timedelta(minutes=10)
+    h.context.timers.run_now(timer.timer_id)  # the last controller's run, never finished
+    timers, scheduler = h.restarted()
+
+    asyncio.run(_recover(scheduler))
+
+    read = timers.get(timer.timer_id)
+    assert read.running is None
+    assert read.last_failure is not None
+    assert read.last_failure.reason is TimerFailureReason.controller_restarted
+    assert _retries(read) == (1, retry, False, retry)
+
+
+def test_a_cron_timers_skipped_run_is_not_retried_and_waits_for_its_next_occurrence(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V03: D268 holds for a recurring timer — no run an hour after the skip, no retry state.
+    h = make_harness(config, settings, metadata_store)
+    timer = h.create(cron="0 3 * * *")
+    occurrence = datetime(2026, 9, 19, 1, 0, tzinfo=UTC)  # 03:00 in Amsterdam
+
+    asyncio.run(h.run_at(occurrence))
+
+    read = h.timer(timer.timer_id)
+    assert read.last_failure is not None
+    assert read.last_failure.outcome is TimerFailureOutcome.skipped
+    assert _retries(read) == (None, None, False, occurrence + timedelta(days=1))
+    assert asyncio.run(h.tick_at(occurrence + HOUR)) == []
+    assert asyncio.run(h.tick_at(occurrence + timedelta(hours=23, minutes=59))) == []
+    assert h.timer(timer.timer_id) == read
+
+
 # --- the boot pass ------------------------------------------------------------------------------
 
 

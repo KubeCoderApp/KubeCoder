@@ -5,7 +5,8 @@ A pass (:meth:`TimerScheduler.tick_once`) consumes every due occurrence through
 :meth:`TimerService.run_pass` and starts each run as a task of its own, so a long turn never holds
 the tick; it then deletes the one-offs past their retention (:meth:`TimerService.retire`). An extra
 run the operator asks for (:meth:`TimerScheduler.run_now`) is the same run, started at once and
-scheduled for the moment it was asked for.
+scheduled for the moment it was asked for. A one-off's retry is a due occurrence like its ``at``:
+the pass starts it, as a scheduled firing.
 
 What belongs to the timer wraps the run: ``running`` is filled in as the run reports how far it
 got — until when it waits for an environment slot, the environment it picked or started, which

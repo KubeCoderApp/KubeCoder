@@ -568,7 +568,9 @@ class Timer(CamelModel):
 
     Exactly one of `at` / `cron` is set. `timezone` is the zone `cron` is read in, the
     deployment's own; `nextRunAt` is computed on every read and never stored. `running`,
-    `lastSuccess` and `lastFailure` are null on a timer that has never run.
+    `lastSuccess` and `lastFailure` are null on a timer that has never run. `failedRuns`, `retryAt`
+    and `inError` are a one-off's retries — see `docs/api/controller-api.md` § How a timer runs —
+    and read null, null and false on a cron timer.
     """
 
     timer_id: str
@@ -582,7 +584,7 @@ class Timer(CamelModel):
     reasoning_effort: str | None = None  # null: the engine's default
     created_at: datetime
     # The next occurrence after `lastScheduledFor`, else after `createdAt`; a one-off's is its `at`
-    # until that occurrence is consumed, then null.
+    # until that occurrence is consumed, then its `retryAt`.
     next_run_at: datetime | None = None
     last_scheduled_for: datetime | None = None  # the last occurrence consumed
     running: TimerRunning | None = None
@@ -590,6 +592,11 @@ class Timer(CamelModel):
     last_failure: TimerFailure | None = None
     # null until an environment on this timer's overflow lease is stopped at a run's end.
     last_forced_stop: TimerForcedStop | None
+    # How many of a one-off's scheduled runs have failed or been skipped in a row, 1 to 4; null
+    # when none has, and once a run of it succeeds.
+    failed_runs: int | None
+    retry_at: datetime | None  # when a one-off's pending retry is due; null when none is pending
+    in_error: bool  # a one-off whose retries are used up
 
 
 class CreatePromptRunRequest(CamelModel):

@@ -100,8 +100,9 @@ def cron_expression(raw: str, base: datetime) -> str:
 
 
 class StoredTimer(BaseModel):
-    """A timer as the share holds it: the wire ``Timer`` less what a read computes (``nextRunAt``)
-    or echoes from the deployment (``timezone``)."""
+    """A timer as the share holds it: the wire ``Timer`` less what a read computes (``nextRunAt``,
+    ``inError``) or echoes from the deployment (``timezone``), plus ``runningScheduled``, which
+    no read answers."""
 
     model_config = ConfigDict(
         alias_generator=to_camel, populate_by_name=True, extra="ignore", frozen=True
@@ -122,6 +123,14 @@ class StoredTimer(BaseModel):
     last_failure: TimerFailure | None = None
     # Absent from a file written before slice 240; the next write of the timer adds it.
     last_forced_stop: TimerForcedStop | None = None
+    # A one-off's retries (slice 255), absent from a file written before it. The three are fields
+    # of the timer, never of a run record: `TimerRunning` and its siblings forbid an unknown field,
+    # so a build without the field drops a timer that carries it there, and ignores it here.
+    failed_runs: int | None = None
+    retry_at: datetime | None = None
+    # Whether `running` is the scheduler's own firing — a due occurrence or a retry — rather than
+    # a run now.
+    running_scheduled: bool = False
 
     @model_validator(mode="after")
     def _one_schedule(self) -> StoredTimer:

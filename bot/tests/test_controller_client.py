@@ -679,6 +679,9 @@ _TIMER_JSON = {
         "startedEnvironment": False,
     },
     "lastForcedStop": None,
+    "failedRuns": None,
+    "retryAt": None,
+    "inError": False,
 }
 
 

@@ -4933,6 +4933,9 @@ const NIGHTLY: Timer = {
   timezone: 'Europe/Amsterdam',
   createdAt: '2026-09-18T08:00:00Z',
   lastForcedStop: null,
+  failedRuns: null,
+  retryAt: null,
+  inError: false,
   nextRunAt: '2030-01-05T02:00:00Z',
 };
 
@@ -4945,6 +4948,9 @@ const WEEKLY: Timer = {
   timezone: 'Europe/Amsterdam',
   createdAt: '2026-09-18T08:00:00Z',
   lastForcedStop: null,
+  failedRuns: null,
+  retryAt: null,
+  inError: false,
   nextRunAt: '2030-01-07T08:00:00Z',
 };
 

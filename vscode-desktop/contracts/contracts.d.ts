@@ -559,7 +559,9 @@ export interface Storage {
  *
  * Exactly one of `at` / `cron` is set. `timezone` is the zone `cron` is read in, the
  * deployment's own; `nextRunAt` is computed on every read and never stored. `running`,
- * `lastSuccess` and `lastFailure` are null on a timer that has never run.
+ * `lastSuccess` and `lastFailure` are null on a timer that has never run. `failedRuns`, `retryAt`
+ * and `inError` are a one-off's retries — see `docs/api/controller-api.md` § How a timer runs —
+ * and read null, null and false on a cron timer.
  */
 export interface Timer {
   timerId: string;
@@ -578,6 +580,9 @@ export interface Timer {
   lastSuccess?: TimerSuccess | null;
   lastFailure?: TimerFailure | null;
   lastForcedStop: TimerForcedStop | null;
+  failedRuns: number | null;
+  retryAt: string | null;
+  inError: boolean;
 }
 
 /**

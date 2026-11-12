@@ -917,6 +917,9 @@ def make_timer(
         last_success=last_success,
         last_failure=last_failure,
         last_forced_stop=last_forced_stop,
+        failed_runs=None,
+        retry_at=None,
+        in_error=False,
     )
 
 

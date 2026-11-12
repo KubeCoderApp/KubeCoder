@@ -1125,7 +1125,8 @@ and pushes nothing.
   client holds them ended no run, whatever else it moved: a run starting, its `running` record
   filling in, or an occurrence consumed while a run is in flight
   ([How a timer runs](#how-a-timer-runs)). A client that announces outcomes announces on that change
-  alone.
+  alone. The frame that carries a one-off's new `lastFailure` carries its retries as that failure
+  left them — `retryAt` set when a retry follows, `inError` when none does — never a later frame.
 - **A forced stop is a change of `lastForcedStop`**, pushed in a frame of its own ahead of the frame
   recording the run's end, which a slow drain can coalesce it into.
 
@@ -1642,12 +1643,17 @@ Every change to a timer is pushed on the fleet stream's [timer channel](#the-tim
   "running": null,                        // { scheduledFor, startedAt, envId, sessionName, startedEnvironment, queuedUntil }
   "lastSuccess": null,                    // { scheduledFor, startedAt, endedAt, envId, sessionName, result, conversationId }
   "lastFailure": null,                    // { scheduledFor, startedAt, endedAt, outcome, reason, envId, sessionName, result, judged, conversationId }
-  "lastForcedStop": null                  // { stoppedAt, envId, sessionsEnded }
+  "lastForcedStop": null,                 // { stoppedAt, envId, sessionsEnded }
+  "failedRuns": null,                     // a one-off's scheduled runs failed in a row, 1 to 4; null when none
+  "retryAt": null,                        // when a one-off's pending retry is due; null when none is pending
+  "inError": false                        // a one-off whose retries are used up
 }
 ```
 
-`nextRunAt` is the next occurrence after `lastScheduledFor`, else after `createdAt`. A one-off has
-one occurrence, its `at`: `nextRunAt` is `at` until that occurrence is consumed, then `null`. `cron`
+`nextRunAt` is the next occurrence after `lastScheduledFor`, else after `createdAt`. A one-off's
+first occurrence is its `at`: `nextRunAt` is `at` until that occurrence is consumed. From then on it
+is `retryAt`: the time of a pending retry, and `null` when none is pending — while the `at` run
+or a retry's own run is in flight, once a run has succeeded, and in the error state. `cron`
 is read in `controllerConfig.timezone`. A value the controller cannot resolve as a zone falls back to
 UTC with an error log and no startup refusal, and `timezone` then reads `UTC`: it is always the zone
 in effect.
@@ -1686,6 +1692,15 @@ that a live read found just before the stop, working or idle — the sessions th
 `[]` when there were none and `null` when they could not be listed. It is `null` until such a stop
 lands, and is always present.
 
+`failedRuns`, `retryAt` and `inError` are a one-off's retries
+([A one-off's failed run is retried](#how-a-timer-runs)), and are always present. `failedRuns`
+counts the one-off's scheduled runs — its `at` run, then each retry — that failed or were skipped
+in a row, `1` to `4`. It is `null` until one does, and again once a run of the timer succeeds.
+`retryAt` is when the pending retry is due, and `null` when none is pending; while it is set,
+`failedRuns` is that retry's number, `1` for the first. `inError` is `true` exactly when
+`failedRuns` is `4`: the retries are used up. On a cron timer the three are `null`, `null` and
+`false`.
+
 ### How a timer runs
 
 The controller checks every timer once a minute; after a controller start, its first check waits
@@ -1693,7 +1708,8 @@ for the start's upgrade roll of running environments to finish. A timer is **due
 occurrence is at or before now. The pass **consumes** the occurrence: `lastScheduledFor` moves to the latest
 occurrence at or before now, never a pass the DST rule above suppresses, so after controller
 downtime at most one missed occurrence runs, and a run's `scheduledFor` beside its `startedAt` shows
-how late it started. A one-off's occurrence is its `at`.
+how late it started. A one-off's occurrences are its `at` and, after a failed run, its pending
+retry (`retryAt`, below).
 
 - **The run starts.** The controller sets `running` — `scheduledFor`, `startedAt`,
   `startedEnvironment: false` — in the same write that consumes the occurrence, or in the write that
@@ -1703,7 +1719,10 @@ how late it started. A one-off's occurrence is its `at`.
   that fills `envId` clears it. Nothing else sets `running`, and the write recording the run's outcome clears it.
 - **An occurrence due while `running` is set is not scheduled.** It is consumed — `lastScheduledFor`
   moves and the timer's frame is pushed, so `nextRunAt` stays right — and nothing is written to
-  `lastSuccess` or `lastFailure`.
+  `lastSuccess` or `lastFailure`. A one-off's pending retry is the exception: it is not consumed.
+  Only a run now can be in flight when it falls due. The retry stays pending, `nextRunAt` still its
+  `retryAt`, and the first check after that run ends starts it, unless that run succeeded and so
+  cancelled it.
 - **The environment.** Candidates are the project's environments that no client manages
   ([`managedBy`](#resource-environment) `null`), matched by slug, in natural, case-insensitive order
   of their visible name (the display name, else the env id). The run takes
@@ -1778,8 +1797,23 @@ how late it started. A one-off's occurrence is its `at`.
   | `failed` / `controller-restarted` | the controller restarted while the run was in flight | the environment / the session, as `running` had them / `[]` / null: the id is read only as a run ends its session |
   | `failed` / `controller-error` | the controller hit an error it does not handle; the traceback is in its log | the environment, if the run reached one / the session, if created / `[]` / the conversation, if the turn began |
 
-  A skip consumes its occurrence like any run: it is not retried, and a run's wait for a slot
-  comes before its skip, never after it.
+  A skip consumes its occurrence like any run, and a run's wait for a slot comes before its skip,
+  never after it. A cron timer's skipped or failed run is not retried: its next occurrence is its
+  next chance.
+- **A one-off's failed run is retried, hourly, three times.** When a run started for a one-off's
+  due occurrence ends in `lastFailure` — skipped or failed, whatever the reason, a run a controller
+  restart lost included — the write recording it raises `failedRuns` by one and sets `retryAt` an
+  hour after the run's `endedAt`. That retry is the one-off's next occurrence. The check that finds
+  it due consumes it — `retryAt` goes `null` and `lastScheduledFor` moves to it — and starts a run
+  for it as for the `at` occurrence, scheduled for the retry's time, the overflow slot and the wait
+  for a slot included. While that run is in flight `failedRuns` stays and `nextRunAt` is `null`.
+  When the fourth such run fails, `failedRuns` is `4`, no retry is set and `inError` is `true`: the
+  **error state**, from which only a [run now](#post-timerstimeridrun--run-now) runs the one-off.
+  A run that succeeds, scheduled or run now, ends the retries: `failedRuns` and `retryAt` go
+  `null` and `inError` `false`. A run now that fails changes none of the three, and begins no
+  retries. A run's outcome and what it does to the retries land in one write. The retries are kept
+  with the timer on the share, so they survive a controller restart, and a retry that fell due
+  while the controller was down runs at its first check.
 - **The run's log** lands beside its record as the record is written: the timer keeps the
   condensed log of the run behind `lastSuccess` and of the one behind `lastFailure`, each replaced
   when the next record of its kind lands, so a failure's log survives the next success. A record
@@ -1809,7 +1843,9 @@ how late it started. A one-off's occurrence is its `at`.
 - **A one-off is kept a week after its last run.** Once its occurrence is consumed, a one-off stays
   readable, its outcome included, until seven days after its last run ended — a run now restarts the
   week. The next check after that deletes it, its logs with it, which pushes `timer-gone`. A cron
-  timer, a one-off whose `at` is still ahead, and a timer whose run is in flight are never deleted.
+  timer, a one-off whose `at` is still ahead, a one-off with a retry pending, a one-off in the
+  error state and a timer whose run is in flight are never deleted. The error state holds until a
+  run now succeeds, and the week then counts from that run's end, or until the timer is deleted.
 
 ### `GET /timers` — list
 `200` → `{ "items": [ <Timer>, … ] }`: every timer of every project, in creation order. An optional
@@ -1836,7 +1872,8 @@ how late it started. A one-off's occurrence is its `at`.
 `200` → the `Timer`; `404 not-found` for an unknown id.
 
 ### `DELETE /timers/{timerId}` — delete
-No body. `204`: the timer is gone, its run logs with it, and none of its later occurrences runs. A
+No body. `204`: the timer is gone, its run logs with it, and none of its later occurrences runs, a
+one-off's pending retry included. A
 run of a due occurrence that has not yet picked or started an environment ends without starting
 one ([How a timer runs](#how-a-timer-runs)); a run that has goes on to its end.
 
@@ -1850,9 +1887,15 @@ occurrence ([How a timer runs](#how-a-timer-runs)), except that its start takes 
 there is no environment-scoped twin. `202` → the
 `Timer`, its `running` set and scheduled for the moment the run was asked for.
 
-- It leaves the schedule alone: `lastScheduledFor` and `nextRunAt` do not move, and a one-off whose
-  `at` is still ahead still runs then. An occurrence that falls due while this run is in flight is
-  consumed by the overlap rule, as for any run.
+- It leaves the schedule alone: `lastScheduledFor` does not move, and a one-off whose `at` is still
+  ahead still runs then. `nextRunAt` moves in one case: a run now that succeeds on a one-off with a
+  retry pending cancels that retry. An occurrence that falls due while this run is in flight is
+  consumed by the overlap rule, as for any run, except a one-off's pending retry, which waits for
+  this run to end.
+- It stands outside a one-off's retries ([How a timer runs](#how-a-timer-runs)). One that fails is
+  no failed run of them: it begins none, and leaves `failedRuns`, `retryAt` and `inError` as they
+  were. One that succeeds ends them: a pending retry is cancelled, the error state is left, and the
+  one-off is deleted a week after that run. A one-off in the error state runs by this route alone.
 - Its outcome lands in `lastSuccess` or `lastFailure` like any run's.
 - `404 not-found` for an unknown id.
 - `409 conflict` while the timer's run is in flight (`running` is set) — a run a controller restart

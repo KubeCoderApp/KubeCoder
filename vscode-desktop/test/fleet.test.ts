@@ -352,6 +352,9 @@ function timer(timerId: string, title: string, repo = 'pvginkel/KubeCoder'): Tim
     timezone: 'Europe/Amsterdam',
     createdAt: '2026-09-18T08:00:00Z',
     lastForcedStop: null,
+    failedRuns: null,
+    retryAt: null,
+    inError: false,
   };
 }
 

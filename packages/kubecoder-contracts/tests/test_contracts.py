@@ -4999,6 +4999,9 @@ def test_a_timer_serialises_camel_case_with_its_nulls_present() -> None:
             judged=[TimerJudgedEnvironment(env_id="e-1", detail="stopped")],
         ),
         last_forced_stop=TimerForcedStop(stopped_at=at, env_id="e-1", sessions_ended=None),
+        failed_runs=None,
+        retry_at=None,
+        in_error=False,
     )
     wire = timer.model_dump(mode="json", by_alias=True)
     assert wire["timerId"] == "3f9a1c2e"
@@ -5021,7 +5024,44 @@ def test_a_timer_serialises_camel_case_with_its_nulls_present() -> None:
         "envId": "e-1",
         "sessionsEnded": None,
     }
+    # Slice 255: a timer outside a retry cycle keeps the three fields present.
+    assert (wire["failedRuns"], wire["retryAt"], wire["inError"]) == (None, None, False)
     assert Timer.model_validate(wire) == timer
+
+
+def test_a_timers_retry_state_is_required_and_rides_camel_case() -> None:
+    # Slice 255 (V11): `failedRuns`, `retryAt` and `inError` are required, never defaulted — a
+    # body that leaves one out is refused — and null / false where they do not apply.
+    body = {
+        "timerId": "3f9a1c2e",
+        "repo": "pvginkel/KubeCoder",
+        "title": "Digest",
+        "prompt": "Digest.",
+        "at": "2026-11-12T09:00:00Z",
+        "timezone": "Europe/Amsterdam",
+        "createdAt": "2026-11-12T08:00:00Z",
+        "nextRunAt": "2026-11-12T10:00:00Z",
+        "lastScheduledFor": "2026-11-12T09:00:00Z",
+        "lastForcedStop": None,
+        "failedRuns": 1,
+        "retryAt": "2026-11-12T10:00:00Z",
+        "inError": False,
+    }
+    timer = Timer.model_validate(body)
+    assert (timer.failed_runs, timer.retry_at, timer.in_error) == (
+        1,
+        datetime(2026, 11, 12, 10, 0, tzinfo=UTC),
+        False,
+    )
+    wire = timer.model_dump(mode="json", by_alias=True)
+    assert (wire["failedRuns"], wire["retryAt"], wire["inError"]) == (
+        1,
+        "2026-11-12T10:00:00Z",
+        False,
+    )
+    for name in ("failedRuns", "retryAt", "inError"):
+        with pytest.raises(ValidationError):
+            Timer.model_validate({k: v for k, v in body.items() if k != name})
 
 
 def test_a_timer_log_names_its_record_and_keeps_a_null_log_present() -> None:

@@ -43,6 +43,9 @@ function timer(overrides: Partial<Timer> = {}): Timer {
     timezone: ZONE,
     createdAt: '2026-09-18T08:00:00Z',
     lastForcedStop: null,
+    failedRuns: null,
+    retryAt: null,
+    inError: false,
     nextRunAt: '2026-09-20T01:00:00Z',
     ...overrides,
   };

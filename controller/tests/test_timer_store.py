@@ -9,15 +9,18 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
 
 from kubecoder_contracts import (
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerForcedStop,
     TimerJudgedEnvironment,
     TimerLogRecord,
     TimerRunning,
@@ -163,6 +166,135 @@ def test_a_run_in_flight_written_before_its_queued_state_still_reads(tmp_path: P
     assert timer.running.queued_until is None
 
 
+def test_a_file_written_before_the_retries_reads_every_timer_with_no_retry_state(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Slice 255 (V12): a one-off that failed under the previous build, and a run it left in
+    # flight, read with no retry state — that run as a run now, which begins no retries.
+    record = {
+        "scheduledFor": "2026-09-18T08:00:00Z",
+        "startedAt": "2026-09-18T08:00:00Z",
+        "endedAt": "2026-09-18T08:05:00Z",
+        "envId": None,
+        "sessionName": None,
+        "conversationId": None,
+    }
+    one_off = {
+        "timerId": "0a1b2c3d",
+        "repo": "pvginkel/KubeCoder",
+        "title": "Digest",
+        "prompt": "Digest.",
+        "at": "2026-09-18T08:00:00Z",
+        "cron": None,
+        "model": None,
+        "reasoningEffort": None,
+        "createdAt": "2026-09-18T07:00:00Z",
+        "lastScheduledFor": "2026-09-18T08:00:00Z",
+        "running": {
+            "scheduledFor": "2026-09-18T09:00:00Z",
+            "startedAt": "2026-09-18T09:00:00Z",
+            "envId": None,
+            "sessionName": None,
+            "startedEnvironment": False,
+            "queuedUntil": None,
+        },
+        "lastSuccess": None,
+        "lastFailure": {
+            **record,
+            "outcome": "skipped",
+            "reason": "in-use",
+            "result": None,
+            "judged": [],
+        },
+        "lastForcedStop": None,
+    }
+    cron = {
+        "timerId": "1f2e3d4c",
+        "repo": "pvginkel/KubeCoder",
+        "title": "Nightly triage",
+        "prompt": "Triage the board.",
+        "cron": "0 3 * * *",
+        "createdAt": "2026-09-18T08:00:00Z",
+    }
+    path = tmp_path / "system" / "timers.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"timers": [one_off, cron]}), encoding="utf-8")
+
+    with caplog.at_level(logging.ERROR):
+        timers = TimerStore(tmp_path).list()
+
+    assert caplog.records == []
+    assert [timer.timer_id for timer in timers] == ["0a1b2c3d", "1f2e3d4c"]
+    for timer in timers:
+        assert (timer.failed_runs, timer.retry_at, timer.running_scheduled) == (None, None, False)
+    assert timers[0].last_failure is not None
+
+
+class _StoredTimerBeforeRetries(BaseModel):
+    """The stored record as the build before slice 255 read it: its fields, and its tolerance of
+    an unknown one."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, extra="ignore", frozen=True
+    )
+
+    timer_id: str
+    repo: str
+    title: str
+    prompt: str
+    at: datetime | None = None
+    cron: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+    created_at: datetime
+    last_scheduled_for: datetime | None = None
+    running: TimerRunning | None = None
+    last_success: TimerSuccess | None = None
+    last_failure: TimerFailure | None = None
+    last_forced_stop: TimerForcedStop | None = None
+
+
+def test_the_retry_state_is_stored_on_the_timer_where_the_previous_build_ignores_it(
+    tmp_path: Path,
+) -> None:
+    # Slice 255 (V12): a pending retry, a retry's run in flight and the error state survive a new
+    # store, and each entry still reads as the previous build's record — the retry state sits
+    # beside the run records, which refuse an unknown field, never inside one.
+    failure = TimerFailure(
+        scheduled_for=T0,
+        started_at=T0,
+        ended_at=T0,
+        outcome=TimerFailureOutcome.failed,
+        reason=TimerFailureReason.timeout,
+    )
+    fired = {"cron": None, "at": T0, "last_scheduled_for": T0, "last_failure": failure}
+    pending = _timer("0a1b2c3d", **fired, failed_runs=1, retry_at=T0 + timedelta(hours=1))
+    in_flight = _timer(
+        "1f2e3d4c",
+        **fired,
+        failed_runs=2,
+        running=TimerRunning(scheduled_for=T0, started_at=T0, started_environment=False),
+        running_scheduled=True,
+    )
+    in_error = _timer("2a3b4c5d", **fired, failed_runs=4)
+    store = TimerStore(tmp_path)
+    for timer in (pending, in_flight, in_error):
+        store.add(timer)
+
+    assert TimerStore(tmp_path).list() == (pending, in_flight, in_error)
+
+    entries = json.loads(store.path.read_text(encoding="utf-8"))["timers"]
+    assert [(e["failedRuns"], e["retryAt"], e["runningScheduled"]) for e in entries] == [
+        (1, "2026-09-18T09:00:00Z", False),
+        (2, None, True),
+        (4, None, False),
+    ]
+    before = [_StoredTimerBeforeRetries.model_validate(entry) for entry in entries]
+    assert [timer.timer_id for timer in before] == ["0a1b2c3d", "1f2e3d4c", "2a3b4c5d"]
+    assert before[1].running == in_flight.running
+    assert [timer.last_failure for timer in before] == [failure] * 3
+
+
 def test_the_file_is_camel_case_under_a_timers_list_and_written_whole(tmp_path: Path) -> None:
     store = TimerStore(tmp_path)
     store.add(_timer())
@@ -172,6 +304,7 @@ def test_the_file_is_camel_case_under_a_timers_list_and_written_whole(tmp_path: 
     # Nothing a read computes or echoes is stored.
     assert "nextRunAt" not in data["timers"][0]
     assert "timezone" not in data["timers"][0]
+    assert "inError" not in data["timers"][0]
     # tmp-then-replace: no temporary is left beside the file.
     assert sorted(p.name for p in store.path.parent.iterdir()) == ["timers.json"]
 
