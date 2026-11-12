@@ -933,10 +933,11 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   config field ([D102](../../../KubeCoderSpecs/decisions.md#d102)).
 - `KUBECODER_MCP_URL` / `KUBECODER_MCP_TOKEN` — the `fleetAdmin` pair: KubeCoder's own north MCP
   adapter endpoint as a **plain** value, and the adapter's static bearer via `secretKeyRef` from the
-  Secret the controller's deployment named. **Both present or both absent**, on the **dev container
-  only** — they are set exactly when `env.json`'s `fleetAdmin` is true, and their absence is what an
-  environment without fleet reach has. The endpoint, never the bearer, is also on the
-  `policy-render` init container, whose render writes it into the registration. The bearer is the adapter's existing shared static token
+  Secret the controller's deployment named. **Both present or both absent**, on the **dev
+  container** — they are set exactly when `env.json`'s `fleetAdmin` is true, and their absence is
+  what an environment without fleet reach has. The endpoint alone, never the bearer, also reaches
+  the `policy-render` init container, whose render writes it into the registration; no other
+  container carries either. The bearer is the adapter's existing shared static token
   ([D242](../../../KubeCoderSpecs/decisions.md#d242)), not a per-env credential, and it is never written into any file
   the pod carries: the worker's MCP registration references the variable, not its value.
 - `KUBECODER_ENVIRONMENT_ID` (the env-id, set on every env pod so an in-env agent can introspect
