@@ -138,7 +138,7 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
   },
 
   "services": [                                // native sidecars composed from controller-owned YAML (D029); re-derived from the on-disk manifest, then filtered to what the live POD holds — an entry the pod does not hold, or one naming no catalog service (pod or not), is absent here, not listed as failed
-    { "name": "postgres", "state": "ready",    // state is the POD's readiness (ready | pending), the same on every entry — a killed service container restarts in place and leaves it alone
+    { "name": "postgres", "state": "ready",    // state is the POD's readiness (ready | pending), the same on every entry
       "exposedPorts": [],                      // ports opted into the LB Service, if any
       "lastTermination": {                     // the most recent termination of the service's container, as the pod's container status reports it; ALWAYS present, null where the container has not terminated since its pod was created and for an env with no pod
         "reason": "OOMKilled",                 // the pod's own token (OOMKilled | Error | Completed | ...); null where the status carries none
