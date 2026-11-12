@@ -66,23 +66,27 @@ These consequences are load-bearing:
 
 ## What is deliberately kept out
 
-- **The per-env Claude preamble** (D137) — the `CLAUDE.md` the worker renders into each env pod. It
-  is per-env by nature (it carries that env's GitHub level, the kubeconfig files granted to it and
-  whether it holds fleet reach), and a shared file cannot be per-env, so it renders to
+- **The per-env Claude preamble** (D137) — the `CLAUDE.md` rendered into each env pod. It is per-env
+  by nature (it carries that env's GitHub level, the kubeconfig files granted to it and whether it
+  holds fleet reach), and a shared file cannot be per-env, so it renders to
   `/etc/claude-code/CLAUDE.md` on a per-pod, unshared mount and is never visible to another
-  environment.
+  environment. An init container renders it before the dev container starts, and the dev container
+  mounts the directory read-only, so a session cannot rewrite the policy it runs under
+  ([home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md)).
 - **The `fleetAdmin` MCP registration** — `/etc/claude-code/fleet-mcp.json`, written into that same
   per-pod directory in a granted environment and absent everywhere else
   ([fleet-admin.md](fleet-admin.md)). Per-env for the preamble's reason, and it names a pod variable
   the shared home could not resolve.
-- **The worker's three Claude hook registrations** (D235) — they render into that same per-pod
+- **The worker's three Claude hook registrations** (D235) and the two hook scripts they run,
+  `record_session.sh` and `signal_activity.sh` — they render into that same per-pod
   `/etc/claude-code`, which is Claude Code's managed-settings scope as well as its memory path. What
-  keeps them out is not per-env-ness this time: a registration written into the shared
+  keeps the registrations out is not per-env-ness this time: one written into the shared
   `~/.claude/settings.json` would reach every environment at once and stand between the operator and
   their own hooks, while managed-scope hooks merge additively with theirs
-  ([../../worker/docs/setup/claude-launch.md](../../worker/docs/setup/claude-launch.md)). `~/.claude`
-  itself — its `settings.json`, into which the worker merges one flag, and the two generated hook
-  scripts under `~/.claude/kubecoder/`, `record_session.sh` and `signal_activity.sh` — stays shared.
+  ([../../worker/docs/setup/claude-launch.md](../../worker/docs/setup/claude-launch.md)). The
+  scripts sit beside them so that what a managed hook runs is as far out of a session's reach as the
+  registration itself. `~/.claude` itself — its `settings.json`, into which the worker merges one
+  flag — stays shared.
 - **`~/.local`** (D075) — a Kubernetes ImageVolume mounting the local-home image's root, distributed
   by the kubelet. It is image content per pod, not home content.
 - **`~/.kube`** — a per-pod `emptyDir`, so the projected kubeconfig files land in a directory built

@@ -23,7 +23,7 @@ Seven mounts, in the order the composer emits them, plus three conditional ones 
 | `/work` | `work` hostPath | the source tree |
 | `/var/lib/kubecoder-worker` | `state` hostPath | worker-private durable state (D099) |
 | `/run/kubecoder` (writable) | per-pod `emptyDir` | the worker writes `env-name` here (D113) |
-| `/etc/claude-code` | per-pod `emptyDir` | the rendered Claude preamble, the worker's managed Claude settings, and in a `fleetAdmin` env its MCP adapter registration (D137) |
+| `/etc/claude-code` (read-only) | per-pod `emptyDir` | the managed Claude policy the policy-render init writes — the preamble, the managed settings and the hook scripts they register, and in a `fleetAdmin` env the MCP adapter registration (D137, [home-and-overlays.md](home-and-overlays.md)) |
 
 `/opt/kubecoder` itself is not a mount — it is an ordinary directory of the dev image holding those
 two ImageVolumes as siblings.
@@ -34,8 +34,9 @@ tool prompt can still read it — the worker ImageVolume read-only at the same `
 which is where its exec daemon comes from, and the env ConfigMap at the same `/etc/kubecoder`, byte
 for byte the dev container's mount, so the activation map a `cexec` resolves a target against is
 readable from inside a sidecar too ([sidecars.md](sidecars.md)). A catalog service that sets
-`mountWork` takes `/work` as well, and none of the other three. The vsix volume, `state`,
-`/etc/claude-code` and the first two conditional mounts below reach nothing else.
+`mountWork` takes `/work` as well, and none of the other three. The vsix volume, `state` and the
+first two conditional mounts below reach nothing else, and `/etc/claude-code` nothing but the
+policy-render init that writes it ([home-and-overlays.md](home-and-overlays.md)).
 
 Two more reach the dev container and nothing else, each on its own condition.
 

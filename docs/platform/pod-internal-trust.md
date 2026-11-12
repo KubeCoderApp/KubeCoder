@@ -49,9 +49,10 @@ reaches neither node disk nor a third-party image's mount namespace.
   `KUBECODER_ENVIRONMENT_ID` alone — the environment's id, an identifier rather than a credential —
   and a catalog entry may declare no other `KUBECODER_` name (D289,
   [sidecars.md](../../controller/docs/kubernetes/sidecars.md#a-service-may-mount-work-and-every-service-learns-its-env-id-d289)).
-- **The `fleetAdmin` pair** — the adapter endpoint and its bearer — reaches the **dev container
-  only**, even though every tool sidecar carries the `KUBECODER_` block above: Claude runs nowhere
-  else ([fleet-admin.md](fleet-admin.md)).
+- **The `fleetAdmin` pair** — the adapter endpoint and its bearer — reaches the **dev container**
+  and no sidecar, even though every tool sidecar carries the `KUBECODER_` block above: Claude runs
+  nowhere else. The endpoint alone also reaches the policy-render init, which writes it into the
+  registration ([fleet-admin.md](fleet-admin.md)).
 - **The manifest `secrets`, the deployment-wide `controllerConfig.secrets` and `GH_TOKEN`** reach
   the dev container only. The keys a manifest lists under `secretFiles` are the exception: read-only
   files under `/run/secrets` on the dev container **and** every tool/toolchain sidecar, where a tool
@@ -161,8 +162,8 @@ container running as uid 0:
   through the two root ones.
 - **A version-pinned upstream image holds it.** The image builder's kaniko (root), on a versioned
   debug tag, carries no policy and pulls `IfNotPresent`.
-- **The `registry:5000` facility images do not hold it, by design.** The dev container and home-seed
-  init, the toolchains, the `terraform-backend-git` service (root), samba (root) and the local-home
+- **The `registry:5000` facility images do not hold it, by design.** The dev container and the two
+  inits that run its image, the toolchains, the `terraform-backend-git` service (root), samba (root) and the local-home
   volume are composed by digest at each start: a running pod keeps the digest it started on, and the
   next start takes the operator's newest build.
 - **The worker and vsix volumes hold it.** They are Build-Main pins, moved only by a Build-Main or a

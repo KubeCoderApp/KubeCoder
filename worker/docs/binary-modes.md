@@ -12,10 +12,11 @@ before any arm runs.
 | `cexecd` | the in-pod **exec daemon** a tool sidecar runs as its container command; its one argument is the socket path to bind ([exec-socket.md](exec-socket.md)) |
 | `kanikod` | the image builder's **daemon**, run by the builder sidecar; its first argument is the socket path to bind and the rest are the executor flags it prepends to every build |
 | `sandboxinit` (exact `==`) | the write-scope box's **init**, which `sandbox.Start` starts in a fresh user and mount namespace; it lays the box's mounts and execs the boxed command in its own process ([sandbox.md](sandbox.md)) |
+| `renderpolicy` (exact `==`) | the managed policy **render**, the `policy-render` init container's command: it takes no arguments, renders the policy once before the dev container starts and exits 0 whatever the render did ([setup/claude-launch.md](setup/claude-launch.md)) |
 | `worker` (exact `==`) | the env daemon — binds the three listeners and holds the pod open until SIGTERM ([startup-and-lifecycle.md](startup-and-lifecycle.md)) |
 | anything else, canonically `kc` | the user-facing CLI, a cobra tree ([cli-tree.md](cli-tree.md)) |
 
-Three properties of that order are load-bearing:
+These properties of that order are load-bearing:
 
 - The **two client checks run first**, before any daemon check and before cobra, so a binary invoked
   as `cexec` or `kaniko` can never serve, whatever else is true. Each is an exact `==`, so `cexecd`
@@ -28,6 +29,10 @@ Three properties of that order are load-bearing:
 - The box's init is checked after the two clients and before the daemons, on the same exact `==`.
   It returns only when the boxed command never ran, and exits **125** then, with the failed step
   written to the status descriptor its command line names, or to stderr where that is not open.
+- The policy render is checked after the box's init and before the daemons, on the same exact `==`,
+  and always exits **0**: a failing init container is restarted and holds the pod in its init
+  phase, where no worker serves the readiness a failed render belongs on, so the render records its
+  outcome for the daemon to report instead.
 
 Bare `kc` prints help; it does **not** serve. There is no `serve` subcommand — the daemon is reachable
 only through the `worker` invocation name. Conversely the daemon parses no subcommands and prints no
@@ -41,11 +46,12 @@ it buys is that a test can drive any arm, cobra's included, from an argv it comp
 
 ## Why argv[0] selects the mode (D125)
 
-One image file has to be seven things, and each role wants its own name: the controller launches
+One image file has to be eight things, and each role wants its own name: the controller launches
 `/opt/kubecoder/bin/worker` as the dev container's command, `…/bin/cexecd <socket>` as every tool
-sidecar's and `/kubecoderenvtools/bin/kanikod <socket> …` as the image builder's, the operator and
+sidecar's, `…/bin/renderpolicy` as the policy-render init's and
+`/kubecoderenvtools/bin/kanikod <socket> …` as the image builder's, the operator and
 the in-pod agent type `kc session` / `kc project test` / `kc cexec`, and `cexec esp-idf …` and
-`kaniko --destination …` are the two short-circuit symlinks. The seventh, `sandboxinit`, is the
+`kaniko --destination …` are the two short-circuit symlinks. The eighth, `sandboxinit`, is the
 one name no symlink carries: `sandbox.Start` sets it as the argv[0] of its own re-exec of the binary,
 so a box needs nothing on any image beyond the mounted worker. One binary, no second artifact, no flag
 to remember. The CLI is named `kc` rather than `worker` so the user-facing surface reads as a tool of
@@ -53,7 +59,7 @@ its own, with the daemons kept off it entirely.
 
 The module builds one other `package main` — the `claude` shim, `cmd/claude-shim`, a separate binary
 in a separate image ([claude-shim/image.md](claude-shim/image.md)). It reads nothing off its own
-argv[0] and is no eighth mode of this one.
+argv[0] and is no ninth mode of this one.
 
 That the builder's client and daemon are one binary from one mounted image is load-bearing beyond
 convenience: a pod can never hold two versions of the protocol between them, so there is nothing to
@@ -63,7 +69,7 @@ version-negotiate across the build socket ([exec-socket.md](exec-socket.md)).
 
 `slog` belongs to the daemons. The `worker`, `cexecd` and `kanikod` arms install a text handler at
 `INFO` on stderr — all three are servers; **every other arm gets a dead handler**, the box's init
-included — not enabled at
+and the policy render included — not enabled at
 any level *and* with no sink, so a record can neither be formatted nor written. A CLI path with something to say must
 **print** it; there is no level above which logging leaks back in.
 
@@ -124,6 +130,7 @@ is a mount of `bin`. Its whole layout:
 | `cexecd` | a **relative** symlink to `worker`, baked at build time |
 | `kanikod` | a **relative** symlink to `worker`, baked at build time |
 | `kc` | a **relative** symlink to `worker`, baked at build time |
+| `renderpolicy` | a **relative** symlink to `worker`, baked at build time |
 | `imagebuilder/kaniko` | a **relative** symlink to `../worker` — the one mode that cannot sit at the root |
 
 Every entry is the binary or a link to it: the image carries no script, no interpreter and nothing
@@ -157,7 +164,8 @@ neither file can see the other's half, so a test on each side pins it.
 ### Delivery
 
 The controller mounts that image into the env pod as a read-only Kubernetes **ImageVolume** (D121) at
-two paths: `/opt/kubecoder/bin` on the dev container and on every parity tool sidecar, and
+two paths: `/opt/kubecoder/bin` on the dev container, the policy-render init and every parity tool
+sidecar, and
 `/kubecoderenvtools/bin` on the image-builder sidecar, whose daemon therefore resolves at
 `/kubecoderenvtools/bin/kanikod` straight from the image root
 ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)). It launches

@@ -5,7 +5,7 @@ module. The rules below describe what the existing code does, so new code matche
 
 ## Package layout
 
-The module has two `package main`s — `cmd/worker/main.go`, the one image file's seven modes
+The module has two `package main`s — `cmd/worker/main.go`, the one image file's eight modes
 ([binary-modes.md](binary-modes.md)), and `cmd/claude-shim/main.go`, the `claude` stand-in
 ([claude-shim/contract.md](claude-shim/contract.md)) — and everything else lives under `internal/`, so
 nothing is importable outside the module. One concern per package, and the dependency directions are

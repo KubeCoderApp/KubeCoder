@@ -951,10 +951,10 @@ class PodComposer:
     def facility_images(self, manifest: Manifest) -> frozenset[str]:
         """The environment-facility image references a pod composed from ``manifest`` carries —
         the ones a bring-up resolves to digests and hands :meth:`compose` as ``images`` (D274):
-        the profile's dev image (dev container and home-seed init), each selected service and
-        toolchain, samba, the image builder and the local-home volume. The worker and vsix pins
-        and inline manifest tools are not facility. Reads only the deployment's config, for a
-        manifest the pre-provision validators have admitted."""
+        the profile's dev image (the dev container and both inits that run it), each selected
+        service and toolchain, samba, the image builder and the local-home volume. The worker and
+        vsix pins and inline manifest tools are not facility. Reads only the deployment's config,
+        for a manifest the pre-provision validators have admitted."""
         profile = self._config.profile(manifest.profile)
         refs = [profile.main_container.get("image"), self._config.images.local_home]
         refs += [

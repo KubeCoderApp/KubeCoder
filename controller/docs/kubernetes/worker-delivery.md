@@ -11,7 +11,7 @@ composer declares it as a Kubernetes **ImageVolume** whose `reference` is `image
 there at runtime: there is **no worker-staging init container**.
 
 **The image root *is* the binaries directory**, so mounting the image is mounting `bin`. It carries
-five entries and nothing else, every one of them the Go binary or a link to it:
+six entries and nothing else, every one of them the Go binary or a link to it:
 
 - **`worker`** — the single static Go binary. The dev container's `args` invoke it by absolute path
   with no subcommand; the binary dispatches on `basename(argv[0])`, so the invocation name *is* the
@@ -22,6 +22,8 @@ five entries and nothing else, every one of them the Go binary or a link to it:
   command.
 - **`kanikod`** — the same trick for the build daemon the image-builder sidecar runs as its command
   ([sidecars.md](sidecars.md)).
+- **`renderpolicy`** — the same trick for the managed policy render the policy-render init runs as
+  its command ([home-and-overlays.md](home-and-overlays.md)).
 - **`kc`** — the same relative symlink trick for the in-pod user CLI.
 
 Plus one subdirectory, `imagebuilder/`, holding the single symlink **`kaniko`** — the image builder's
@@ -32,7 +34,7 @@ built by kaniko and kaniko drops any entry whose last path component is `kaniko`
 in each repo half.
 
 It lands at two paths, and the layout is what lets one image serve both: `/opt/kubecoder/bin` on the
-dev container and every parity tool sidecar, and `/kubecoderenvtools/bin` on the image-builder
+dev container, the policy-render init and every parity tool sidecar, and `/kubecoderenvtools/bin` on the image-builder
 sidecar, whose daemon therefore resolves at `/kubecoderenvtools/bin/kanikod` straight from the image
 root. Neither mount narrows the image, because this cluster silently ignores `subPath` on an
 ImageVolume ([cluster-quirks.md](../../../docs/platform/cluster-quirks.md)).

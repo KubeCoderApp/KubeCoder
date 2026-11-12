@@ -1,11 +1,12 @@
 # KubeCoder — Worker
 
-The worker is the in-pod agent — one per environment pod. One static Go binary that is seven
+The worker is the in-pod agent — one per environment pod. One static Go binary that is eight
 things, selected by its own argv[0] basename: the **env daemon** (`worker`) serving the controller's
 surface ③, the **exec daemon** (`cexecd`) every tool sidecar runs as its container command, the
 **build daemon** (`kanikod`) the image-builder sidecar runs as its own, the operator/agent **CLI**
-(`kc`), the sibling-container exec client (`cexec`), the image-builder client (`kaniko`), and the
-write-scope box's **init** (`sandboxinit`) a sandboxed session's commands start through.
+(`kc`), the sibling-container exec client (`cexec`), the image-builder client (`kaniko`), the
+write-scope box's **init** (`sandboxinit`) a sandboxed session's commands start through, and the
+managed policy **render** (`renderpolicy`) an init container runs before the dev container starts.
 
 ## Environment
 

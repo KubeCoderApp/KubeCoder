@@ -61,9 +61,9 @@ what makes one home usable from every env pod.
 
 `fsGroup` carries a second load: it group-owns the volumes the kubelet sets up, so a non-root
 container reads and writes mounts nothing chowned for it. The projected service-account files
-([mounts.md](mounts.md)) and the `/etc/claude-code` emptyDir under root-owned `/etc`
-([home-and-overlays.md](home-and-overlays.md)) both rely on that rather than on an image change or a
-startup `chmod`.
+([mounts.md](mounts.md)) and the `/etc/claude-code` emptyDir the policy-render init writes under
+root-owned `/etc` ([home-and-overlays.md](home-and-overlays.md)) both rely on that rather than on an
+image change or a startup `chmod`.
 
 Exactly three containers the composer builds itself override the uid to root, each because it does
 something the env uid cannot: the **home-seed init**, so `cp -a` preserves times and ownership onto
@@ -203,14 +203,14 @@ An env pod runs images of two classes, and they move differently.
   environment. They are composed at their Build-Main pins as written, never resolved to a digest,
   and move only with a Build-Main or a promotion ([worker-delivery.md](worker-delivery.md)).
 - **The environment facility** — what an environment is built from: the profile's dev image (the dev
-  container and the home-seed init that runs it), the selected services and toolchains, samba, the
+  container and the two inits that run it), the selected services and toolchains, samba, the
   image builder and the local-home volume. `PodComposer.facility_images` is that set for one
   manifest. It is volatile by design: a new build reaches both stages at the next environment start,
   with no promotion, no commit to KubeCoderDeploy and no restart of a running environment.
 
 **The controller forces no pull policy.** A catalog entry's declared `imagePullPolicy` reaches its
-container unchanged, and the home-seed init takes its profile `mainContainer`'s policy along with
-its image. Samba, the image builder and the three image volumes carry none. Where nothing is
+container unchanged, and the two inits that run the dev image take the profile `mainContainer`'s
+policy along with its image. Samba, the image builder and the three image volumes carry none. Where nothing is
 declared, Kubernetes' default applies — `Always` for `:latest` or an untagged reference,
 `IfNotPresent` for any other tag or a digest — and image volumes follow the same rule. The one
 policy the controller writes is the fallback's `Always`, below.
@@ -224,7 +224,7 @@ facility reference on a configured registry for its tag's digest — a `HEAD` on
 `/v2/<repository>/manifests/<tag>` admitting the OCI and Docker v2 manifest and index types, with
 only a `sha256` `Docker-Content-Digest` accepted — and the pod is composed with the tagless
 `<repository>@<digest>`, which a node already holding it does not pull. The dev container and the
-home-seed init share one answer, and composition itself does no network I/O. The lookups run in
+two inits that run its image share one answer, and composition itself does no network I/O. The lookups run in
 sequence under one 5 s budget per bring-up (`LOOKUP_BUDGET_SECONDS`); a reference reached after it
 is spent is not asked. A bring-up that falls back to the recovery floor asks only for references it
 has not resolved yet, and the restart-validation candidate resolves nothing. Upstream registries are

@@ -1,8 +1,9 @@
 # Launching & resuming Claude
 
 How the worker configures Claude for fully unattended launch and resumes a session across a pod
-restart. The render step (`RenderAndInstallClaude`, `internal/setup/claude.go`) writes the config; the
-launcher (`internal/setup/launch.go`) starts it in tmux.
+restart. The policy render (`RenderPolicy`, `internal/setup/claude.go`) writes the managed policy
+before the dev container starts, the `render-claude-md` step (`InstallClaude`, the same file) writes
+the home-side config, and the launcher (`internal/setup/launch.go`) starts Claude in tmux.
 
 ## Configuring for unattended launch
 
@@ -21,10 +22,32 @@ start/launch (D138). The full contract — the literal-path lock, 10 s staleness
 worker-retries/Claude-doesn't, the atomic 0600 write-through-symlink, and the failure arms — is in
 [claude-json-write-discipline.md](claude-json-write-discipline.md).
 
-Two generated scripts sit under `~/.claude/kubecoder/`, both written at 0755 as part of the
-`render-claude-md` step and both gating `/readyz` ([state-machine.md](state-machine.md)):
-`record_session.sh` and `signal_activity.sh`. They share one discipline, stated once at the end of
-the SessionStart section below.
+## The managed policy renders before the dev container starts
+
+The managed policy is the set of files in `Config.ManagedClaudeMdDir`, the container-local
+`/etc/claude-code`: the per-env preamble ([claude-md-template.md](claude-md-template.md)), the two
+generated hook scripts `record_session.sh` and `signal_activity.sh` at 0755, the managed settings
+that register them and, in a granted environment, the fleet registration — the last two below. The
+scripts share one discipline, stated once at the end of the SessionStart section.
+
+`RenderPolicy` writes all of them, and nothing else writes there. The binary's `renderpolicy` mode
+([../binary-modes.md](../binary-modes.md)) runs it once per pod start as the `policy-render` init
+container's command, before the dev container exists, and the dev container mounts the directory
+read-only, so a session cannot rewrite the policy it runs under
+([home-and-overlays.md](../../../controller/docs/kubernetes/home-and-overlays.md), D137). The render
+works from `env.json` and the pod variables `KUBECODER_MANUAL_URL` and `KUBECODER_MCP_URL`, and
+writes each file whole over whatever an earlier render left: the emptyDir keeps its contents when
+the pod's sandbox is recreated and the init container runs again.
+
+The mode exits 0 whatever the render did — a failing init container is restarted and holds the pod
+in its init phase, where no worker serves the `/readyz` a failure belongs on — and records the
+outcome beside the policy instead, as `render-outcome.json`: `{"rendered": true}`, or `false` with
+the render's `error`. It first deletes the outcome an earlier run left, so a run that can record
+nothing leaves none behind. The daemon's `render-claude-md` step (`InstallClaude`) reads it last,
+after its home-side writes — the best-effort `SeedLauncherConfig` above and `writeClaudeSettings`
+below: a recorded failure fails the step with the render's own error, and a missing or unreadable
+outcome fails it too ([state-machine.md](state-machine.md)). The step writes nothing under
+`/etc/claude-code`.
 
 ## The hooks register in managed settings, not the shared home (D235)
 
@@ -32,11 +55,11 @@ The **three** hook-event registrations — the `SessionStart` reporter and the t
 below, each a single matcher-less group built by one `hookRegistration` helper — are written by
 `writeManagedSettings` into `managed-settings.json` in `Config.ManagedClaudeMdDir`, Claude Code's
 Linux managed-settings scope and the same container-local `/etc/claude-code` the per-env preamble
-renders into (D137, [claude-md-template.md](claude-md-template.md)). That directory is a per-pod
-`emptyDir` the worker is the sole writer of, so the file is written **whole** on every start —
-through the shared unlocked atomic-write primitive at 0644, with no read and nothing to merge.
+renders into (D137, [claude-md-template.md](claude-md-template.md)). The render is that
+directory's only writer, so the file is written **whole** — through the shared unlocked atomic-write
+primitive at 0644, with no read and nothing to merge.
 
-`writeFleetMCPConfig` writes a third file there on the same terms, `fleet-mcp.json`, and only in an
+`writeFleetMCPConfig` writes another file there on the same terms, `fleet-mcp.json`, and only in an
 environment the controller granted the `fleetAdmin` capability: the MCP registration that puts
 KubeCoder's north adapter in front of this pod's Claude, under the server key `kubecoder-fleet`. Its
 endpoint comes from the pod variable the controller projects and its bearer stays a `${VAR}`
@@ -56,12 +79,13 @@ Nothing is lost by the move: `hooks` is a list-type settings key, so entries fro
 operator registered rather than displacing it. Verified on Claude Code 2.1.250 — a managed hook and
 a user hook on one event both fire, neither blocking the other.
 
-`writeClaudeSettings` still owns `~/.claude/settings.json`, now for the skip-dangerous-permissions
-flag alone, merged into whatever is already there. It also **prunes** the worker's own hook
-registrations from that file: the shared home outlives the pod and carries what earlier workers wrote
-there, and leaving those in place would double-fire every hook beside the managed copy. The prune
-matches on `command` against the two script paths and drops one **entry** at a time — a group that
-empties goes, then the event key, then the `hooks` map — so an operator hook that shares an event
+`writeClaudeSettings` owns `~/.claude/settings.json`, for the skip-dangerous-permissions flag alone,
+merged into whatever is already there. It also **prunes** the worker's own hook registrations from
+that file: the shared home outlives the pod and carries what earlier workers wrote there, and leaving
+those in place would double-fire every hook beside the managed copy. The prune matches on `command`
+against the script paths those workers registered, under `~/.claude/kubecoder/`, and drops one
+**entry** at a time — a group that empties goes, then the event key, then the `hooks` map — so an
+operator hook that shares an event
 with a worker one survives it. The write shares the same **unlocked** atomic-write primitive (temp +
 fsync + rename, at 0644) and is deliberately **not** lock-gated: Claude Code holds no lock on
 `settings.json` (D138 scope), so it keeps a permissive read and regenerates on a parse error.

@@ -40,7 +40,8 @@ overlay value, which degrades to its default. A port the controller injected wro
 
 Secrets arrive only as projected env vars; the worker has no secret-store client of any kind.
 
-Not every mode loads this config. The daemon does, and so do the five controller-facing CLI verbs.
+Not every mode loads this config. The daemon does, and so do the policy render (`renderpolicy`) and
+the five controller-facing CLI verbs.
 `kc project` and the session CLI never call `Load` at all — they read the few env vars they need
 directly (`KUBECODER_PROJECT_YAML`, `KUBECODER_VSCODE_WINDOW_ID`), and `setup` reads `GIT_USER_NAME`
 / `GIT_USER_EMAIL` the same way. `cexec` takes no *value* from it either — it finds its activation
@@ -55,10 +56,10 @@ The `cexecd` exec daemon loads nothing at all: its socket path is its single arg
 ([sandbox.md](sandbox.md)).
 
 One pod variable belongs to no mode's config at all. `KUBECODER_MANUAL_URL` — the operator manual's
-address, which the controller stamps on the dev container — is not a `Config` field and no path
-passes it through `Load`; each of its renderers reads it where it renders — the three that render
-the `kc` help footer ([cli-tree.md](cli-tree.md#help)) and the per-env preamble's manual pointer
-([setup/claude-md-template.md](setup/claude-md-template.md)).
+address, which the controller stamps on the dev container and the policy-render init — is not a
+`Config` field and no path passes it through `Load`; each of its renderers reads it where it
+renders — the three that render the `kc` help footer ([cli-tree.md](cli-tree.md#help)) and the
+per-env preamble's manual pointer ([setup/claude-md-template.md](setup/claude-md-template.md)).
 
 ## Path seams, not env vars
 
@@ -71,10 +72,11 @@ delivered env vars, so production reads one value and tests point them at a `t.T
   is not a gating setup step. The surface-③ `POST /env-name` route keeps it live across a controller
   rename, and `kc env rename` polls it to observe propagation — three readers, one field, so they
   cannot drift.
-- **`ManagedClaudeMdDir`** (`/etc/claude-code`) — where the per-env preamble renders
-  ([setup/claude-md-template.md](setup/claude-md-template.md)) and, beside it, the managed settings
-  the worker's Claude hooks register in and — in a `fleetAdmin` environment only — the north
-  adapter's MCP registration ([setup/claude-launch.md](setup/claude-launch.md)).
+- **`ManagedClaudeMdDir`** (`/etc/claude-code`) — where the managed policy renders: the per-env
+  preamble ([setup/claude-md-template.md](setup/claude-md-template.md)) and, beside it, the worker's
+  Claude hook scripts, the managed settings that register them, the render's outcome and — in a
+  `fleetAdmin` environment only — the north adapter's MCP registration
+  ([setup/claude-launch.md](setup/claude-launch.md)).
 - **`SshdDir`** (`/run/kubecoder-sshd`) — where the sshd capability renders its config,
   `authorized_keys`, host key and host certificate
   ([capabilities/sshd.md](capabilities/sshd.md)). Deliberately **not** under `/run/kubecoder`: that

@@ -123,20 +123,36 @@ for the same reason the home is, leaving the init's own `/tmp` unshadowed, and t
 a+t`s that stage before it copies a dotfile. Why the bit is needed, and why `a+t` rather than a
 literal mode, is [mounts.md](mounts.md).
 
-## The Claude preamble renders outside the home (D137)
+## The managed policy renders outside the home, read-only to the agent (D137)
 
-The per-env Claude preamble is rendered by the worker to `/etc/claude-code/CLAUDE.md`, Claude Code's
-system-level memory path, backed by a per-pod ephemeral `emptyDir` mounted on the **dev container
-only** — Claude runs nowhere else, so no service or tool sidecar gets it. The same directory is
-Claude Code's managed-settings scope, and the worker's hook registrations — plus, in a `fleetAdmin`
-environment, the north adapter's MCP registration
-([fleet-admin.md](../../../docs/platform/fleet-admin.md)) — render into it beside the
-preamble ([claude-launch.md](../../../worker/docs/setup/claude-launch.md)); everything below holds
-for both files. The path is outside `$HOME`
-and therefore not routed through the overlay machinery above; it is a standalone `emptyDir` plus a
-fixed-literal mount, the same shape as the `/run/kubecoder` worker scratch.
+The environment's managed Claude policy lives in `/etc/claude-code`: the per-env preamble as
+`CLAUDE.md`, at Claude Code's system-level memory path, and — the directory being Claude Code's
+managed-settings scope too — the worker's hook registrations, the two hook scripts they run and, in
+a `fleetAdmin` environment, the north adapter's MCP registration
+([fleet-admin.md](../../../docs/platform/fleet-admin.md)); what each file holds is
+[claude-launch.md](../../../worker/docs/setup/claude-launch.md). The directory is a per-pod
+ephemeral `emptyDir`, outside `$HOME` and therefore not routed through the overlay machinery above:
+a standalone `emptyDir` plus a fixed-literal mount, the same shape as the `/run/kubecoder` worker
+scratch. Being per-pod and unshared is the point: the policy is per-env, so it can never leak between
+environments or persist into the shared home.
 
-Being per-pod and unshared is the point: the preamble is per-env and re-created empty every start, so
-it can never leak between environments or persist into the shared home. `/etc` is root-owned and the
-container is non-root, which is why the mount has to be writable at all; the pod's `fsGroup` makes it
-so ([pod-composition.md](pod-composition.md)) without an image change or a `chmod`.
+**One init container writes it, and the dev container mounts it read-only.** The `policy-render`
+init runs the worker's `renderpolicy` mode once per pod start, after every native sidecar and before
+the dev container exists ([sidecars.md](sidecars.md)), and holds the volume's only writable mount.
+The dev container — where Claude runs, and the only other container that mounts the volume — mounts
+it read-only, so nothing a session does there can rewrite the policy it runs under. The closure is
+the mount rather than the directory's owner or mode: a process in the dev container that gains root,
+by whatever route its image offers, still meets a read-only file system. **No container that keeps
+running may mount it writable**, a native sidecar included, because the pod shares one process
+namespace and the env uid reaches a running container's filesystem through `/proc/<pid>/root`. That
+is why the render is a regular init container: it has exited before the dev container starts.
+
+The init runs the dev container's image, at the same digest and under the same declared pull policy
+([pod-composition.md](pod-composition.md)), with `/opt/kubecoder/bin/renderpolicy` as its command and
+no arguments. It runs as the pod-level env uid — no `securityContext` — and the pod's `fsGroup` makes
+the emptyDir under root-owned `/etc` writable to it without an image change or a `chmod`. Its inputs
+stop at the worker ImageVolume and the env ConfigMap at `/etc/kubecoder`, both read-only, the policy
+volume itself, `KUBECODER_MANUAL_URL` and, with fleet reach, `KUBECODER_MCP_URL` — the adapter's
+endpoint, never its bearer: no home, no `/work`, no Secret. A failed render does not hold the pod in
+its init phase. The mode exits 0 either way and records the outcome in the volume, and the worker's
+`render-claude-md` step reports it on readiness.

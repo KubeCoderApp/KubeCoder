@@ -44,7 +44,7 @@ D274):
   on `main` reaches prd, so the green light is structural for the whole app: images, chart and
   config alike.
 - **The environment facility** — the images an environment is built from: the dev image and the
-  home-seed init that runs it, the toolchains, the services, samba, the image builder and the
+  two inits that run it, the toolchains, the services, samba, the image builder and the
   local-home volume. The shared `chart/values.yaml` names them for both stages. Those on the registry
   the controller resolves, `registry:5000` (DockerImages' builds, and ArgoCDTools' aac-tools), float
   on their tags, and the controller composes each by the digest it resolves when an environment

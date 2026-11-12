@@ -37,10 +37,11 @@ own and where nothing does. Two fixed paths need explicit redirection:
 
 - the **private state dir**, via `UseStateDir(t, dir)` (or `SeedRegistry`, which calls it), so a test
   never touches the real `/var/lib/kubecoder-worker`;
-- **`ManagedClaudeMdDir`**, which every test driving `RenderAndInstallClaude` **must** point at a
-  `t.TempDir()`. The render `MkdirAll`s it unconditionally and the factory defaults it to the real
-  `/etc/claude-code`, so an un-overridden render test reaches outside its own temp dir — failing
-  where that path is not writable and polluting a real system directory where it is.
+- **`ManagedClaudeMdDir`**, which every test driving `RenderPolicy` or `InstallClaude` **must**
+  point at a `t.TempDir()`. The render `MkdirAll`s it unconditionally and the factory defaults it to
+  the real `/etc/claude-code`, so an un-overridden render test reaches outside its own temp dir —
+  failing where that path is not writable and polluting a real system directory where it is — and
+  an un-overridden step test reads whatever outcome the real path holds.
 
 The SessionStart-hook report fold is staged through `StageReport`. The advisory setup status is staged
 through `SeedSetupStatus` — or `SeedFinalSetupStatus`, which publishes it as the sequence's *terminal*

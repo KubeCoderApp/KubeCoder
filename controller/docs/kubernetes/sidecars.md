@@ -14,11 +14,14 @@ The composer appends in exactly this sequence, and the pod spec preserves it:
 2. **Tool sidecars**, one per composed `tools` entry, in declaration order.
 3. **The samba sidecar**, when `controllerConfig.samba` is set.
 4. **The image-builder sidecar**, when the environment composes one.
-5. **The home-seed init**, always last.
+5. **The policy-render init**, which writes the managed policy
+   ([home-and-overlays.md](home-and-overlays.md)).
+6. **The home-seed init**, always last.
 
-Only the last position carries meaning: home-seed is run-to-completion, so keeping it at the tail
-means every sidecar has already Started when the pod's dotfiles are settled. Everything before it is
-a native sidecar, and k8s holds each init container until the preceding one reports Started.
+Only the tail carries meaning: the last two are run-to-completion, so keeping them there means every
+sidecar has already Started when the policy is written and the pod's dotfiles are settled.
+Everything before them is a native sidecar, and k8s holds each init container until the preceding
+one reports Started.
 
 ## Service sidecars are raw container YAML (D029)
 
@@ -93,11 +96,11 @@ composed daemon argv ([catalogs.md](../config/catalogs.md)).
 
 A toolchain's `expose` ports reach the env Service as `<toolchain>-<port>`, exactly as a service's
 do. The composer rejects a tool name that collides with a controller-emitted container name (the
-profile's dev-container name, `home-seed`, `samba` when configured, and `kaniko` in an environment
-that composes the image builder — each reserved only when it is actually emitted, so the same tool
-name still composes where nothing emits that container), and rejects colliding emitted
-Service port names, which the manifest schema cannot see because it does not know about the `tcp/udp`
-split or the `<service>-<port>` naming.
+profile's dev-container name, `policy-render`, `home-seed`, `samba` when configured, and `kaniko` in
+an environment that composes the image builder — each reserved only when it is actually emitted, so
+the same tool name still composes where nothing emits that container), and rejects colliding
+emitted Service port names, which the manifest schema cannot see because it does not know about the
+`tcp/udp` split or the `<service>-<port>` naming.
 
 A selector naming a toolchain **absent from the catalog refuses the composition** rather than being
 composed around, ahead of both refusals above and of the overlay and port checks the entry would

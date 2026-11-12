@@ -42,14 +42,15 @@ as it always did.
 
 ## What a granted environment gets
 
-- **Two variables on the dev container only** — `KUBECODER_MCP_URL` as a plain value, keeping the
+- **Two variables on the dev container** — `KUBECODER_MCP_URL` as a plain value, keeping the
   controller Deployment's own name so one fact has one name on both hops, and `KUBECODER_MCP_TOKEN`
   as a `secretKeyRef` to the adapter's Secret, which resolves because env pods are composed into
   the controller's own namespace. Both present or both absent, and omitted entirely from an
   ungranted environment so the registration can never name a variable the pod lacks
   ([pod-env.md](../../controller/docs/kubernetes/pod-env.md)). Claude runs nowhere else, so no tool
-  or service sidecar carries either (D136).
-- **One MCP registration** at `/etc/claude-code/fleet-mcp.json`, written whole by the worker into
+  or service sidecar carries either (D136); the endpoint alone also reaches the policy-render init,
+  which writes it into the registration below.
+- **One MCP registration** at `/etc/claude-code/fleet-mcp.json`, written whole by the render into
   the per-pod managed dir beside the preamble and the managed settings, registering the server key
   `kubecoder-fleet`. The bearer stays a `${KUBECODER_MCP_TOKEN}` reference the file never resolves,
   so the token is never written to disk

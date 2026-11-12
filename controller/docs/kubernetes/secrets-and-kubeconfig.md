@@ -76,7 +76,8 @@ disk, where the plaintext then outlives the pod on the env's durable storage.
   ([manifest-guards.md](../lifecycle/manifest-guards.md)), and the recovery floor lists none.
 - **Mounted whole and read-only at `/run/secrets`** by `_secret_files_mounts`, which only
   `_dev_mounts` and `_sidecar_parity_mounts` call: the dev container and every tool sidecar of both
-  authoring forms carry it, and no catalog service sidecar, samba, image builder or home-seed does.
+  authoring forms carry it, and no catalog service sidecar, samba, image builder, policy-render or
+  home-seed does.
   The tool sidecars carry it because the consumer is as often a tool run through `cexec` as the dev
   container itself ([sidecars.md](sidecars.md#tool-container-parity-d117)).
 - **Whole, where the kubeconfig files are `subPath`.** The kubelet refreshes a whole Secret volume

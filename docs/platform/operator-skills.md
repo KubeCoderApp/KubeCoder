@@ -12,8 +12,8 @@ posture as the credential beside it.
 
 There is no controller config field, no chart value and no mount for skills, and none is needed. The
 shared home already reaches every env pod; no overlay covers `~/.claude`; and what the worker writes
-there is confined to its own hook scripts under `~/.claude/kubecoder/` and one flag merged into
-`settings.json` — its hook registrations go to the container-local managed scope instead (D235,
+there is confined to one flag merged into `settings.json` — its hook registrations and the scripts
+they run go to the container-local managed scope instead (D235,
 [../../worker/docs/setup/claude-launch.md](../../worker/docs/setup/claude-launch.md)), so operator
 content in that file is never displaced. The absence of a seam here is the design, not a gap.
 

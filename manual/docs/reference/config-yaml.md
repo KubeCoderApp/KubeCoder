@@ -1046,7 +1046,7 @@ the environment is *for*, and on how names collide inside the pod, so a file tha
 rejected here:
 
 - A tool `name` that collides with a **reserved container name** — the profile's dev container, or
-  KubeCoder's own `home-seed` init container.
+  KubeCoder's own `policy-render` and `home-seed` init containers.
 - A `homeOverlays` entry whose **derived volume name** (the directory minus its leading dot:
   `.gradle` → `gradle`) is not a valid DNS label, or collides with a built-in one. Naming a built-in
   **verbatim** is a harmless duplicate (`.cache` is fine), but naming it *differently dotted* is

@@ -172,10 +172,10 @@ send as a fresh dispatch that never notifies does. `headless_subagents_resumed.j
 the rule is read from.
 
 A `--settings` `permissions` rule loses to a policy-settings tier that sets
-`allowManagedPermissionRulesOnly`. The worker does write a managed-settings file at that tier
-([../setup/claude-launch.md](../setup/claude-launch.md), D235) — but it carries `hooks` and nothing
-else and is rewritten whole on every start, so this payload wins both its keys. A managed-settings
-key added there later would defeat it silently.
+`allowManagedPermissionRulesOnly`. The policy render does write a managed-settings file at that
+tier ([../setup/claude-launch.md](../setup/claude-launch.md), D235) — but it carries `hooks` and
+nothing else, written whole at every pod start and read-only to the dev container, so this payload
+wins both its keys. A managed-settings key the render later adds would defeat it silently.
 
 ## The condensed log, the raw file + the response stream
 

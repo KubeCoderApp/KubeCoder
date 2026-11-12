@@ -32,7 +32,8 @@ is a literal there. It emits, in order:
 - `KUBECODER_MCP_URL` (a plain value, keeping the controller Deployment's own name for the same
   fact) and `KUBECODER_MCP_TOKEN` (a `secretKeyRef` to the MCP adapter's own Secret, referenced by
   name — not a catalog key), **both or neither**: emitted only where the `fleetAdmin` capability
-  resolves, so the registration the worker writes can never name a variable the pod lacks
+  resolves, so the registration the policy render writes can never name a variable the pod lacks;
+  the endpoint alone also reaches the policy-render init, which writes it into that registration
   ([fleet-admin.md](../../../docs/platform/fleet-admin.md));
 - `GH_TOKEN` by GitHub level, as a `secretKeyRef` into the ESO catalog Secret
   ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)).
@@ -176,8 +177,8 @@ sidecar to refresh it, so projecting it would put a knowingly-wrong value right 
 source — the worker-maintained `/run/kubecoder/env-name` file (D113), which every parity sidecar
 mounts read-only ([mounts.md](mounts.md)). `KUBECODER_MANUAL_URL` is left out on absence-tolerant
 terms of its own: of its two readers only one exists in a sidecar — the per-env preamble renders in
-the dev container alone — and `kc`'s help footer is omitted where the variable is unset, so a sidecar
-that never sees it loses a pointer rather than an ability.
+the policy-render init, which carries the variable itself — and `kc`'s help footer is omitted where
+the variable is unset, so a sidecar that never sees it loses a pointer rather than an ability.
 
 ### How an existing env picks the block up
 

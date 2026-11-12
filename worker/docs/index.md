@@ -9,7 +9,7 @@ the root [`docs/`](../../docs/index.md).
 
 - [binary-modes.md](binary-modes.md) — argv[0]-basename mode select (`worker` → env daemon, `cexecd`
   → exec daemon, `kanikod` → build daemon, `kc` → CLI, `cexec`/`kaniko` → the two short-circuits,
-  `sandboxinit` → the write-scope box's init),
+  `sandboxinit` → the write-scope box's init, `renderpolicy` → the managed policy render),
   why every daemon match is an exact `==`, the daemon-only slog channel (D155), the generated `kc`
   reference and its two drift gates, the `scratch` ImageVolume layout with the one entry kaniko
   cannot let sit at the root, its two mount paths (D068/D121), and the no-VS-Code-tasks rule (D073).
@@ -138,8 +138,10 @@ the root [`docs/`](../../docs/index.md).
   sequence over.
 - [setup/github-auth.md](setup/github-auth.md) — git identity, the token-gated credential store, and
   the read-before-write rule that keeps steady state lock-free (D109).
-- [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, why the three hook
-  registrations live in container-local managed settings rather than the shared home (D235), the
+- [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the managed policy an
+  init container renders before the dev container starts and the outcome `render-claude-md` reports,
+  why the three hook registrations live in container-local managed settings rather than the shared
+  home (D235), the
   SessionStart hook and its report, the turn-boundary hooks and the two events they register on, the
   shared no-op guard that keeps both inert outside a worker-launched session, the
   resume→survival→fresh dance, the optimistic create path (D157), and the fleet MCP registration a

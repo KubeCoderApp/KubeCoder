@@ -13,7 +13,7 @@ deployment's own `Description` of what it grants (D085) — `ImageBuilder`, `Fle
 is a `claudemd.Kubeconfig`, not the contracts type: like `GithubLevel`'s plain `string`, the package keeps
 a flat view of the wire model and maps into it at the seam (`setup.claudeMdContext`). That mapping is
 pinned by `internal/setup`'s own `TestRenderCarriesProjectedKubeconfigsIntoClaudeMd`, which drives
-`RenderAndInstallClaude` from a config and reads the installed file: everything in this package's
+`RenderPolicy` from a config and reads the rendered file: everything in this package's
 tests builds a `Context` directly, so a seam that dropped a field would render cleanly and be caught
 nowhere.
 
@@ -34,16 +34,18 @@ who finds it with zero readers is looking at a deliberate trade-off, not dead co
 
 The target is the container-local Managed-memory path **`/etc/claude-code/CLAUDE.md`** (D137), which
 Claude Code loads as system/enterprise memory for every session. The per-pod, unshared mount there is
-what keeps one env's preamble out of every other env — the shared home cannot give that.
+what keeps one env's preamble out of every other env — the shared home cannot give that — and it is
+read-only to the dev container, so a session cannot edit its own preamble.
 
 The directory is an injectable seam: `Config.ManagedClaudeMdDir`, defaulted from the single-literal
 `DefaultManagedClaudeMdDir` const and overridden to a `t.TempDir()` in tests (mirroring `EnvNamePath`,
-see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` owns the write —
-`MkdirAll` the directory, then `CLAUDE.md` at `0644`. The preamble does not have the directory to
-itself — the worker's hook registrations render beside it as `managed-settings.json` (D235), and a
-granted environment's adapter registration as `fleet-mcp.json`, while
-both generated hook scripts and the `settings.json` the worker merges one flag into stay under
-`~/.claude` (see [claude-launch.md](claude-launch.md)).
+see [../config-input.md](../config-input.md)). `setup.RenderPolicy` owns the write — `MkdirAll` the
+directory, then `CLAUDE.md` at `0644` — and runs in the init container that renders the managed
+policy before the dev container starts. The preamble does not have the directory to itself: the
+worker's hook registrations render beside it as `managed-settings.json` (D235), with the two hook
+scripts they run, and a granted environment's adapter registration as `fleet-mcp.json`. Only the
+`settings.json` the worker merges one flag into stays under `~/.claude`
+(see [claude-launch.md](claude-launch.md)).
 
 ## The sections it renders
 
