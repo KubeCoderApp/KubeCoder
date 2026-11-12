@@ -1126,7 +1126,7 @@ and pushes nothing.
   filling in, or an occurrence consumed while a run is in flight
   ([How a timer runs](#how-a-timer-runs)). A client that announces outcomes announces on that change
   alone. The frame that carries a one-off's new `lastFailure` carries its retries as that failure
-  left them — `retryAt` set when a retry follows, `inError` when none does — never a later frame.
+  left them, never a later frame.
 - **A forced stop is a change of `lastForcedStop`**, pushed in a frame of its own ahead of the frame
   recording the run's end, which a slow drain can coalesce it into.
 

@@ -127,9 +127,10 @@ def register_timer_tools(mcp: FastMCP, context: AdapterContext) -> None:
         that has never run. A one-off whose scheduled run failed or was skipped is retried: while a
         retry is pending, `retry_at` is when it is due — `next_run_at` is that time too — and
         `failed_runs` is which retry it is, `1` for the first. `in_error` is true once the retries
-        are used up: the one-off then runs only by `run_timer`. Outside that the three are null,
-        null and false, as on every cron timer. The prompt, the run in flight and each run's
-        detail — why it was skipped or failed, where it ran, its result — are `get_timer`'s."""
+        are used up: the one-off then runs only by `run_timer`. Until a scheduled run fails, and
+        again once a run succeeds, the three are null, null and false, as on every cron timer. The
+        prompt, the run in flight and each run's detail — why it was skipped or failed, where it
+        ran, its result — are `get_timer`'s."""
         timers = await call_controller(controller.list_timers(repo))
         return [_row(timer) for timer in timers]
 
@@ -234,9 +235,10 @@ def register_timer_tools(mcp: FastMCP, context: AdapterContext) -> None:
     @mcp.tool()
     async def run_timer(timer_id: TimerId) -> dict[str, str]:
         """Run a timer once, now — the same pick of environment and turn as a scheduled run,
-        leaving its schedule where it was. Returns `{}` once the run is accepted; its outcome lands
-        in `get_timer`'s `lastSuccess` or `lastFailure`. Refused with a `conflict` tool error while
-        the timer's run is in flight."""
+        leaving its schedule where it was, save that a run that succeeds ends a one-off's retries:
+        a pending retry is cancelled and the error state left. Returns `{}` once the run is
+        accepted; its outcome lands in `get_timer`'s `lastSuccess` or `lastFailure`. Refused with a
+        `conflict` tool error while the timer's run is in flight."""
         await call_controller(controller.run_timer(timer_id))
         return {}
 
