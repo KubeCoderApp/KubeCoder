@@ -1,7 +1,7 @@
 // Package claudemd renders the per-env CLAUDE.md preamble from a single editable template (D035,
 // D054). The render target is the container-local Managed-memory path /etc/claude-code/CLAUDE.md
 // (D137, formerly ~/.claude/CLAUDE.md on the shared home); the caller
-// (setup.RenderAndInstallClaude) owns the path. The operator maintains one CLAUDE.md.tmpl with
+// (setup.RenderPolicy) owns the path. The operator maintains one CLAUDE.md.tmpl with
 // capability conditionals rather than a set of snippets combined in code. The template is embedded
 // in the binary.
 //

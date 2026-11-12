@@ -2,7 +2,10 @@ package setup
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -149,11 +152,30 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 // user hook on one event both fire, neither blocking the other.
 const managedSettingsFile = "managed-settings.json"
 
+// sessionHookFile and activityHookFile are the two hook scripts' names. The render writes them into
+// ManagedClaudeMdDir beside the settings that register them; workers before that wrote them under
+// ~/.claude/kubecoder/ on the shared home, under the same names.
+const (
+	sessionHookFile  = "record_session.sh"
+	activityHookFile = "signal_activity.sh"
+)
+
+// policyOutcomeFile is where the render mode leaves its outcome in ManagedClaudeMdDir, and where
+// the daemon's render-claude-md step reads it.
+const policyOutcomeFile = "render-outcome.json"
+
+// policyOutcome is policyOutcomeFile's content: whether the render succeeded, and its error when it
+// did not.
+type policyOutcome struct {
+	Rendered bool   `json:"rendered"`
+	Error    string `json:"error"`
+}
+
 // writeManagedSettings writes the worker's three hook registrations — the SessionStart reporter
 // (D041) and the turn-boundary signaller on both turn events — into the container-local managed
-// settings file. That directory is a per-pod emptyDir the worker is the only writer of, so the file
-// is written whole on every start rather than merged, and no hook registration reaches the
-// fleet-shared home at all.
+// settings file. That directory is a per-pod emptyDir the render is the only writer of, so the file
+// is written whole rather than merged, and no hook registration reaches the fleet-shared home at
+// all.
 func writeManagedSettings(path, hookPath, activityPath string) error {
 	hooks := map[string]any{"SessionStart": hookRegistration(hookPath)}
 	for _, event := range turnBoundaryHooks {
@@ -164,9 +186,8 @@ func writeManagedSettings(path, hookPath, activityPath string) error {
 
 // writeFleetMCPConfig writes the `fleetAdmin` registration into the container-local managed dir —
 // whole, like the managed settings beside it, and only in an environment the controller granted the
-// capability. The endpoint is read from the pod variable the controller projects, which is set
-// exactly where the flag this write is gated on is true; the bearer stays a ${VAR} reference the
-// file never resolves.
+// capability. The endpoint is read from the pod variable the controller projects; the bearer stays
+// a ${VAR} reference the file never resolves.
 func writeFleetMCPConfig(cfg *config.Config) error {
 	path := fleetmcp.ConfigPath(cfg)
 	if path == "" {
@@ -317,63 +338,137 @@ func SeedProjectTrust(cfg *config.Config, cwd string) {
 	})
 }
 
-// RenderAndInstallClaude seeds the launcher config (best-effort — D138), renders the per-env preamble
-// to the container-local Managed-memory path /etc/claude-code/CLAUDE.md (D137), writes both hook
-// scripts (0755) under ~/.claude — the SessionStart reporter and the turn-boundary signaller —
-// registers all three hooks in the container-local managed settings beside that preamble, writes the
-// `fleetAdmin` MCP registration there in a granted environment, and merges ~/.claude/settings.json.
-// The seed is best-effort and never gates readiness; the render/hook/settings writes still gate
-// /readyz (worker-owned pod-local writes).
-func RenderAndInstallClaude(cfg *config.Config) error {
-	SeedLauncherConfig(cfg)
-
-	claudeDir := filepath.Join(cfg.Home, ".claude")
-	if err := os.MkdirAll(filepath.Join(claudeDir, "kubecoder"), 0o755); err != nil {
+// RenderPolicy writes the managed policy into cfg.ManagedClaudeMdDir (D137): the per-env preamble
+// as CLAUDE.md, both hook scripts (0755) — the SessionStart reporter and the turn-boundary
+// signaller — the managed settings that register those scripts on their three events, and the
+// `fleetAdmin` MCP registration in a granted environment. Each file is written whole, over whatever
+// an earlier render left. It reads nothing but cfg.Env and the pod variables KUBECODER_MANUAL_URL
+// and KUBECODER_MCP_URL, and writes nowhere else.
+func RenderPolicy(cfg *config.Config) error {
+	dir := cfg.ManagedClaudeMdDir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-
 	rendered, err := claudemd.Render(claudeMdContext(cfg))
 	if err != nil {
 		return err
 	}
-	// Relocate the per-env preamble off the shared home to Claude's container-local Managed-memory
-	// dir (D137). MkdirAll is defensive — the controller mounts a per-pod emptyDir here at runtime.
-	if err := os.MkdirAll(cfg.ManagedClaudeMdDir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(cfg.ManagedClaudeMdDir, "CLAUDE.md"), []byte(rendered), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte(rendered), 0o644); err != nil {
 		return err
 	}
 
-	hookPath := filepath.Join(claudeDir, "kubecoder", "record_session.sh")
-	if err := os.WriteFile(hookPath, []byte(hookScript(session.ReportURL)), 0o755); err != nil {
+	hookPath := filepath.Join(dir, sessionHookFile)
+	if err := writeHookScript(hookPath, hookScript(session.ReportURL)); err != nil {
 		return err
 	}
-	if err := os.Chmod(hookPath, 0o755); err != nil {
+	activityPath := filepath.Join(dir, activityHookFile)
+	if err := writeHookScript(activityPath, activityHookScript(session.ActivityURL)); err != nil {
+		return err
+	}
+	if err := writeManagedSettings(filepath.Join(dir, managedSettingsFile), hookPath, activityPath); err != nil {
+		return err
+	}
+	return writeFleetMCPConfig(cfg)
+}
+
+// writeHookScript writes one hook script, executable. The chmod is what makes a script an earlier
+// render left carry the mode too: WriteFile applies its mode only to a file it creates.
+func writeHookScript(path, script string) error {
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o755)
+}
+
+// RunPolicyRender is the render mode's whole run: it loads the config from environ, renders the
+// managed policy into dir (RenderPolicy) and records the outcome there for the daemon's
+// render-claude-md step (InstallClaude), saying on out what it did. A failed render is an outcome it
+// records, never a failure of the run: the mode is an init container's command, and a failing init
+// container is restarted and holds the pod in its init phase, where no worker serves the /readyz
+// the failure is reported on.
+func RunPolicyRender(dir string, environ map[string]string, out io.Writer) {
+	err := renderPolicyInto(dir, environ)
+	if err != nil {
+		fmt.Fprintf(out, "managed policy render failed: %v\n", err)
+	} else {
+		fmt.Fprintf(out, "rendered the managed policy into %s\n", dir)
+	}
+	if werr := writePolicyOutcome(dir, err); werr != nil {
+		fmt.Fprintf(out, "could not record the render outcome: %v\n", werr)
+	}
+}
+
+// renderPolicyInto drops the outcome an earlier run left in dir, then renders. The emptyDir keeps
+// its contents when the pod's sandbox is recreated and the init container runs again, so without
+// the removal a run that can record nothing would leave the earlier run's outcome standing for it.
+func renderPolicyInto(dir string, environ map[string]string) error {
+	if err := os.Remove(filepath.Join(dir, policyOutcomeFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	cfg, err := config.Load(environ)
+	if err != nil {
+		return err
+	}
+	cfg.ManagedClaudeMdDir = dir
+	return RenderPolicy(cfg)
+}
+
+// writePolicyOutcome records a render's result in dir, atomically.
+func writePolicyOutcome(dir string, renderErr error) error {
+	outcome := map[string]any{"rendered": renderErr == nil}
+	if renderErr != nil {
+		outcome["error"] = renderErr.Error()
+	}
+	return atomicWriteJSON(filepath.Join(dir, policyOutcomeFile), outcome, 0o644)
+}
+
+// readPolicyOutcome is the daemon's side of the hand-off: nil when the render recorded success, the
+// render's own error when it recorded a failure, and an error naming the missing or unreadable
+// outcome when it recorded nothing. It only reads, so it works through a read-only mount of dir.
+func readPolicyOutcome(dir string) error {
+	path := filepath.Join(dir, policyOutcomeFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("the managed policy render left no outcome: %w", err)
+	}
+	var outcome policyOutcome
+	if err := json.Unmarshal(raw, &outcome); err != nil {
+		return fmt.Errorf("decode the managed policy render outcome %s: %w", path, err)
+	}
+	if !outcome.Rendered {
+		return errors.New(outcome.Error)
+	}
+	return nil
+}
+
+// InstallClaude is the daemon's render-claude-md step. It seeds the launcher config (best-effort —
+// D138), merges ~/.claude/settings.json, and reports the outcome of the managed policy render that
+// ran before this container started (RunPolicyRender). The seed never gates readiness; the settings
+// write and the render's outcome gate /readyz. It writes nothing into ManagedClaudeMdDir.
+//
+// The hook scripts workers before the render mode wrote under ~/.claude/kubecoder/ are named only
+// to prune their registrations from settings.json. The files stay: the home is shared, and a pod
+// still on such a worker registers and runs them from there.
+func InstallClaude(cfg *config.Config) error {
+	SeedLauncherConfig(cfg)
+
+	claudeDir := filepath.Join(cfg.Home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		return err
+	}
+	formerHooks := filepath.Join(claudeDir, "kubecoder")
+	if err := writeClaudeSettings(
+		filepath.Join(claudeDir, "settings.json"),
+		filepath.Join(formerHooks, sessionHookFile),
+		filepath.Join(formerHooks, activityHookFile),
+	); err != nil {
 		return err
 	}
 
-	activityPath := filepath.Join(claudeDir, "kubecoder", "signal_activity.sh")
-	if err := os.WriteFile(activityPath, []byte(activityHookScript(session.ActivityURL)), 0o755); err != nil {
+	if err := readPolicyOutcome(cfg.ManagedClaudeMdDir); err != nil {
 		return err
 	}
-	if err := os.Chmod(activityPath, 0o755); err != nil {
-		return err
-	}
-
-	managedSettings := filepath.Join(cfg.ManagedClaudeMdDir, managedSettingsFile)
-	if err := writeManagedSettings(managedSettings, hookPath, activityPath); err != nil {
-		return err
-	}
-
-	if err := writeFleetMCPConfig(cfg); err != nil {
-		return err
-	}
-
-	if err := writeClaudeSettings(filepath.Join(claudeDir, "settings.json"), hookPath, activityPath); err != nil {
-		return err
-	}
-	slog.Info("rendered CLAUDE.md + wrote settings", "claudeMdDir", cfg.ManagedClaudeMdDir, "claudeDir", claudeDir)
+	slog.Info("wrote settings; the managed policy is rendered", "claudeMdDir", cfg.ManagedClaudeMdDir, "claudeDir", claudeDir)
 	return nil
 }
 

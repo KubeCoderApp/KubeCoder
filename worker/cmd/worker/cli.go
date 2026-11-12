@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
@@ -21,6 +23,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/pvginkel/KubeCoder/worker/internal/setup"
 	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
 	"github.com/pvginkel/KubeCoder/worker/internal/timercli"
 )
@@ -46,6 +49,12 @@ var (
 	runBuildDaemon = execsock.RunBuildDaemon
 	// runSandboxInit is the box init's seam: it returns only when the boxed command never ran.
 	runSandboxInit = sandbox.RunInit
+	// runPolicyRender is the `renderpolicy` arm's seam: the managed policy render an init container
+	// runs before the dev container starts. It returns no code — the render's outcome is what it
+	// leaves in the policy directory.
+	runPolicyRender = func(out io.Writer) {
+		setup.RunPolicyRender(config.DefaultManagedClaudeMdDir, config.Environ(), out)
+	}
 	// kanikoRun / kanikoDeps are the `kaniko` symlink's seams: the image builder's client, taking the
 	// executor arguments verbatim after argv[0].
 	kanikoRun  = kaniko.Run
@@ -165,6 +174,19 @@ func isSandboxInitInvocation(argv []string) bool {
 		return false
 	}
 	return filepath.Base(argv[0]) == sandbox.InitName
+}
+
+// policyRenderName is the invocation name that selects the managed policy render. The composer
+// authors it as an init container's command, off the worker ImageVolume, with no arguments.
+const policyRenderName = "renderpolicy"
+
+// isPolicyRenderInvocation reports whether argv selects the managed policy render: basename(argv[0])
+// is EXACTLY `renderpolicy`. An empty argv (only reachable from a test) is not the render.
+func isPolicyRenderInvocation(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	return filepath.Base(argv[0]) == policyRenderName
 }
 
 // newRootCmd builds the `kc` connect/exec command tree (the user-facing CLI; the daemon is reached

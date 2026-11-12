@@ -4,9 +4,10 @@
 // `kanikod` it runs the image builder's daemon, serving that same socket in the mode where every
 // request is a build; invoked as `cexec` it is the cexec short-circuit; invoked as `kaniko` it is the
 // image builder's client, streaming a build context to that daemon; invoked as `sandboxinit` it is
-// the write-scope box's init, which a daemon starts to run a command boxed; invoked under any other
-// name (canonically `kc`) it is the user-facing connect/exec CLI. dispatch (below) owns that
-// selection.
+// the write-scope box's init, which a daemon starts to run a command boxed; invoked as
+// `renderpolicy` it renders the managed policy once, as an init container's command, and exits;
+// invoked under any other name (canonically `kc`) it is the user-facing connect/exec CLI. dispatch
+// (below) owns that selection.
 //
 // As the daemon, the worker loads the per-env input, kicks off setup in the background, serves the
 // control API on the private control port (surface ③) plus the unauthenticated localhost sub-path
@@ -120,6 +121,17 @@ func dispatch(argv []string) {
 	// reports a failure on the status descriptor its argv names, or on stderr.
 	if isSandboxInitInvocation(argv) {
 		exit(runSandboxInit(argv[1:], os.Stderr))
+		return
+	}
+
+	// The managed policy render (setup.RunPolicyRender): an init container's command, run once per
+	// pod start before the dev container exists. It exits 0 whatever the render did — a failed render
+	// is recorded in the policy directory for the daemon's render-claude-md step, and a non-zero exit
+	// here would have the kubelet restart the init container and hold the pod in its init phase. Not
+	// a daemon, so it runs on the silent channel and says what it did on stderr.
+	if isPolicyRenderInvocation(argv) {
+		runPolicyRender(os.Stderr)
+		exit(0)
 		return
 	}
 

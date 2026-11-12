@@ -21,19 +21,39 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
-// TS-01: the per-env CLAUDE.md renders to the injected Managed-memory dir (D137), NOT into the shared
-// home — the defensive MkdirAll creates a not-yet-existing managed dir, and nothing lands at
-// Home/.claude/CLAUDE.md. The env-agnostic hook SCRIPT (0755) + settings.json still land under
-// Home/.claude, but the hook REGISTRATION lands in managed-settings.json beside the preamble and
-// shared-home settings.json claims no hook at all — only the skipDangerousModePermissionPrompt flag.
-func TestRenderWritesClaudeMdHookAndSettings(t *testing.T) {
+// recordRenderOutcome leaves in dir the outcome a render that ended with renderErr records, so a test
+// of the daemon's step runs against the hand-off without running the render.
+func recordRenderOutcome(t *testing.T, dir string, renderErr error) {
+	t.Helper()
+	if err := writePolicyOutcome(dir, renderErr); err != nil {
+		t.Fatalf("record the render outcome: %v", err)
+	}
+}
+
+// renderEnviron is the environment an init container hands the render mode for cfg: env.json at a
+// path of its own, and nothing of the daemon's — no HOME, no token.
+func renderEnviron(t *testing.T, cfg *config.Config) map[string]string {
+	t.Helper()
+	raw, err := json.Marshal(cfg.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "env.json")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"KUBECODER_ENV_JSON": path}
+}
+
+// TS-01: the render writes the per-env CLAUDE.md into the managed dir (D137) with both hook scripts
+// (0755) and the managed settings that register them beside it — creating a managed dir that does
+// not exist yet — and writes nothing at all into the shared home.
+func TestRenderPolicyWritesPreambleHookScriptsAndManagedSettings(t *testing.T) {
 	home := t.TempDir()
-	// A not-yet-existing subpath so the assertion also proves the defensive MkdirAll (M1: every
-	// RenderAndInstallClaude-driving test injects a t.TempDir() ManagedClaudeMdDir).
 	managedDir := filepath.Join(t.TempDir(), "etc", "claude-code")
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: managedDir})
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	if err := RenderPolicy(cfg); err != nil {
+		t.Fatalf("RenderPolicy: %v", err)
 	}
 
 	md, err := os.ReadFile(filepath.Join(managedDir, "CLAUDE.md"))
@@ -43,26 +63,24 @@ func TestRenderWritesClaudeMdHookAndSettings(t *testing.T) {
 	if !strings.Contains(string(md), cfg.Env.EnvId) {
 		t.Errorf("CLAUDE.md missing env id")
 	}
-	// TS-01: nothing is written under the shared home's ~/.claude/CLAUDE.md anymore.
-	if _, err := os.Stat(filepath.Join(home, ".claude", "CLAUDE.md")); !os.IsNotExist(err) {
-		t.Errorf("shared-home CLAUDE.md must not exist; os.Stat err = %v", err)
+	if left := managedDirEntries(t, home); len(left) != 0 {
+		t.Errorf("the render wrote into the shared home: %v", left)
 	}
 
-	hookPath := filepath.Join(home, ".claude", "kubecoder", "record_session.sh")
+	hookPath := filepath.Join(managedDir, "record_session.sh")
 	info, err := os.Stat(hookPath)
 	if err != nil {
 		t.Fatalf("hook script missing: %v", err)
 	}
-	if info.Mode().Perm()&0o111 == 0 {
-		t.Errorf("hook script not executable: %v", info.Mode().Perm())
+	if info.Mode().Perm() != 0o755 {
+		t.Errorf("hook script mode = %v, want 0755", info.Mode().Perm())
 	}
-
-	settings := readJSON(t, filepath.Join(home, ".claude", "settings.json"))
-	if _, ok := settings["hooks"]; ok {
-		t.Errorf("shared-home settings.json must claim no hook: %v", settings["hooks"])
+	script, err := os.ReadFile(hookPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if settings["skipDangerousModePermissionPrompt"] != true {
-		t.Errorf("skipDangerousModePermissionPrompt = %v, want true", settings["skipDangerousModePermissionPrompt"])
+	if string(script) != hookScript(session.ReportURL) {
+		t.Errorf("hook script is not the SessionStart reporter:\n%s", script)
 	}
 
 	managedSettings := filepath.Join(managedDir, "managed-settings.json")
@@ -83,6 +101,236 @@ func TestRenderWritesClaudeMdHookAndSettings(t *testing.T) {
 	}
 }
 
+// The daemon's step keeps its two home-side writes — the launcher-config seed and the
+// skipDangerousModePermissionPrompt flag, with no hook claimed in shared-home settings — and writes
+// nothing where the render writes: the managed dir holds what the render left, byte for byte, and
+// no ~/.claude/kubecoder/ is created.
+func TestInstallClaudeWritesTheHomeSideAndNothingOfThePolicy(t *testing.T) {
+	home := t.TempDir()
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: managedDir})
+	RunPolicyRender(managedDir, renderEnviron(t, cfg), io.Discard)
+	before := dirContents(t, managedDir)
+
+	if err := InstallClaude(cfg); err != nil {
+		t.Fatalf("InstallClaude: %v", err)
+	}
+
+	settings := readJSON(t, filepath.Join(home, ".claude", "settings.json"))
+	if _, ok := settings["hooks"]; ok {
+		t.Errorf("shared-home settings.json must claim no hook: %v", settings["hooks"])
+	}
+	if settings["skipDangerousModePermissionPrompt"] != true {
+		t.Errorf("skipDangerousModePermissionPrompt = %v, want true", settings["skipDangerousModePermissionPrompt"])
+	}
+	if readJSON(t, filepath.Join(home, ".claude.json"))["hasCompletedOnboarding"] != true {
+		t.Errorf("the launcher config was not seeded")
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".claude", "kubecoder")); !os.IsNotExist(err) {
+		t.Errorf("the step created ~/.claude/kubecoder; os.Stat err = %v", err)
+	}
+	after := dirContents(t, managedDir)
+	if len(after) != len(before) {
+		t.Fatalf("the step changed the managed dir's file set: %v, was %v", after, before)
+	}
+	for name, content := range before {
+		if after[name] != content {
+			t.Errorf("the step rewrote %s in the managed dir", name)
+		}
+	}
+}
+
+// dirContents maps each file in dir to its content.
+func dirContents(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, name := range managedDirEntries(t, dir) {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[name] = string(raw)
+	}
+	return out
+}
+
+// The hand-off, success: the mode renders from env.json alone and records an outcome the step reads
+// as done.
+func TestPolicyRenderRecordsSuccessForTheStep(t *testing.T) {
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
+	var out strings.Builder
+	RunPolicyRender(managedDir, renderEnviron(t, cfg), &out)
+
+	if !strings.Contains(out.String(), "rendered the managed policy into "+managedDir) {
+		t.Errorf("the mode did not say what it rendered: %q", out.String())
+	}
+	outcome := readJSON(t, filepath.Join(managedDir, policyOutcomeFile))
+	if outcome["rendered"] != true {
+		t.Errorf("outcome = %v, want rendered", outcome)
+	}
+	if _, ok := outcome["error"]; ok {
+		t.Errorf("a successful render recorded an error: %v", outcome)
+	}
+	want := []string{"CLAUDE.md", managedSettingsFile, "record_session.sh", policyOutcomeFile, "signal_activity.sh"}
+	if got := managedDirEntries(t, managedDir); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("managed dir = %v, want %v", got, want)
+	}
+	if err := InstallClaude(cfg); err != nil {
+		t.Errorf("the step failed on a successful render: %v", err)
+	}
+}
+
+// The hand-off, failure: a render that fails — here on an env.json that is not there — returns
+// normally, records its error, and the step fails with exactly that error. The step has still made
+// its home-side write.
+func TestPolicyRenderRecordsFailureAndTheStepReportsIt(t *testing.T) {
+	home := t.TempDir()
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: managedDir})
+	missing := filepath.Join(t.TempDir(), "env.json")
+	var out strings.Builder
+	RunPolicyRender(managedDir, map[string]string{"KUBECODER_ENV_JSON": missing}, &out)
+
+	_, loadErr := config.Load(map[string]string{"KUBECODER_ENV_JSON": missing})
+	if loadErr == nil {
+		t.Fatal("the fixture's env.json loads; the render cannot fail on it")
+	}
+	if !strings.Contains(out.String(), "managed policy render failed: "+loadErr.Error()) {
+		t.Errorf("the mode did not say why it failed: %q", out.String())
+	}
+	outcome := readJSON(t, filepath.Join(managedDir, policyOutcomeFile))
+	if outcome["rendered"] != false || outcome["error"] != loadErr.Error() {
+		t.Errorf("outcome = %v, want the load error %q", outcome, loadErr)
+	}
+
+	err := InstallClaude(cfg)
+	if err == nil || err.Error() != loadErr.Error() {
+		t.Errorf("step error = %v, want the render's own %q", err, loadErr)
+	}
+	if readJSON(t, filepath.Join(home, ".claude", "settings.json"))["skipDangerousModePermissionPrompt"] != true {
+		t.Errorf("the step did not write the settings flag before reporting the failed render")
+	}
+}
+
+// With no outcome to read — no render ran, or it could record nothing — the step fails and says so.
+func TestInstallClaudeFailsWhenTheRenderLeftNoOutcome(t *testing.T) {
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
+	err := InstallClaude(cfg)
+	if err == nil {
+		t.Fatal("the step passed with no render outcome")
+	}
+	if !strings.Contains(err.Error(), "left no outcome") || !strings.Contains(err.Error(), policyOutcomeFile) {
+		t.Errorf("step error = %q, want it to name the missing outcome", err)
+	}
+}
+
+// An outcome that does not decode is no outcome: the step fails rather than reading it as success.
+func TestInstallClaudeFailsOnAnUnreadableOutcome(t *testing.T) {
+	managedDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(managedDir, policyOutcomeFile), []byte("}{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
+	if err := InstallClaude(cfg); err == nil || !strings.Contains(err.Error(), policyOutcomeFile) {
+		t.Errorf("step error = %v, want a decode failure naming the outcome", err)
+	}
+}
+
+// An init container runs again when the pod's sandbox is recreated, over what the emptyDir kept. The
+// second render succeeds over the first's files — a hook script that lost its mode included — and
+// leaves the same content.
+func TestPolicyRenderRunsAgainOverItsOwnOutput(t *testing.T) {
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
+	environ := renderEnviron(t, cfg)
+	RunPolicyRender(managedDir, environ, io.Discard)
+	first := dirContents(t, managedDir)
+	hookPath := filepath.Join(managedDir, "record_session.sh")
+	if err := os.Chmod(hookPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	RunPolicyRender(managedDir, environ, io.Discard)
+
+	if err := InstallClaude(cfg); err != nil {
+		t.Fatalf("the step failed after a second render: %v", err)
+	}
+	second := dirContents(t, managedDir)
+	if len(second) != len(first) {
+		t.Fatalf("second render left %v, first left %v", second, first)
+	}
+	for name, content := range first {
+		if second[name] != content {
+			t.Errorf("%s differs after the second render", name)
+		}
+	}
+	info, err := os.Stat(hookPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Errorf("hook script mode after the second render = %v, want 0755", info.Mode().Perm())
+	}
+}
+
+// A run that fails over an earlier success replaces that success: the step reads the failure, never
+// the outcome the emptyDir kept from the run before.
+func TestPolicyRenderFailureReplacesAnEarlierSuccess(t *testing.T) {
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
+	RunPolicyRender(managedDir, renderEnviron(t, cfg), io.Discard)
+	if err := InstallClaude(cfg); err != nil {
+		t.Fatalf("the first render did not succeed: %v", err)
+	}
+
+	missing := filepath.Join(t.TempDir(), "env.json")
+	RunPolicyRender(managedDir, map[string]string{"KUBECODER_ENV_JSON": missing}, io.Discard)
+
+	if err := InstallClaude(cfg); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("step error = %v, want the second render's failure", err)
+	}
+}
+
+// A run that can record nothing leaves no outcome standing, an earlier run's included. The policy
+// dir here is a regular file, so neither the render nor the outcome can be written; the mode still
+// returns, and says both.
+func TestPolicyRenderThatCannotRecordReturnsAndLeavesNoOutcome(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "claude-code")
+	if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: blocked})
+	var out strings.Builder
+	RunPolicyRender(blocked, renderEnviron(t, cfg), &out)
+
+	for _, want := range []string{"managed policy render failed: ", "could not record the render outcome: "} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the mode's output lacks %q: %q", want, out.String())
+		}
+	}
+	if err := InstallClaude(cfg); err == nil || !strings.Contains(err.Error(), "left no outcome") {
+		t.Errorf("step error = %v, want the missing outcome", err)
+	}
+}
+
+// The removal of an earlier outcome is what keeps it from standing in for a run that recorded
+// nothing: the render itself, before any outcome is written for it, has already dropped the one the
+// run before left.
+func TestPolicyRenderDropsTheEarlierOutcomeBeforeItRenders(t *testing.T) {
+	managedDir := t.TempDir()
+	recordRenderOutcome(t, managedDir, nil)
+	missing := filepath.Join(t.TempDir(), "env.json")
+	if err := renderPolicyInto(managedDir, map[string]string{"KUBECODER_ENV_JSON": missing}); err == nil {
+		t.Fatal("the render passed on a missing env.json")
+	}
+	if _, err := os.Stat(filepath.Join(managedDir, policyOutcomeFile)); !os.IsNotExist(err) {
+		t.Errorf("the earlier outcome survived the next run's start; os.Stat err = %v", err)
+	}
+}
+
 // The seam between the wire model and the renderer: the entries the controller projected in
 // WorkerEnvConfig.Kubeconfigs are what the rendered CLAUDE.md lists — file and description alike, in
 // projection order. Every other render test builds a claudemd.Context by hand and so runs on the far
@@ -94,8 +342,8 @@ func TestRenderCarriesProjectedKubeconfigsIntoClaudeMd(t *testing.T) {
 		{File: "config", Description: "the alpha cluster, read-only."},
 		{File: "config-beta-write", Description: "write access on the beta cluster."},
 	}
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	if err := RenderPolicy(cfg); err != nil {
+		t.Fatalf("RenderPolicy: %v", err)
 	}
 
 	md, err := os.ReadFile(filepath.Join(managedDir, "CLAUDE.md"))
@@ -126,8 +374,8 @@ func TestRenderCarriesStampedManualURLIntoClaudeMd(t *testing.T) {
 	t.Setenv(manual.EnvVar, testManualURL)
 	managedDir := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	if err := RenderPolicy(cfg); err != nil {
+		t.Fatalf("RenderPolicy: %v", err)
 	}
 	md, err := os.ReadFile(filepath.Join(managedDir, "CLAUDE.md"))
 	if err != nil {
@@ -140,8 +388,8 @@ func TestRenderCarriesStampedManualURLIntoClaudeMd(t *testing.T) {
 	unsetEnv(t, manual.EnvVar)
 	unstampedDir := t.TempDir()
 	unstamped := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: unstampedDir})
-	if err := RenderAndInstallClaude(unstamped); err != nil {
-		t.Fatalf("RenderAndInstallClaude (unstamped): %v", err)
+	if err := RenderPolicy(unstamped); err != nil {
+		t.Fatalf("RenderPolicy (unstamped): %v", err)
 	}
 	md, err = os.ReadFile(filepath.Join(unstampedDir, "CLAUDE.md"))
 	if err != nil {
@@ -152,7 +400,7 @@ func TestRenderCarriesStampedManualURLIntoClaudeMd(t *testing.T) {
 	}
 }
 
-func TestRenderMergesExistingSettings(t *testing.T) {
+func TestInstallClaudeMergesExistingSettings(t *testing.T) {
 	home := t.TempDir()
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -162,11 +410,10 @@ func TestRenderMergesExistingSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// M1: this test also drives RenderAndInstallClaude, so it MUST inject a t.TempDir() managed dir
-	// (otherwise the unconditional MkdirAll("/etc/claude-code") is permission-denied under uid-1000).
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: t.TempDir()})
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	recordRenderOutcome(t, cfg.ManagedClaudeMdDir, nil)
+	if err := InstallClaude(cfg); err != nil {
+		t.Fatalf("InstallClaude: %v", err)
 	}
 
 	merged := readJSON(t, filepath.Join(claudeDir, "settings.json"))
@@ -181,12 +428,12 @@ func TestRenderMergesExistingSettings(t *testing.T) {
 	}
 }
 
-// A shared home carrying the hook registrations an OLDER worker wrote into settings.json comes out of
-// a render with the worker's own entries gone — they would double-fire beside the managed copy — while
-// every entry the worker did not write survives, including an operator's own on one of the same three
-// events. This is the fleet-shared home's upgrade path: it outlives the pod and every environment has
-// one.
-func TestRenderPrunesTheWorkerOwnHooksFromSharedHomeSettings(t *testing.T) {
+// A shared home carrying the hook registrations an OLDER worker wrote into settings.json — on the
+// scripts it kept under ~/.claude/kubecoder/ — comes out of the step with the worker's own entries
+// gone — they would double-fire beside the managed copy — while every entry the worker did not write
+// survives, including an operator's own on one of the same three events. This is the fleet-shared
+// home's upgrade path: it outlives the pod and every environment has one.
+func TestInstallClaudePrunesTheWorkerOwnHooksFromSharedHomeSettings(t *testing.T) {
 	home := t.TempDir()
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -214,8 +461,9 @@ func TestRenderPrunesTheWorkerOwnHooksFromSharedHomeSettings(t *testing.T) {
 	}
 
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: t.TempDir()})
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	recordRenderOutcome(t, cfg.ManagedClaudeMdDir, nil)
+	if err := InstallClaude(cfg); err != nil {
+		t.Fatalf("InstallClaude: %v", err)
 	}
 
 	hooks, ok := readJSON(t, filepath.Join(claudeDir, "settings.json"))["hooks"].(map[string]any)
@@ -506,32 +754,38 @@ func TestHookScriptReportsWithSessionName(t *testing.T) {
 	}
 }
 
-// CT-P3-01: RenderAndInstallClaude also installs the turn-boundary hook — its own executable script
-// beside the reporter — and the managed settings end up claiming EXACTLY three hook events:
+// CT-P3-01: RenderPolicy also installs the turn-boundary hook — its own executable script beside the
+// reporter, in the managed dir — and the managed settings end up claiming EXACTLY three hook events:
 // SessionStart on the reporter, UserPromptSubmit + Stop on the turn-boundary script. This is what
 // makes a title / lastActivityAt move reach the worker within one turn boundary instead of waiting
 // for a consumer to ask. The events are spelled out here rather than read off turnBoundaryHooks:
 // the choice of event is what this phase decides, and a test that ranges over the production slice
 // passes just as green with the per-tool events that would poke many times per turn.
-func TestRenderInstallsTurnBoundaryHook(t *testing.T) {
-	home := t.TempDir()
+func TestRenderPolicyInstallsTurnBoundaryHook(t *testing.T) {
 	managedDir := t.TempDir()
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: managedDir})
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
+	if err := RenderPolicy(cfg); err != nil {
+		t.Fatalf("RenderPolicy: %v", err)
 	}
 
-	activityPath := filepath.Join(home, ".claude", "kubecoder", "signal_activity.sh")
+	activityPath := filepath.Join(managedDir, "signal_activity.sh")
 	info, err := os.Stat(activityPath)
 	if err != nil {
 		t.Fatalf("turn-boundary hook script missing: %v", err)
 	}
-	if info.Mode().Perm()&0o111 == 0 {
-		t.Errorf("turn-boundary hook not executable: %v", info.Mode().Perm())
+	if info.Mode().Perm() != 0o755 {
+		t.Errorf("turn-boundary hook mode = %v, want 0755", info.Mode().Perm())
+	}
+	script, err := os.ReadFile(activityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(script) != activityHookScript(session.ActivityURL) {
+		t.Errorf("turn-boundary hook is not the activity signaller:\n%s", script)
 	}
 
 	want := map[string]string{
-		"SessionStart":     filepath.Join(home, ".claude", "kubecoder", "record_session.sh"),
+		"SessionStart":     filepath.Join(managedDir, "record_session.sh"),
 		"UserPromptSubmit": activityPath,
 		"Stop":             activityPath,
 	}

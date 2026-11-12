@@ -37,13 +37,17 @@ func TestDispatchCLIModeEmitsNoSlog(t *testing.T) {
 		{"empty argv", []string{}},
 		{"cexec symlink", []string{"cexec", "toolbox", "echo", "hi"}},
 		{"sandbox init", []string{"sandboxinit", "--status-fd=3", "--dir=/w", "--", "/bin/true", "true"}},
+		{"policy render", []string{"renderpolicy"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			origCexec, origRun, origInit := cexecRun, runServe, runSandboxInit
-			t.Cleanup(func() { cexecRun, runServe, runSandboxInit = origCexec, origRun, origInit })
+			origCexec, origRun, origInit, origRender := cexecRun, runServe, runSandboxInit, runPolicyRender
+			t.Cleanup(func() {
+				cexecRun, runServe, runSandboxInit, runPolicyRender = origCexec, origRun, origInit, origRender
+			})
 			cexecRun = func(cexec.Deps, []string) int { return 0 }
 			runSandboxInit = func([]string, io.Writer) int { return 125 }
+			runPolicyRender = func(io.Writer) {}
 			served := false
 			runServe = func() error { served = true; return nil }
 

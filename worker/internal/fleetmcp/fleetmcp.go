@@ -3,7 +3,7 @@
 // launches, so an agent here acts on the whole fleet rather than on its own environment alone.
 //
 // The registration is one small file written whole into the per-pod managed dir beside the preamble
-// and the managed settings (setup.RenderAndInstallClaude), handed to Claude with `--mcp-config` by
+// and the managed settings (setup.RenderPolicy), handed to Claude with `--mcp-config` by
 // both launchers — the tmux launch line (setup.BuildClaudeCommand) and the headless engine's argv
 // (headless.buildArgv). It is deliberately NOT Claude Code's `managed-mcp.json`, which loads its
 // servers EXCLUSIVELY and would drop the worker's own loopback server and the operator's, and not
@@ -46,8 +46,8 @@ const ServerKey = "kubecoder-fleet"
 const CallTimeoutMs = 65 * 60 * 1000
 
 // ConfigFile is the registration's name inside the managed dir. That directory is a per-pod
-// emptyDir the worker is the only writer of, so the file is written whole on every start — no merge,
-// and nothing of it reaches the shared home.
+// emptyDir the render is the only writer of, so the file is written whole — no merge, and nothing
+// of it reaches the shared home.
 const ConfigFile = "fleet-mcp.json"
 
 // ConfigPath is the `--mcp-config` value a launch in this environment carries, or "" when the

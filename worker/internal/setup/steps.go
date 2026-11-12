@@ -27,7 +27,7 @@ func BuildSteps(rt *runtime.Runtime, runner wexec.Runner) []setupstate.Step {
 
 	steps := []setupstate.Step{
 		{Name: StepGithubAuth, Enabled: true, Run: func() error { return WireGithubAuth(cfg, runner) }},
-		{Name: StepRenderClaude, Enabled: true, Run: func() error { return RenderAndInstallClaude(cfg) }},
+		{Name: StepRenderClaude, Enabled: true, Run: func() error { return InstallClaude(cfg) }},
 		{Name: StepLaunchClaude, Enabled: true, Run: func() error { return rt.Sessions.RestoreAll() }},
 	}
 

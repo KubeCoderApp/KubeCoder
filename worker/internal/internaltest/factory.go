@@ -60,11 +60,11 @@ type SettingsOpts struct {
 	// directly and so does NOT inherit config.Load's default.
 	EnvNamePath string
 	// ManagedClaudeMdDir OVERRIDES the produced Config's ManagedClaudeMdDir field (the container-local
-	// CLAUDE.md render dir). Empty => the real default (config.DefaultManagedClaudeMdDir =
-	// "/etc/claude-code"), mirroring EnvNamePath. TRAP: because the default is the real path and
-	// RenderAndInstallClaude unconditionally MkdirAll's it, EVERY test that drives RenderAndInstallClaude
-	// MUST set this to a t.TempDir() path — otherwise MkdirAll("/etc/claude-code") is permission-denied
-	// under the uid-1000 CI golang stage (green as root, red in CI).
+	// managed policy dir). Empty => the real default (config.DefaultManagedClaudeMdDir =
+	// "/etc/claude-code"), mirroring EnvNamePath. TRAP: because the default is the real path, EVERY
+	// test that drives setup.RenderPolicy or setup.InstallClaude MUST set this to a t.TempDir() path —
+	// otherwise the render's MkdirAll("/etc/claude-code") is permission-denied under the uid-1000 CI
+	// golang stage (green as root, red in CI), and the step reads whatever outcome the real path holds.
 	ManagedClaudeMdDir string
 	// FleetAdmin seeds Config.Env.FleetAdmin — the granted `fleetAdmin` capability the worker writes
 	// the fleet MCP registration for and both launchers pass to Claude.
@@ -104,7 +104,7 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		envNamePath = envname.DefaultPath
 	}
 	// Same for ManagedClaudeMdDir: the real /etc/claude-code default unless a test overrides it (which
-	// every RenderAndInstallClaude-driving test MUST do — see the SettingsOpts field note).
+	// every render- or step-driving test MUST do — see the SettingsOpts field note).
 	managedClaudeMdDir := opts.ManagedClaudeMdDir
 	if managedClaudeMdDir == "" {
 		managedClaudeMdDir = config.DefaultManagedClaudeMdDir

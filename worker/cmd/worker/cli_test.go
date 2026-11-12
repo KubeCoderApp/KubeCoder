@@ -1725,6 +1725,69 @@ func TestDispatchBuildDaemonName(t *testing.T) {
 	}
 }
 
+// Invoked as `renderpolicy` — the argv[0] the composer authors for the render init container —
+// dispatch runs the managed policy render once, on the process stderr, and exits 0: the render hands
+// back no code, so no outcome of it can fail the init container. An exact match: it never serves,
+// and never reaches a daemon arm, the box init or the cobra tree.
+func TestDispatchPolicyRenderName(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+	}{
+		{"bare name", []string{"renderpolicy"}},
+		{"full path", []string{"/opt/kubecoder/bin/renderpolicy"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origRender, origInit := runPolicyRender, runSandboxInit
+			origRun, origExecd, origBuildd := runServe, runExecDaemon, runBuildDaemon
+			t.Cleanup(func() {
+				runPolicyRender, runSandboxInit = origRender, origInit
+				runServe, runExecDaemon, runBuildDaemon = origRun, origExecd, origBuildd
+			})
+			ran, ownStderr := 0, false
+			runPolicyRender = func(out io.Writer) {
+				ran++
+				ownStderr = out == os.Stderr
+			}
+			other := false
+			runSandboxInit = func([]string, io.Writer) int { other = true; return 0 }
+			runServe = func() error { other = true; return nil }
+			runExecDaemon = func([]string) error { other = true; return nil }
+			runBuildDaemon = func([]string) error { other = true; return nil }
+
+			code, exited, _ := runDispatch(t, c.argv)
+			if !exited {
+				t.Fatalf("dispatch(%v) did not call exit", c.argv)
+			}
+			if ran != 1 {
+				t.Errorf("dispatch(%v) ran the policy render %d times, want exactly 1", c.argv, ran)
+			}
+			if other {
+				t.Errorf("dispatch(%v) ran another mode; `renderpolicy` is its own", c.argv)
+			}
+			if !ownStderr {
+				t.Errorf("dispatch(%v) handed the render a writer other than the process stderr", c.argv)
+			}
+			if code != 0 {
+				t.Errorf("dispatch(%v) exit = %d, want 0", c.argv, code)
+			}
+		})
+	}
+}
+
+// A near-miss name is not the render: it falls to the `kc` tree, which never renders.
+func TestDispatchPolicyRenderNameIsExact(t *testing.T) {
+	for _, name := range []string{"renderpolicyd", "render", "kc"} {
+		if isPolicyRenderInvocation([]string{name}) {
+			t.Errorf("isPolicyRenderInvocation(%q) = true, want an exact match on %q only", name, policyRenderName)
+		}
+	}
+	if isPolicyRenderInvocation(nil) {
+		t.Error("isPolicyRenderInvocation(nil) = true; an empty argv selects no mode")
+	}
+}
+
 // Invoked as `sandboxinit` — the argv[0] sandbox.Start composes — dispatch runs the write-scope
 // box's init with argv[1:] verbatim and its stderr, and exits with the code the init returns, which
 // it returns only when the boxed command never ran. An exact match: it never serves, and never

@@ -25,6 +25,9 @@
 #             (WORKER_IMAGE_BUILDER_BIN_DIR in controller/src/kubecoder_controller/podcomposer.py).
 #   kc      — a RELATIVE symlink → worker, baked in at build time (basename dispatch routes it to
 #             the connect/exec CLI; the env server runs under the `worker` invocation name only).
+#   renderpolicy
+#           — a RELATIVE symlink → worker; basename dispatch routes it to the managed policy render,
+#             which an init container runs as its command off this same mount.
 #
 # The packaged VS Code extension does NOT ride in this image: it is its own scratch ship image
 # (vscode-extension/Dockerfile), mounted as the `share` sibling of this one, where the worker
@@ -48,12 +51,14 @@ COPY worker/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOFLAGS="-trimpath" \
     go build -ldflags="-s -w" -o /out/worker ./cmd/worker
 
-# Bake the relative cexec + cexecd + kanikod + kc symlinks beside the binary. Every target is a
-# relative path (not an absolute one), so the links are mount-path-agnostic and a tree COPY into the
-# scratch stage preserves them (mirroring kube-coder-dev-local-home/Dockerfile). `cexecd` is the exec
-# daemon a tool sidecar runs as its container command and `kanikod` the image builder's; the composer
-# launches each by that name because the mode is the argv[0] basename (D125).
-RUN cd /out && ln -s worker cexec && ln -s worker cexecd && ln -s worker kanikod && ln -s worker kc
+# Bake the relative cexec + cexecd + kanikod + kc + renderpolicy symlinks beside the binary. Every
+# target is a relative path (not an absolute one), so the links are mount-path-agnostic and a tree
+# COPY into the scratch stage preserves them (mirroring kube-coder-dev-local-home/Dockerfile).
+# `cexecd` is the exec daemon a tool sidecar runs as its container command, `kanikod` the image
+# builder's and `renderpolicy` the policy render init container's; the composer launches each by
+# that name because the mode is the argv[0] basename (D125).
+RUN cd /out && ln -s worker cexec && ln -s worker cexecd && ln -s worker kanikod && ln -s worker kc && \
+    ln -s worker renderpolicy
 
 # The builder's CLIENT link is staged here under a different name, OUTSIDE /out, and gets its real
 # name from the ship stage's COPY. `../worker` is deliberately dangling in this stage: it is written

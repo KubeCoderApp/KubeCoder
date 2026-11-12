@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -48,8 +49,9 @@ func TestFleetRegistrationWrittenForAGrantedEnvironment(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
 		Home: home, ManagedClaudeMdDir: managedDir, FleetAdmin: true,
 	})
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	RunPolicyRender(managedDir, renderEnviron(t, cfg), io.Discard)
+	if err := InstallClaude(cfg); err != nil {
+		t.Fatalf("InstallClaude: %v", err)
 	}
 
 	path := filepath.Join(managedDir, fleetmcp.ConfigFile)
@@ -95,7 +97,10 @@ func TestFleetRegistrationWrittenForAGrantedEnvironment(t *testing.T) {
 	}
 
 	got := managedDirEntries(t, managedDir)
-	wantSet := []string{"CLAUDE.md", fleetmcp.ConfigFile, managedSettingsFile}
+	wantSet := []string{
+		"CLAUDE.md", fleetmcp.ConfigFile, managedSettingsFile,
+		"record_session.sh", policyOutcomeFile, "signal_activity.sh",
+	}
 	if strings.Join(got, ",") != strings.Join(wantSet, ",") {
 		t.Errorf("managed dir = %v, want %v", got, wantSet)
 	}
@@ -109,8 +114,8 @@ func TestFleetRegistrationCarriesTheCallTimeout(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
 		Home: t.TempDir(), ManagedClaudeMdDir: managedDir, FleetAdmin: true,
 	})
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	if err := RenderPolicy(cfg); err != nil {
+		t.Fatalf("RenderPolicy: %v", err)
 	}
 
 	path := filepath.Join(managedDir, fleetmcp.ConfigFile)
@@ -132,19 +137,20 @@ func TestFleetRegistrationCarriesTheCallTimeout(t *testing.T) {
 }
 
 // An environment that was not granted the capability gets no registration at all — the managed dir
-// carries exactly what it carried before the capability existed.
+// carries the preamble, the managed settings, the two hook scripts and the render's outcome.
 func TestNoFleetRegistrationWithoutTheCapability(t *testing.T) {
 	t.Setenv(fleetmcp.URLEnvVar, testAdapterURL)
 	managedDir := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
 		Home: t.TempDir(), ManagedClaudeMdDir: managedDir,
 	})
-	if err := RenderAndInstallClaude(cfg); err != nil {
-		t.Fatalf("RenderAndInstallClaude: %v", err)
+	RunPolicyRender(managedDir, renderEnviron(t, cfg), io.Discard)
+	if err := InstallClaude(cfg); err != nil {
+		t.Fatalf("InstallClaude: %v", err)
 	}
 
 	got := managedDirEntries(t, managedDir)
-	want := []string{"CLAUDE.md", managedSettingsFile}
+	want := []string{"CLAUDE.md", managedSettingsFile, "record_session.sh", policyOutcomeFile, "signal_activity.sh"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("managed dir = %v, want %v", got, want)
 	}

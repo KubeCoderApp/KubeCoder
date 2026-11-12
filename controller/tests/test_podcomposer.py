@@ -1192,7 +1192,13 @@ def test_worker_image_ships_the_kaniko_client_where_the_dev_path_looks_for_it() 
     # file can show the other's half, hence a test across both.
     text = _WORKER_DOCKERFILE.read_text()
 
-    assert set(re.findall(r"ln -s worker (\S+)", text)) == {"cexec", "cexecd", "kanikod", "kc"}
+    assert set(re.findall(r"ln -s worker (\S+)", text)) == {
+        "cexec",
+        "cexecd",
+        "kanikod",
+        "kc",
+        "renderpolicy",
+    }
 
     copies = re.findall(r"^COPY --from=build (\S+) (\S+)$", text, re.MULTILINE)
     src, dest = next((s, d) for s, d in copies if d.rsplit("/", 1)[-1] == "kaniko")
