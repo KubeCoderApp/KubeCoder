@@ -11,9 +11,9 @@ import (
 
 // The captures come off a real machine and a real account, and goldens/capture.sh redacts the
 // account's content before it writes a golden. This checks the committed bytes again, apart from the
-// script and from the patterns it renames with, so a gap in those is not a gap here: it keys on the
-// prefix every connector reference carries rather than on the name after it, and on every value a
-// redacted attachment holds rather than on its strings.
+// script, so a gap in it is not a gap here: it keys on the prefix every connector reference carries
+// rather than on the name after it, and on every value a redacted attachment holds rather than on
+// its strings.
 
 // redactedAttachments are the attachment types capture.sh blanks whole (its REDACTED_ATTACHMENTS).
 var redactedAttachments = map[string]bool{"prompt_snapshot": true, "session_context": true, "instructions": true}
