@@ -20,7 +20,7 @@ const timerDoc = `{"timerId":"3f9a1c2e","repo":"pvginkel/KubeCoder","title":"Nig
 	`"lastScheduledFor":"2026-09-19T01:00:00Z","running":null,` +
 	`"lastSuccess":{"scheduledFor":"2026-09-18T01:00:00Z","startedAt":"2026-09-18T01:00:02.5Z","endedAt":"2026-09-18T01:04:00Z","envId":"e","sessionName":"s","result":"ok"},` +
 	`"lastFailure":{"scheduledFor":"2026-09-19T01:00:00Z","startedAt":"2026-09-19T01:00:01Z","endedAt":"2026-09-19T01:00:01Z","outcome":"skipped","reason":"in-use","envId":null,"sessionName":null,"result":null,"judged":[{"envId":"e","detail":"session claude is working"}]},` +
-	`"futureField":{"x":1}}`
+	`"failedRuns":null,"retryAt":null,"inError":false,"futureField":{"x":1}}`
 
 func timerServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)) *controllerclient.HTTPClient {
 	t.Helper()
@@ -76,6 +76,34 @@ func TestListTimersShapingAndDecode(t *testing.T) {
 	}
 	if string(got.Raw) != timerDoc {
 		t.Errorf("Raw is not the controller's document verbatim:\n%s", got.Raw)
+	}
+}
+
+// A one-off's retry state decodes into the render subset: the pending retry's number and due time,
+// and the error state. Where the controller sends null, null and false they decode to their zeros.
+func TestListTimersDecodesAOneOffsRetryState(t *testing.T) {
+	const pending = `{"timerId":"d16e","title":"Digest","at":"2026-09-19T07:00:00Z","cron":null,"timezone":"UTC",` +
+		`"nextRunAt":"2026-09-19T08:00:05Z","lastSuccess":null,"lastFailure":null,` +
+		`"failedRuns":1,"retryAt":"2026-09-19T08:00:05Z","inError":false}`
+	const usedUp = `{"timerId":"5eeb","title":"Sweep","at":"2026-09-18T18:00:00Z","cron":null,"timezone":"UTC",` +
+		`"nextRunAt":null,"lastSuccess":null,"lastFailure":null,"failedRuns":4,"retryAt":null,"inError":true}`
+	c := timerServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[` + pending + `,` + usedUp + `,` + timerDoc + `]}`))
+	})
+
+	res := c.ListTimers(testEnvID)
+	if res.Status != controllerclient.LifecycleOK || len(res.Timers) != 3 {
+		t.Fatalf("status = %v (err %v), timers = %d; want LifecycleOK and 3", res.Status, res.Err, len(res.Timers))
+	}
+	if got := res.Timers[0]; got.FailedRuns != 1 || got.InError ||
+		got.RetryAt == nil || !got.RetryAt.Equal(time.Date(2026, 9, 19, 8, 0, 5, 0, time.UTC)) {
+		t.Errorf("pending retry decoded failedRuns %d, retryAt %v, inError %v", got.FailedRuns, got.RetryAt, got.InError)
+	}
+	if got := res.Timers[1]; got.FailedRuns != 4 || got.RetryAt != nil || !got.InError {
+		t.Errorf("error state decoded failedRuns %d, retryAt %v, inError %v", got.FailedRuns, got.RetryAt, got.InError)
+	}
+	if got := res.Timers[2]; got.FailedRuns != 0 || got.RetryAt != nil || got.InError {
+		t.Errorf("a cron timer decoded failedRuns %d, retryAt %v, inError %v", got.FailedRuns, got.RetryAt, got.InError)
 	}
 }
 

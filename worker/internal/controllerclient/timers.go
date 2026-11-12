@@ -46,6 +46,10 @@ type Timer struct {
 	NextRunAt   *time.Time    `json:"nextRunAt"`
 	LastSuccess *TimerSuccess `json:"lastSuccess"`
 	LastFailure *TimerFailure `json:"lastFailure"`
+	// FailedRuns is the number of the retry RetryAt names; a wire null decodes to 0.
+	FailedRuns int        `json:"failedRuns"`
+	RetryAt    *time.Time `json:"retryAt"`
+	InError    bool       `json:"inError"`
 
 	Raw json.RawMessage `json:"-"`
 }

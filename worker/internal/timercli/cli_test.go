@@ -27,20 +27,48 @@ const cronTimer = `{"timerId":"3f9a1c2e","repo":"pvginkel/KubeCoder","title":"Ni
 	`"model":null,"reasoningEffort":null,"createdAt":"2026-09-10T08:00:00Z","nextRunAt":"2026-09-20T01:00:00Z",` +
 	`"lastScheduledFor":"2026-09-19T01:00:00Z","running":null,` +
 	`"lastSuccess":{"scheduledFor":"2026-09-18T01:00:00Z","startedAt":"2026-09-18T01:00:02Z","endedAt":"2026-09-18T01:04:00Z","envId":"e","sessionName":"s","result":"ok"},` +
-	`"lastFailure":{"scheduledFor":"2026-09-19T01:00:00Z","startedAt":"2026-09-19T01:00:01Z","endedAt":"2026-09-19T01:00:01Z","outcome":"skipped","reason":"in-use","envId":null,"sessionName":null,"result":null,"judged":[]}}`
+	`"lastFailure":{"scheduledFor":"2026-09-19T01:00:00Z","startedAt":"2026-09-19T01:00:01Z","endedAt":"2026-09-19T01:00:01Z","outcome":"skipped","reason":"in-use","envId":null,"sessionName":null,"result":null,"judged":[]},"failedRuns":null,"retryAt":null,"inError":false}`
 
-// oneOff has consumed its only occurrence and never succeeded.
+// oneOff has consumed its only occurrence and never succeeded. Its failure left no retry state, as
+// one read from a store older than the retries does.
 const oneOff = `{"timerId":"77b0","repo":"pvginkel/KubeCoder","title":"Release notes","prompt":"Draft them.",` +
 	`"at":"2026-09-19T07:30:00Z","cron":null,"timezone":"Europe/Amsterdam","model":"opus","reasoningEffort":"high",` +
 	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":null,"lastScheduledFor":"2026-09-19T07:30:00Z","running":null,` +
 	`"lastSuccess":null,` +
-	`"lastFailure":{"scheduledFor":"2026-09-19T07:30:00Z","startedAt":"2026-09-19T07:30:00Z","endedAt":"2026-09-19T08:00:00Z","outcome":"failed","reason":"timeout","envId":"e","sessionName":"s","result":null,"judged":[]}}`
+	`"lastFailure":{"scheduledFor":"2026-09-19T07:30:00Z","startedAt":"2026-09-19T07:30:00Z","endedAt":"2026-09-19T08:00:00Z","outcome":"failed","reason":"timeout","envId":"e","sessionName":"s","result":null,"judged":[]},"failedRuns":null,"retryAt":null,"inError":false}`
 
 // neverRun is a fresh timer: nothing but its next run.
 const neverRun = `{"timerId":"c0ffee","repo":"pvginkel/KubeCoder","title":"Weekly deps","prompt":"Bump.",` +
 	`"at":null,"cron":"30 9 * * 1","timezone":"Europe/Amsterdam","model":null,"reasoningEffort":null,` +
 	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":"2026-09-21T07:30:00Z","lastScheduledFor":null,` +
-	`"running":null,"lastSuccess":null,"lastFailure":null}`
+	`"running":null,"lastSuccess":null,"lastFailure":null,"failedRuns":null,"retryAt":null,"inError":false}`
+
+// retryPending is a one-off whose `at` run was skipped: its first retry is due an hour after that
+// run ended, and is its next run.
+const retryPending = `{"timerId":"d16e","repo":"pvginkel/KubeCoder","title":"Digest","prompt":"Write it.",` +
+	`"at":"2026-09-19T07:00:00Z","cron":null,"timezone":"Europe/Amsterdam","model":null,"reasoningEffort":null,` +
+	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":"2026-09-19T08:00:05Z","lastScheduledFor":"2026-09-19T07:00:00Z","running":null,` +
+	`"lastSuccess":null,` +
+	`"lastFailure":{"scheduledFor":"2026-09-19T07:00:00Z","startedAt":"2026-09-19T07:00:00Z","endedAt":"2026-09-19T07:00:05Z","outcome":"skipped","reason":"no-environment","envId":null,"sessionName":null,"result":null,"judged":[]},` +
+	`"failedRuns":1,"retryAt":"2026-09-19T08:00:05Z","inError":false}`
+
+// retryInFlight is a one-off whose second retry is running: the retry was consumed as its run
+// started, so no retry is pending and it has no next run.
+const retryInFlight = `{"timerId":"9a7e","repo":"pvginkel/KubeCoder","title":"Purge","prompt":"Purge it.",` +
+	`"at":"2026-09-19T02:00:00Z","cron":null,"timezone":"Europe/Amsterdam","model":null,"reasoningEffort":null,` +
+	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":null,"lastScheduledFor":"2026-09-19T04:20:00Z",` +
+	`"running":{"scheduledFor":"2026-09-19T04:20:00Z","startedAt":"2026-09-19T04:20:01Z","envId":"e","sessionName":"s","startedEnvironment":false,"queuedUntil":null},` +
+	`"lastSuccess":null,` +
+	`"lastFailure":{"scheduledFor":"2026-09-19T03:00:10Z","startedAt":"2026-09-19T03:00:11Z","endedAt":"2026-09-19T03:20:00Z","outcome":"failed","reason":"turn-error","envId":"e","sessionName":"s","result":null,"judged":[]},` +
+	`"failedRuns":2,"retryAt":null,"inError":false}`
+
+// usedUp is a one-off in the error state: its `at` run and its three retries all failed.
+const usedUp = `{"timerId":"5eeb","repo":"pvginkel/KubeCoder","title":"Sweep","prompt":"Sweep it.",` +
+	`"at":"2026-09-18T18:00:00Z","cron":null,"timezone":"Europe/Amsterdam","model":null,"reasoningEffort":null,` +
+	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":null,"lastScheduledFor":"2026-09-18T21:30:00Z","running":null,` +
+	`"lastSuccess":null,` +
+	`"lastFailure":{"scheduledFor":"2026-09-18T21:30:00Z","startedAt":"2026-09-18T21:30:01Z","endedAt":"2026-09-18T22:00:01Z","outcome":"failed","reason":"timeout","envId":"e","sessionName":"s","result":null,"judged":[]},` +
+	`"failedRuns":4,"retryAt":null,"inError":true}`
 
 // fakeController is surface ①'s env-scoped timer family as an httptest server: it serves a fixed
 // list, answers a create with created, and records every request it saw.
@@ -234,6 +262,43 @@ func TestListRendersTheTable(t *testing.T) {
 	}
 }
 
+// A one-off's retries show under Next: a pending retry by its number and due time, in the timer's
+// zone; the error state as `in error`; a retry in flight as no next run. A cron timer beside them
+// reads as it always did.
+func TestListShowsAOneOffsRetriesAndErrorState(t *testing.T) { // 255 V09
+	f := &fakeController{list: retryPending + "," + retryInFlight + "," + usedUp + "," + neverRun}
+	d, out, errb := deps(t, f, "")
+
+	if code := List(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, errb)
+	}
+	want := "" +
+		"ID      Schedule                    Next                                Last success  Last failure                                      Title\n" +
+		"d16e    at 2026-09-19 09:00 +02:00  retry 1 at 2026-09-19 10:00 +02:00  -             2026-09-19 09:00 +02:00 skipped (no-environment)  Digest\n" +
+		"9a7e    at 2026-09-19 04:00 +02:00  -                                   -             2026-09-19 05:00 +02:00 failed (turn-error)       Purge\n" +
+		"5eeb    at 2026-09-18 20:00 +02:00  in error                            -             2026-09-18 23:30 +02:00 failed (timeout)          Sweep\n" +
+		"c0ffee  cron 30 9 * * 1             2026-09-21 09:30 +02:00             -             -                                                 Weekly deps\n"
+	if out.String() != want {
+		t.Errorf("table:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// A retry is read from `retryAt`, with the count `failedRuns` gives.
+func TestListNamesTheRetryByItsOwnTimeAndCount(t *testing.T) { // 255 V09
+	third := strings.NewReplacer(
+		`"failedRuns":1`, `"failedRuns":3`,
+		`"retryAt":"2026-09-19T08:00:05Z"`, `"retryAt":"2026-09-19T11:41:00Z"`,
+	).Replace(retryPending)
+	d, out, _ := deps(t, &fakeController{list: third}, "")
+
+	if code := List(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "  retry 3 at 2026-09-19 13:41 +02:00  ") {
+		t.Errorf("table does not name the third retry by its retryAt:\n%s", out)
+	}
+}
+
 // A timer in UTC renders with its +00:00 offset; the zone is each timer's own, not the pod's.
 func TestListReadsEachTimerInItsOwnZone(t *testing.T) {
 	utc := strings.Replace(neverRun, `"timezone":"Europe/Amsterdam"`, `"timezone":"UTC"`, 1)
@@ -259,7 +324,7 @@ func TestListEmpty(t *testing.T) {
 // --output=json answers each timer whole, exactly as the controller sent it — the prompt and every
 // field the render subset does not read included — and an empty project is `[]`.
 func TestListJSONAnswersEachTimerWhole(t *testing.T) {
-	f := &fakeController{list: cronTimer + "," + oneOff}
+	f := &fakeController{list: cronTimer + "," + oneOff + "," + retryPending + "," + usedUp}
 	d, out, _ := deps(t, f, "")
 
 	if code := List(d, true); code != 0 {
@@ -270,7 +335,7 @@ func TestListJSONAnswersEachTimerWhole(t *testing.T) {
 		t.Fatalf("stdout is not a JSON array: %v\n%s", err, out)
 	}
 	var want []map[string]any
-	if err := json.Unmarshal([]byte("["+cronTimer+","+oneOff+"]"), &want); err != nil {
+	if err := json.Unmarshal([]byte("["+cronTimer+","+oneOff+","+retryPending+","+usedUp+"]"), &want); err != nil {
 		t.Fatal(err)
 	}
 	gotJSON, _ := json.Marshal(got)
@@ -280,6 +345,9 @@ func TestListJSONAnswersEachTimerWhole(t *testing.T) {
 	}
 	if got[0]["prompt"] != "Triage the inbox." {
 		t.Errorf("prompt = %v, want it carried", got[0]["prompt"])
+	}
+	if got[2]["failedRuns"] != float64(1) || got[2]["retryAt"] != "2026-09-19T08:00:05Z" || got[3]["inError"] != true {
+		t.Errorf("retry state = %v / %v, want it carried", got[2], got[3])
 	}
 
 	d, out, _ = deps(t, &fakeController{}, "")

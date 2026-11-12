@@ -169,7 +169,7 @@ func renderTable(w io.Writer, timers []controllerclient.Timer) {
 		rows = append(rows, []string{
 			t.TimerId,
 			schedule(t, loc),
-			instant(t.NextRunAt, loc),
+			next(t, loc),
 			lastSuccess(t.LastSuccess, loc),
 			lastFailure(t.LastFailure, loc),
 			t.Title,
@@ -215,6 +215,21 @@ func instant(at *time.Time, loc *time.Location) string {
 		return none
 	}
 	return at.In(loc).Format(timeLayout)
+}
+
+// inError is the Next cell of a one-off whose retries are used up; it has no next run.
+const inError = "in error"
+
+// next is the timer's next run. A one-off's pending retry reads `retry <n> at <time>`, the words the
+// bot's and the desktop's timer rows use.
+func next(t controllerclient.Timer, loc *time.Location) string {
+	if t.InError {
+		return inError
+	}
+	if t.RetryAt != nil {
+		return fmt.Sprintf("retry %d at %s", t.FailedRuns, instant(t.RetryAt, loc))
+	}
+	return instant(t.NextRunAt, loc)
 }
 
 // schedule is `cron <expr>` or `at <time>` — the words the MCP adapter's list_timers uses.

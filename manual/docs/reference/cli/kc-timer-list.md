@@ -4,7 +4,7 @@
 # kc timer list
 
 ```text
-list shows this environment's own project's timers: each one's id (what `kc timer delete` takes), its schedule, its next run, its last successful run and its last skipped or failed run with the reason, and its title. Times read in the timer's own timezone, with their offset. --output=json emits every timer whole, prompt included.
+list shows this environment's own project's timers: each one's id (what `kc timer delete` takes), its schedule, its next run, its last successful run and its last skipped or failed run with the reason, and its title. A one-off whose scheduled run failed or was skipped shows `retry <n> at <time>` as its next run while a retry is pending, and `in error` once its retries are used up. Times read in the timer's own timezone, with their offset. --output=json emits every timer whole, prompt included.
 
 Usage:
   kc timer list [flags]
