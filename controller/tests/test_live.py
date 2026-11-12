@@ -1579,8 +1579,9 @@ def test_pinned_images_read_back_what_the_composer_pinned() -> None:
         catalog_names=composer.catalog_names(),
         images={dev: PinnedImage(f"registry:5000/kube-coder-dev@{_PINNED}")},
     )
-    # The dev container and the home-seed init run the one dev image, and both are reported.
+    # The dev container and the two inits that run its image are all reported.
     assert live_pod_from_obj(composed.pod).pinned_images == {
         ("dev", dev, _PINNED),
+        ("policy-render", dev, _PINNED),
         ("home-seed", dev, _PINNED),
     }

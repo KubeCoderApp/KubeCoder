@@ -176,13 +176,16 @@ FLEET_ADAPTER_TOKEN_ENV_VAR = "KUBECODER_MCP_TOKEN"
 RUN_KUBECODER_VOLUME_NAME = "run-kubecoder"
 RUN_KUBECODER_MOUNT_PATH = "/run/kubecoder"
 
-# A per-pod ephemeral emptyDir mounted at /etc/claude-code on the dev container, where the worker
-# renders the per-env Claude preamble (CLAUDE.md) as Claude Code's system-level memory (D137).
-# Per-pod + unshared: the preamble is per-env and re-rendered every start, so it must never leak
-# between envs or persist across pods. /etc/claude-code is outside $HOME (and /etc is root-owned,
-# but the pod-level fsGroup = env uid makes the emptyDir group-writable), so it is a standalone
-# emptyDir + fixed-literal mount mirroring /run/kubecoder — NOT routed through _overlay_volume /
-# HOME_OVERLAY_DIRS. Dev-container-only: Claude runs only there, so no tool/service sidecar gets it.
+# A per-pod ephemeral emptyDir holding the environment's managed policy — Claude Code's system-level
+# memory (CLAUDE.md), its managed settings and the hook scripts they register (D137). Exactly two
+# containers mount it: the policy-render init (``_policy_render_init``) writable, and the dev
+# container read-only. No container that keeps running may mount it writable, a native sidecar
+# included: the pod shares one process namespace, so the env uid reaches a running container's
+# filesystem through ``/proc/<pid>/root``. Per-pod + unshared: the policy is per-env, so it must
+# never leak between envs or persist across pods. /etc/claude-code is outside $HOME (and /etc is
+# root-owned, but the pod-level fsGroup = env uid makes the emptyDir group-writable), so it is a
+# standalone emptyDir + fixed-literal mount mirroring /run/kubecoder — NOT routed through
+# _overlay_volume / HOME_OVERLAY_DIRS.
 ETC_CLAUDE_CODE_VOLUME_NAME = "etc-claude-code"
 ETC_CLAUDE_CODE_MOUNT_PATH = "/etc/claude-code"
 
@@ -308,6 +311,12 @@ _SHARED_TMP_STAGE = "/shared-tmp"
 # The init-container name the composer emits, factored so the reserved-name collision check
 # (a tool name must not shadow it) and the emitting code share one source.
 HOME_SEED_NAME = "home-seed"
+
+# The run-to-completion init that renders the managed policy into ETC_CLAUDE_CODE_VOLUME_NAME, and
+# the worker mode it runs: the SAME binary under another baked symlink (D125), off the worker
+# ImageVolume, with no arguments. The name is reserved against a manifest tool like HOME_SEED_NAME.
+POLICY_RENDER_NAME = "policy-render"
+POLICY_RENDER_BINARY = f"{WORKER_BIN_DIR}/renderpolicy"
 
 # Kubeconfig file-projection (D085): each catalog key the deployment's ``config.kubeconfigs``
 # declares is projected as its own Secret volume (selecting exactly that key) + a subPath
@@ -1425,6 +1434,9 @@ class PodComposer:
         builder = self._image_builder(manifest)
         if builder is not None:
             init_containers.append(self._image_builder_sidecar(builder))
+        # The two run-to-completion inits, after every native sidecar: both have exited before the
+        # dev container starts.
+        init_containers.append(self._policy_render_init(manifest, profile))
         init_containers.append(self._home_seed_init(profile))
         meta = self._meta(naming.pod_name(env_id), env_id)
         # The deployment stamp (D156) — every env pod self-identifies the deployment that composed
@@ -1497,10 +1509,15 @@ class PodComposer:
         The reserved set is *derived* from the names the composer actually emits: the profile's
         dev container name (read via ``.get("name")`` — ``main_container`` is an unvalidated dict
         per ``config.py``, and ``_dev_container`` never sets a name itself, so a name-less profile
-        simply contributes no dev-name entry rather than raising ``KeyError``) plus the home-seed
-        init name. Tool-vs-tool / tool-vs-service collisions are already rejected at the slice-016
-        contract layer, so service-sidecar names are deliberately NOT in this set."""
-        reserved = {name for name in (profile.main_container.get("name"), HOME_SEED_NAME) if name}
+        simply contributes no dev-name entry rather than raising ``KeyError``) plus the two
+        run-to-completion init names. Tool-vs-tool / tool-vs-service collisions are already
+        rejected at the slice-016 contract layer, so service-sidecar names are deliberately NOT in
+        this set."""
+        reserved = {
+            name
+            for name in (profile.main_container.get("name"), HOME_SEED_NAME, POLICY_RENDER_NAME)
+            if name
+        }
         # ``samba`` is a controller-emitted init-container name too (D139), but ONLY when the
         # config block is present (every other samba path is gated the same way — _pod/_service/
         # _volumes). Reserved conditionally so a tool named ``samba`` still composes on deployments
@@ -1651,11 +1668,12 @@ class PodComposer:
         if name is not None:
             env.append({"name": "KUBECODER_ENVIRONMENT_NAME", "value": name})
         # Fleet reach (slice 213): the adapter's endpoint as a plain value and its static bearer by
-        # reference, on the dev container ONLY — Claude runs nowhere else, and no tool or service
-        # sidecar carries either (D136). The bearer is NOT a catalog key: it is the adapter's own
-        # Secret, referenced by name, which resolves because env pods are composed into the
-        # controller's own namespace. OMITTED entirely when the environment gets no fleet reach, so
-        # the registration the worker writes can never reference a variable the pod lacks.
+        # reference. The bearer is on the dev container ONLY — Claude runs nowhere else, and no tool
+        # or service sidecar carries either (D136); the endpoint alone also reaches the
+        # policy-render init (``_policy_render_env``). The bearer is NOT a catalog key: it is the
+        # adapter's own Secret, referenced by name, which resolves because env pods are composed
+        # into the controller's own namespace. OMITTED entirely when the environment gets no fleet
+        # reach, so the registration the worker writes can never reference a variable the pod lacks.
         fleet_adapter = self._fleet_admin(manifest)
         if fleet_adapter is not None:
             env.append({"name": FLEET_ADAPTER_URL_ENV, "value": fleet_adapter.url})
@@ -1727,12 +1745,14 @@ class PodComposer:
             # mount the same volume read-only (_sidecar_parity_mounts, slice 119). No subPath.
             # The volume is in _volumes.
             {"name": RUN_KUBECODER_VOLUME_NAME, "mountPath": RUN_KUBECODER_MOUNT_PATH},
-            # A per-pod writable emptyDir at /etc/claude-code (D137), where the worker renders the
-            # per-env Claude preamble as Claude Code's system-level memory (/etc/claude-code/
-            # CLAUDE.md). /etc is root-owned and the dev container is non-root, so the worker needs
-            # this writable mount. Dev-container-only, writable, no subPath. The volume is in
+            # The managed policy the policy-render init wrote (D137), READ-ONLY: nothing in the dev
+            # container may rewrite the policy its sessions run under. No subPath. The volume is in
             # _volumes.
-            {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "mountPath": ETC_CLAUDE_CODE_MOUNT_PATH},
+            {
+                "name": ETC_CLAUDE_CODE_VOLUME_NAME,
+                "mountPath": ETC_CLAUDE_CODE_MOUNT_PATH,
+                "readOnly": True,
+            },
         ]
         return (
             base
@@ -1885,10 +1905,10 @@ class PodComposer:
             # writable on the dev container (_dev_mounts) and read-only on every tool-parity
             # sidecar (_sidecar_parity_mounts, slice 119).
             {"name": RUN_KUBECODER_VOLUME_NAME, "emptyDir": {}},
-            # A per-pod ephemeral emptyDir where the worker renders the per-env Claude preamble as
-            # Claude Code's system-level memory at /etc/claude-code/CLAUDE.md (D137), mounted at
-            # ETC_CLAUDE_CODE_MOUNT_PATH on the dev container only (see _dev_mounts). Per-pod +
-            # unshared, mirroring run-kubecoder — the preamble is per-env, re-rendered every start.
+            # A per-pod ephemeral emptyDir for the managed policy (D137), mounted at
+            # ETC_CLAUDE_CODE_MOUNT_PATH writable on the policy-render init (_policy_render_init)
+            # and read-only on the dev container (_dev_mounts). Per-pod + unshared, mirroring
+            # run-kubecoder — the policy is per-env.
             {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "emptyDir": {}},
             # Shared per-pod /tmp + /run/user/<uid> scratch (D117/A5), mounted into the dev
             # container AND every tool sidecar (see _shared_runtime_mounts). Plain emptyDirs — no
@@ -2023,6 +2043,51 @@ class PodComposer:
             for entry in _tool_parity_entries(manifest, self._config)
             if entry.shm_size is not None
         ]
+
+    def _policy_render_init(self, manifest: Manifest, profile: ProfileConfig) -> dict[str, Any]:
+        """Render the managed policy into its emptyDir, once per pod start, before the dev
+        container exists (D137).
+
+        A REGULAR init container, never a native sidecar: it has exited when the dev container
+        starts, so the one writable mount of the volume belongs to no running container. It runs
+        the worker's ``renderpolicy`` mode off the worker ImageVolume in the dev container's image,
+        as the pod-level env uid — no ``securityContext`` — under which ``fsGroup`` makes the
+        emptyDir writable. The mode exits 0 whether or not the render succeeded and records the
+        outcome in the volume, where the worker's ``render-claude-md`` step reads it; a pod whose
+        render failed still starts its dev container.
+
+        Its inputs are closed at the ``env-config`` ConfigMap and :meth:`_policy_render_env`: no
+        Secret-backed value, no home stack, no ``/work``."""
+        return {
+            "name": POLICY_RENDER_NAME,
+            "image": profile.main_container["image"],
+            # It runs the dev container's image, so it pulls it under the same declared policy.
+            **(
+                {"imagePullPolicy": profile.main_container["imagePullPolicy"]}
+                if "imagePullPolicy" in profile.main_container
+                else {}
+            ),
+            "command": [POLICY_RENDER_BINARY],
+            "env": self._policy_render_env(manifest),
+            "volumeMounts": [
+                {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_BIN_DIR, "readOnly": True},
+                {"name": "env-config", "mountPath": "/etc/kubecoder", "readOnly": True},
+                {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "mountPath": ETC_CLAUDE_CODE_MOUNT_PATH},
+            ],
+        }
+
+    def _policy_render_env(self, manifest: Manifest) -> list[dict[str, Any]]:
+        """The pod variables the render reads, each the value the dev container carries under the
+        same name: the manual's address and, in an environment with fleet reach, the adapter's
+        endpoint — which the render writes into the registration. The adapter's bearer is not
+        among them: the registration names its variable, and only ``claude`` expands it."""
+        env: list[dict[str, Any]] = [
+            {"name": "KUBECODER_MANUAL_URL", "value": self._config.manual_url},
+        ]
+        fleet_adapter = self._fleet_admin(manifest)
+        if fleet_adapter is not None:
+            env.append({"name": FLEET_ADAPTER_URL_ENV, "value": fleet_adapter.url})
+        return env
 
     def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
         """Seed the three shell dotfiles from the **image's** home into the shared home once

@@ -38,6 +38,8 @@ from kubecoder_controller.podcomposer import (
     HOME_SEED_NAME,
     IMAGE_BUILDER_CONTAINER_NAME,
     IMAGE_BUILDER_SOCKET_ENV_VAR,
+    POLICY_RENDER_BINARY,
+    POLICY_RENDER_NAME,
     RUN_USER_VOLUME,
     SECRET_FILES_VOLUME_NAME,
     SHARED_TMP_VOLUME,
@@ -719,13 +721,19 @@ def test_home_seed_sets_the_sticky_bit_on_shared_tmp() -> None:
     assert "/run/user" not in script
 
 
-def test_home_seed_stays_the_only_init_the_composer_adds() -> None:
-    # Slice 191 (R1): the sticky bit costs no extra init container and does not rename the one that
-    # sets it — the reserved name a manifest tool must not shadow is still exactly `home-seed`.
-    init_names = [c["name"] for c in _compose().pod["spec"]["initContainers"]]
-    assert set(init_names) == {"minio", "postgres", "home-seed"}
-    assert init_names[-1] == "home-seed"
+def test_the_composer_adds_two_run_to_completion_inits_policy_render_then_home_seed() -> None:
+    # The composer's own inits are the policy render and, last, the home seed (whose sticky bit
+    # costs no init of its own — slice 191). They are the pod's only REGULAR init containers, at
+    # the tail: every other init is a native sidecar, and both have exited before the dev container
+    # starts. Their names are the two a manifest tool must not shadow.
+    inits = _compose().pod["spec"]["initContainers"]
+    init_names = [c["name"] for c in inits]
+    assert set(init_names) == {"minio", "postgres", "policy-render", "home-seed"}
+    assert init_names[-2:] == ["policy-render", "home-seed"]
+    regular = [c["name"] for c in inits if "restartPolicy" not in c]
+    assert regular == ["policy-render", "home-seed"]
     assert HOME_SEED_NAME == "home-seed"
+    assert POLICY_RENDER_NAME == "policy-render"
 
 
 def test_dev_container_env_and_mounts() -> None:
@@ -860,45 +868,122 @@ def test_run_kubecoder_scope_dev_writable_parity_read_only_others_absent() -> No
         mounts = [m for m in init.get("volumeMounts", []) if m["name"] == "run-kubecoder"]
         if init["name"] == "esp-idf":  # the tool-parity sidecar
             assert [m["readOnly"] for m in mounts] == [True]
-        else:  # minio / postgres / home-seed
+        else:  # minio / postgres / policy-render / home-seed
             assert mounts == [], init["name"]
     for container in pod["spec"]["containers"][1:]:
         assert all(m["name"] != "run-kubecoder" for m in container.get("volumeMounts", []))
 
 
-# --- slice 068 (D137): per-pod writable /etc/claude-code emptyDir + dev-container mount -------
+# --- D137: the managed policy's per-pod emptyDir — rendered by an init, read-only to the agent --
+
+
+def _policy_mounts(container: dict) -> list[dict]:
+    return [m for m in container.get("volumeMounts", []) if m["name"] == "etc-claude-code"]
 
 
 def test_etc_claude_code_volume_is_emptydir() -> None:
-    # A volume named 'etc-claude-code' is a per-pod emptyDir (so the worker can render the per-env
-    # Claude preamble at /etc/claude-code/CLAUDE.md despite the dev container being non-root and
-    # /etc being root-owned); it is unshared per-pod, never a hostPath.
+    # A volume named 'etc-claude-code' is a per-pod emptyDir, which the pod's fsGroup makes
+    # writable to the env uid the render runs as; it is unshared per-pod, never a hostPath.
     pod = _compose().pod
     vols = {v["name"]: v for v in pod["spec"]["volumes"]}
-    assert vols["etc-claude-code"]["emptyDir"] == {}
-    assert "hostPath" not in vols["etc-claude-code"]
+    assert vols["etc-claude-code"] == {"name": "etc-claude-code", "emptyDir": {}}
 
 
-def test_etc_claude_code_mounted_on_dev_container_at_fixed_path() -> None:
-    # The dev container mounts 'etc-claude-code' at the fixed literal /etc/claude-code — writable
-    # (no readOnly), no subPath.
-    pod = _compose().pod
-    dev = pod["spec"]["containers"][0]
-    mount = next(m for m in dev["volumeMounts"] if m["name"] == "etc-claude-code")
-    assert mount == {"name": "etc-claude-code", "mountPath": "/etc/claude-code"}
-    assert "readOnly" not in mount  # writable
-    assert "subPath" not in mount
+def test_etc_claude_code_mounted_read_only_on_dev_container_at_fixed_path() -> None:
+    # The dev container mounts 'etc-claude-code' at the fixed literal /etc/claude-code, READ-ONLY
+    # and whole (no subPath): nothing the agent runs can rewrite its own managed policy.
+    dev = _compose().pod["spec"]["containers"][0]
+    assert _policy_mounts(dev) == [
+        {"name": "etc-claude-code", "mountPath": "/etc/claude-code", "readOnly": True}
+    ]
 
 
-def test_etc_claude_code_mounted_only_on_dev_container() -> None:
-    # /etc/claude-code is the dev container's only — no init/service/tool sidecar mounts it.
-    pod = _compose().pod
-    dev = pod["spec"]["containers"][0]
-    assert any(m["name"] == "etc-claude-code" for m in dev["volumeMounts"])
-    for container in pod["spec"].get("initContainers", []):
-        assert all(m["name"] != "etc-claude-code" for m in container.get("volumeMounts", []))
-    for container in pod["spec"]["containers"][1:]:
-        assert all(m["name"] != "etc-claude-code" for m in container.get("volumeMounts", []))
+def test_etc_claude_code_is_writable_in_the_policy_render_init_alone() -> None:
+    # Across the full spread — services, both tool flavours, samba, the image builder — exactly two
+    # containers mount the volume: the policy-render init writable, the dev container read-only.
+    # The writable mount belongs to a REGULAR init, which has exited when the dev container starts;
+    # no container that keeps running, a native sidecar included, holds one, because the pod shares
+    # its process namespace and a running container's filesystem is reachable through /proc.
+    composed = _compose_pull_policy_spread(SAMPLE_CONFIG)
+    spec = composed.pod["spec"]
+    assert spec["shareProcessNamespace"] is True
+    dev_name = spec["containers"][0]["name"]
+    carriers = {
+        c["name"]: _policy_mounts(c) for c in _all_containers(composed) if _policy_mounts(c)
+    }
+    assert carriers == {
+        POLICY_RENDER_NAME: [{"name": "etc-claude-code", "mountPath": "/etc/claude-code"}],
+        dev_name: [{"name": "etc-claude-code", "mountPath": "/etc/claude-code", "readOnly": True}],
+    }
+    assert "restartPolicy" not in _sidecar(composed, POLICY_RENDER_NAME)
+    assert {c["name"] for c in _all_containers(composed)} >= _PULL_POLICY_SPREAD  # not vacuous
+
+
+def test_policy_render_init_runs_the_render_as_the_env_uid_on_its_inputs_alone() -> None:
+    # The whole container, so anything it gains fails here: the worker's `renderpolicy` mode off
+    # the read-only worker ImageVolume, with no arguments, in the dev container's image; no
+    # securityContext, so it runs as the pod-level env uid; the env-config ConfigMap and the
+    # manual's address as its only inputs — no Secret-backed value, no home, no /work — and the
+    # policy volume as its one writable mount. SAMPLE_MANIFEST declares secrets and a GitHub grant,
+    # none of which reach it.
+    composed = _compose()
+    dev = composed.pod["spec"]["containers"][0]
+    assert _sidecar(composed, POLICY_RENDER_NAME) == {
+        "name": "policy-render",
+        "image": dev["image"],
+        "command": ["/opt/kubecoder/bin/renderpolicy"],
+        "env": [_dev_env_map(composed)["KUBECODER_MANUAL_URL"]],
+        "volumeMounts": [
+            {"name": "worker", "mountPath": "/opt/kubecoder/bin", "readOnly": True},
+            {"name": "env-config", "mountPath": "/etc/kubecoder", "readOnly": True},
+            {"name": "etc-claude-code", "mountPath": "/etc/claude-code"},
+        ],
+    }
+    assert SAMPLE_MANIFEST["secrets"]  # the premise: there was something to withhold
+    assert composed.pod["spec"]["securityContext"]["runAsUser"] == 1000
+
+
+def test_policy_render_init_is_the_same_whatever_else_the_pod_composes() -> None:
+    # Secrets, secretFiles, kubeconfigs, tools, samba and the image builder change nothing about
+    # it: the container the full spread and a secretFiles pod carry is the plain pod's.
+    plain = _sidecar(_compose(), POLICY_RENDER_NAME)
+    assert _sidecar(_compose_pull_policy_spread(SAMPLE_CONFIG), POLICY_RENDER_NAME) == plain
+    assert _sidecar(_compose_secret_files(), POLICY_RENDER_NAME) == plain
+
+
+def test_worker_image_ships_the_render_mode_the_init_runs() -> None:
+    # The init's command and the ship image's link are one contract across two files: the mode is
+    # selected by argv[0]'s basename, so the path must be a link the Dockerfile bakes at the root
+    # the ImageVolume mounts.
+    assert f"{WORKER_BIN_DIR}/renderpolicy" == POLICY_RENDER_BINARY
+    links = set(re.findall(r"ln -s worker (\S+)", _WORKER_DOCKERFILE.read_text()))
+    assert Path(POLICY_RENDER_BINARY).name in links
+
+
+def test_exactly_three_composed_containers_override_the_uid_to_root() -> None:
+    # The home-seed init, samba and the image builder; the policy-render init is not a fourth.
+    composed = _compose_pull_policy_spread(SAMPLE_CONFIG)
+    root = {
+        c["name"]
+        for c in _all_containers(composed)
+        if (c.get("securityContext") or {}).get("runAsUser") == 0
+    }
+    assert root == {HOME_SEED_NAME, "samba", IMAGE_BUILDER_CONTAINER_NAME}
+    assert "securityContext" not in _sidecar(composed, POLICY_RENDER_NAME)
+
+
+def test_the_recovery_pod_renders_its_policy_like_any_other() -> None:
+    # The floor is a pod the composer builds, so it carries the same init and the same read-only
+    # mount: a recovery env's sessions run under a rendered policy too.
+    recovery = _compose_recovery()
+    assert _sidecar(recovery, POLICY_RENDER_NAME) == _sidecar(_compose(), POLICY_RENDER_NAME)
+    assert [c["name"] for c in recovery.pod["spec"]["initContainers"]] == [
+        POLICY_RENDER_NAME,
+        HOME_SEED_NAME,
+    ]
+    assert _policy_mounts(recovery.pod["spec"]["containers"][0]) == [
+        {"name": "etc-claude-code", "mountPath": "/etc/claude-code", "readOnly": True}
+    ]
 
 
 def test_kubecoder_status_file_env_var_removed() -> None:
@@ -2358,7 +2443,7 @@ def test_shared_runtime_scope_is_dev_and_tools_plus_the_moding_init() -> None:
         seen.add(init["name"])
         expected = {SHARED_TMP_VOLUME} if init["name"] == HOME_SEED_NAME else set()
         assert names & _SHARED_RUNTIME_MOUNTS == expected, init["name"]
-    assert seen == {"minio", "postgres", HOME_SEED_NAME}  # not vacuous
+    assert seen == {"minio", "postgres", POLICY_RENDER_NAME, HOME_SEED_NAME}  # not vacuous
     for container in pod["spec"]["containers"][1:]:
         names = {m["name"] for m in container.get("volumeMounts", [])}
         assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS), container["name"]
@@ -2658,7 +2743,7 @@ def test_no_tools_manifest_still_gets_parity_uplift() -> None:
     assert mounts[RUN_USER_VOLUME] == "/run/user/1000"
     assert composed.pod["spec"]["shareProcessNamespace"] is True
     init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
-    assert init_names == {"minio", "postgres", "home-seed"}  # no tool sidecars
+    assert init_names == {"minio", "postgres", "policy-render", "home-seed"}  # no tool sidecars
 
 
 def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
@@ -2827,12 +2912,13 @@ def test_a_toolchain_named_like_a_reserved_container_refuses_whether_or_not_it_r
         _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "home-seed"}]})
 
 
-def test_toolchain_reserved_name_collision_rejected() -> None:
+@pytest.mark.parametrize("reserved", ["home-seed", "policy-render"])
+def test_toolchain_reserved_name_collision_rejected(reserved: str) -> None:
     # TS-POD-08 (CT-04): a selector whose effective name (use) equals a reserved controller-emitted
     # container name is rejected via _reject_reserved_tool_names (walking effective names). Add a
-    # 'home-seed' toolchain to the catalog so the selector resolves but the name collides.
+    # toolchain of that name to the catalog so the selector resolves but the name collides.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    config_dict["toolchains"]["home-seed"] = {
+    config_dict["toolchains"][reserved] = {
         "container": {
             "image": "registry:5000/x:latest",
             "command": ["sleep", "infinity"],
@@ -2841,9 +2927,9 @@ def test_toolchain_reserved_name_collision_rejected() -> None:
     }
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest(
-            {**SAMPLE_MANIFEST, "tools": [{"use": "home-seed"}]}, config_dict=config_dict
+            {**SAMPLE_MANIFEST, "tools": [{"use": reserved}]}, config_dict=config_dict
         )
-    assert "home-seed" in str(exc.value)
+    assert reserved in str(exc.value)
 
 
 def test_manifest_vs_toolchain_derived_name_collision_rejected() -> None:
@@ -2948,10 +3034,11 @@ def test_service_port_names_no_false_positive_on_clean_manifest() -> None:
     assert len(names) == len(set(names))  # all unique → no false positive
 
 
-@pytest.mark.parametrize("reserved", ["dev", "home-seed"])
+@pytest.mark.parametrize("reserved", ["dev", "home-seed", "policy-render"])
 def test_tool_name_collision_rejected(reserved: str) -> None:
     # CT-05/TS-04-01: a tool named after a controller-emitted container (the dev container name
-    # 'dev' or the home-seed init) is rejected as a manifest validation error from compose().
+    # 'dev', the home-seed init or the policy-render init) is rejected as a manifest validation
+    # error from compose().
     # 'worker-app' is no longer reserved (the worker-staging init is gone — D121).
     tool = {**_TOOL, "name": reserved}
     with pytest.raises(ManifestInvalid):
@@ -3040,10 +3127,11 @@ def test_dev_container_carries_no_pod_name() -> None:
 
 def test_no_tools_adds_no_extra_containers() -> None:
     # RE-01/TS-03-02: an env with no tools composes its dev container and adds no tool containers
-    # beyond the service sidecars / home-seed (the worker-staging init is gone — D121).
+    # beyond the service sidecars and the composer's two inits (the worker-staging init is gone —
+    # D121).
     pod = _compose().pod  # SAMPLE_MANIFEST declares no tools
     init_names = {c["name"] for c in pod["spec"]["initContainers"]}
-    assert init_names == {"minio", "postgres", "home-seed"}
+    assert init_names == {"minio", "postgres", "policy-render", "home-seed"}
 
 
 # --- slice 012: kubeconfig file-projection + two-level grant resolution (D085) ----------
@@ -3512,13 +3600,13 @@ def test_samba_sidecar_resources_from_config_with_zeroed_request() -> None:
     }
 
 
-def test_samba_appended_before_home_seed() -> None:
+def test_samba_appended_before_the_run_to_completion_inits() -> None:
     # TS-02-07 (CT-01): samba is appended AFTER the service/tool sidecars and immediately BEFORE
-    # home-seed, which stays the last init container. SAMPLE_MANIFEST selects minio + postgres.
+    # the two run-to-completion inits, home-seed staying the last init container. SAMPLE_MANIFEST
+    # selects minio + postgres.
     init_names = [c["name"] for c in _compose_samba().pod["spec"]["initContainers"]]
-    assert init_names[-1] == "home-seed"
-    assert init_names[-2] == "samba"
-    assert set(init_names) == {"minio", "postgres", "samba", "home-seed"}
+    assert init_names[-3:] == ["samba", "policy-render", "home-seed"]
+    assert set(init_names) == {"minio", "postgres", "samba", "policy-render", "home-seed"}
     assert init_names.index("samba") > init_names.index("minio")
     assert init_names.index("samba") > init_names.index("postgres")
 
@@ -3600,7 +3688,7 @@ def test_no_samba_when_absent() -> None:
     composed = _compose()
     init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
     assert "samba" not in init_names
-    assert init_names == {"minio", "postgres", "home-seed"}
+    assert init_names == {"minio", "postgres", "policy-render", "home-seed"}
     port_names = {p["name"] for p in composed.service["spec"]["ports"]}
     assert "samba" not in port_names
     vol_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
@@ -3752,12 +3840,18 @@ def test_image_builder_resources_from_config_with_zeroed_request() -> None:
     }
 
 
-def test_image_builder_appended_before_home_seed() -> None:
-    # home-seed stays the last init container; the builder lands after the service/tool sidecars.
+def test_image_builder_appended_before_the_run_to_completion_inits() -> None:
+    # home-seed stays the last init container, the policy render ahead of it; the builder lands
+    # after the service/tool sidecars.
     init_names = [c["name"] for c in _compose_builder().pod["spec"]["initContainers"]]
-    assert init_names[-1] == "home-seed"
-    assert init_names[-2] == IMAGE_BUILDER_CONTAINER_NAME
-    assert set(init_names) == {"minio", "postgres", IMAGE_BUILDER_CONTAINER_NAME, "home-seed"}
+    assert init_names[-3:] == [IMAGE_BUILDER_CONTAINER_NAME, "policy-render", "home-seed"]
+    assert set(init_names) == {
+        "minio",
+        "postgres",
+        IMAGE_BUILDER_CONTAINER_NAME,
+        "policy-render",
+        "home-seed",
+    }
 
 
 @pytest.mark.parametrize(
@@ -4620,14 +4714,15 @@ def test_resolving_the_catalog_reads_keys_and_never_values() -> None:
 #     No container or ImageVolume the controller composes carries a pull policy of its choosing,
 #     save the ``Always`` on a facility reference the bring-up found no digest for (the next
 #     section; these compose with no resolution). A catalog entry's declared ``imagePullPolicy``
-#     reaches its container unchanged, and the home-seed init follows its profile's
-#     ``mainContainer``; anything else is left to Kubernetes' tag-based default.
+#     reaches its container unchanged, and the home-seed and policy-render inits follow their
+#     profile's ``mainContainer``; anything else is left to Kubernetes' tag-based default.
 
-# Every container and init container of the full spread below: the three built FROM SCRATCH
-# (home-seed, samba, kaniko), the raw-dict passthroughs (dev, a toolchain, both services) and an
-# author-supplied inline tool.
+# Every container and init container of the full spread below: the four built FROM SCRATCH
+# (policy-render, home-seed, samba, kaniko), the raw-dict passthroughs (dev, a toolchain, both
+# services) and an author-supplied inline tool.
 _PULL_POLICY_SPREAD = {
     "dev",
+    "policy-render",
     "home-seed",
     "samba",
     "kaniko",
@@ -4681,8 +4776,8 @@ def test_no_composed_container_or_image_volume_carries_a_pull_policy() -> None:
 def test_declared_pull_policy_reaches_its_container_unchanged() -> None:
     # Each catalog entry declares a DIFFERENT policy, so a container carrying the right one proves
     # passthrough of its own entry's declaration, not a constant the composer writes. The home-seed
-    # init runs the profile's image and follows the profile's declaration; minio declares none and
-    # gets none; the from-scratch sidecars have no raw dict and carry none.
+    # and policy-render inits run the profile's image and follow the profile's declaration; minio
+    # declares none and gets none; the from-scratch sidecars have no raw dict and carry none.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["profiles"]["claude-dev"]["mainContainer"]["imagePullPolicy"] = "Never"
     config_dict["services"]["postgres"]["container"]["imagePullPolicy"] = "Always"
@@ -4690,25 +4785,27 @@ def test_declared_pull_policy_reaches_its_container_unchanged() -> None:
     composed = _compose_pull_policy_spread(config_dict)
     assert composed.pod["spec"]["containers"][0]["imagePullPolicy"] == "Never"  # dev
     assert _sidecar(composed, "home-seed")["imagePullPolicy"] == "Never"
+    assert _sidecar(composed, "policy-render")["imagePullPolicy"] == "Never"
     assert _sidecar(composed, "postgres")["imagePullPolicy"] == "Always"
     assert _sidecar(composed, "esp-idf")["imagePullPolicy"] == "IfNotPresent"
     for name in ("minio", "samba", "kaniko", "esp-idf-tool"):
         assert "imagePullPolicy" not in _sidecar(composed, name), name
 
 
+@pytest.mark.parametrize("init_name", ["home-seed", "policy-render"])
 @pytest.mark.parametrize("policy", [None, "Always", "IfNotPresent"])
-def test_home_seed_init_pulls_as_its_profile_declares(policy) -> None:
-    # The home-seed init copies its image out of the profile's ``mainContainer``, and its pull
-    # policy with it — present exactly when the profile declares one, and then the same value the
-    # dev container carries.
+def test_a_run_to_completion_init_pulls_as_its_profile_declares(policy, init_name) -> None:
+    # Each of the composer's two inits copies its image out of the profile's ``mainContainer``, and
+    # its pull policy with it — present exactly when the profile declares one, and then the same
+    # value the dev container carries.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     if policy is not None:
         config_dict["profiles"]["claude-dev"]["mainContainer"]["imagePullPolicy"] = policy
     composed = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
-    seed = _sidecar(composed, "home-seed")
+    init = _sidecar(composed, init_name)
     dev = composed.pod["spec"]["containers"][0]
-    assert seed["image"] == dev["image"]
-    assert seed.get("imagePullPolicy") == dev.get("imagePullPolicy") == policy
+    assert init["image"] == dev["image"]
+    assert init.get("imagePullPolicy") == dev.get("imagePullPolicy") == policy
 
 
 def test_inline_manifest_tool_gets_no_pull_policy() -> None:
@@ -4729,6 +4826,7 @@ _ESP_IDF_IMAGE = SAMPLE_CONFIG["toolchains"]["esp-idf"]["container"]["image"]
 # The spread's facility references by the container that runs each; the local-home volume's apart.
 _SPREAD_FACILITY_BY_CONTAINER = {
     "dev": _DEV_IMAGE,
+    POLICY_RENDER_NAME: _DEV_IMAGE,
     HOME_SEED_NAME: _DEV_IMAGE,
     "postgres": SAMPLE_CONFIG["services"]["postgres"]["container"]["image"],
     "minio": SAMPLE_CONFIG["services"]["minio"]["container"]["image"],
@@ -4786,8 +4884,9 @@ def test_resolved_facility_images_compose_at_their_digests() -> None:
     for name, ref in _SPREAD_FACILITY_BY_CONTAINER.items():
         assert containers[name]["image"] == _at_digest(ref), name
         assert "imagePullPolicy" not in containers[name], name
-    # The dev container and the home-seed init run one digest.
+    # The dev container and the two inits that run its image run one digest.
     assert containers["dev"]["image"] == containers[HOME_SEED_NAME]["image"]
+    assert containers["dev"]["image"] == containers[POLICY_RENDER_NAME]["image"]
     volumes = _image_volumes(composed)
     assert volumes["home-local"] == {"reference": _at_digest(_LOCAL_HOME_IMAGE)}
     # The app's pins and the author's inline tool are composed as written.
@@ -5529,9 +5628,23 @@ def test_fleet_reach_is_the_dev_containers_alone() -> None:
     )
     fleet_vars = {FLEET_ADAPTER_URL_ENV, FLEET_ADAPTER_TOKEN_ENV_VAR}
     assert fleet_vars <= set(_dev_env_names(composed))
-    for name in ("esp-idf-tool", "esp-idf", "minio", "postgres"):
+    for name in ("esp-idf-tool", "esp-idf", "minio", "postgres", HOME_SEED_NAME):
         env_names = {e["name"] for e in _sidecar(composed, name).get("env", [])}
         assert env_names.isdisjoint(fleet_vars), name
+
+
+def test_fleet_reach_hands_the_policy_render_the_endpoint_and_never_the_bearer() -> None:
+    # The render writes the endpoint into the registration, so it gets the dev container's own
+    # entry for it, after the manual's address; the registration only NAMES the bearer's variable,
+    # so the init carries no Secret-backed value at all.
+    composed = _compose_fleet()
+    dev_env = _dev_env_map(composed)
+    render = _sidecar(composed, POLICY_RENDER_NAME)
+    assert render["env"] == [dev_env["KUBECODER_MANUAL_URL"], dev_env[FLEET_ADAPTER_URL_ENV]]
+    assert all(set(entry) == {"name", "value"} for entry in render["env"])
+    assert "envFrom" not in render
+    # ...and that is the whole difference from an environment without fleet reach.
+    assert {**render, "env": render["env"][:1]} == _sidecar(_compose(), POLICY_RENDER_NAME)
 
 
 def test_fleet_admin_worker_flag_follows_the_composed_variables() -> None:
@@ -5563,6 +5676,8 @@ def test_no_fleet_reach_unless_both_halves_are_present(manifest_dict, fleet_adap
     composed = _compose_manifest(manifest_dict, fleet_adapter=fleet_adapter)
     assert FLEET_ADAPTER_URL_ENV not in _dev_env_names(composed), why
     assert FLEET_ADAPTER_TOKEN_ENV_VAR not in _dev_env_names(composed), why
+    render_env = {e["name"] for e in _sidecar(composed, POLICY_RENDER_NAME)["env"]}
+    assert render_env == {"KUBECODER_MANUAL_URL"}, why
     assert json.loads(composed.config_map["data"]["env.json"]).get("fleetAdmin") is not True, why
 
 
@@ -5863,7 +5978,7 @@ def test_secret_files_are_one_catalog_secret_volume_at_mode_0440() -> None:
 def test_secret_files_reach_the_dev_container_and_every_tool_sidecar_only() -> None:
     # V08/V10: the whole directory, read-only, with no subPath (a rotated key reaches the running
     # pod), on the dev container and both tool-parity flavours — and on no catalog service, samba,
-    # image builder or home-seed, all of which this pod composes.
+    # image builder, policy-render or home-seed, all of which this pod composes.
     composed = _compose_secret_files()
     dev_name = composed.pod["spec"]["containers"][0]["name"]
     expected = {"name": SECRET_FILES_VOLUME_NAME, "mountPath": "/run/secrets", "readOnly": True}
@@ -5881,6 +5996,7 @@ def test_secret_files_reach_the_dev_container_and_every_tool_sidecar_only() -> N
         "postgres",
         "samba",
         IMAGE_BUILDER_CONTAINER_NAME,
+        POLICY_RENDER_NAME,
         HOME_SEED_NAME,
     }
 
@@ -5976,13 +6092,20 @@ def _env_json(composed) -> dict:
 def test_the_sandbox_profile_is_stamped_on_the_dev_container_and_cexec_targets_only() -> None:
     # V11: the dev container and every daemon-bearing sidecar — the containers a box is built in —
     # carry the Localhost profile; the services, samba, the image builder and the run-to-completion
-    # init run their own workloads and carry none, and the pod level stays the uid triple.
+    # inits run their own workloads and carry none, and the pod level stays the uid triple.
     composed = _compose_sandbox_spread()
     dev_name = composed.pod["spec"]["containers"][0]["name"]
     assert _app_armor_carriers(composed) == dict.fromkeys((dev_name, *_CEXEC_TOOLS), _SANDBOX_STAMP)
     assert set(_activation_map(composed)) == set(_CEXEC_TOOLS)
     others = {c["name"] for c in _all_containers(composed)} - {dev_name, *_CEXEC_TOOLS}
-    assert others == {"minio", "postgres", "samba", IMAGE_BUILDER_CONTAINER_NAME, HOME_SEED_NAME}
+    assert others == {
+        "minio",
+        "postgres",
+        "samba",
+        IMAGE_BUILDER_CONTAINER_NAME,
+        POLICY_RENDER_NAME,
+        HOME_SEED_NAME,
+    }
     assert "appArmorProfile" not in composed.pod["spec"]["securityContext"]
 
 

@@ -18,8 +18,9 @@ import (
 
 // URLEnvVar and TokenEnvVar are the pod variables the controller projects onto the dev container of
 // a granted environment: the adapter's in-cluster endpoint as a plain value, its static bearer from
-// a secretKeyRef (docs/api/worker-api.md). Both are set exactly when `env.json`'s `fleetAdmin` is
-// true. The controller spells them at podcomposer.FLEET_ADAPTER_TOKEN_ENV_VAR and
+// a secretKeyRef (docs/api/worker-api.md). The endpoint alone also reaches the init container that
+// runs the policy render, which writes the registration. Both are set exactly when `env.json`'s
+// `fleetAdmin` is true. The controller spells them at podcomposer.FLEET_ADAPTER_TOKEN_ENV_VAR and
 // config.FLEET_ADAPTER_URL_ENV; no test on either side of the repo boundary compares the two ends,
 // so a divergence here is green on both gates and shows up only as a session with no adapter tools.
 const (

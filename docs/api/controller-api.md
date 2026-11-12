@@ -606,9 +606,10 @@ connect is the whole recovery path, since there is **no event store and no repla
 ### `GET /environments/{envId}/image-drift` — containers running an older image than their tag
 `200` → `{stale: [{container, image}], unchecked: [container]}`. The env's live pod is compared,
 container by container, with the registry as it stands at the call: each container composed at a
-digest (D274) — the dev container and its home-seed init, the services, the toolchains and samba —
-is looked up by the tag its catalog entry wrote, and lands in `stale` when that tag now resolves to
-another digest. `image` is that catalog reference, repository and tag, never a digest. A container
+digest (D274) — the dev container and the two inits that run its image, home-seed and
+policy-render, the services, the toolchains and samba — is looked up by the tag its catalog entry
+wrote, and lands in `stale` when that tag now resolves to another digest. `image` is that catalog
+reference, repository and tag, never a digest. A container
 whose tag got no answer is in `unchecked` — no answer is no verdict — and the lookups share the
 bring-up's 5 s budget, so an unreachable registry costs a call about that much and leaves every
 container unchecked. A container composed as written, or from a registry the controller does not
