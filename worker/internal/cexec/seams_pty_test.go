@@ -282,6 +282,29 @@ func TestAttachTerminalDaemonKilledUnderARunningCommandIsAConnectionLost(t *test
 	}
 }
 
+// The other side of that split on the terminal transport: a socket nothing ever serves is a tool never
+// reached, not a connection lost. 125, the never-reached line carrying the dial's own error, and none
+// of the lost line's words.
+func TestAttachTerminalUnservedSocketIsATransportFailure(t *testing.T) {
+	shrinkDialRetry(t, 200*time.Millisecond)
+	redirectTerminal(t)
+	d, errb := realDeps(t, filepath.Join(t.TempDir(), "nobody-home.sock"), attachExec)
+	d.Term = detectTerm
+
+	if code := Run(d, []string{"tool", "true"}); code != exitTransport {
+		t.Fatalf("Run = %d, want %d (stderr %q)", code, exitTransport, errb.String())
+	}
+	if !strings.Contains(errb.String(), "could not reach the") || !strings.Contains(errb.String(), "kc env describe") {
+		t.Errorf("stderr = %q, want the transport distinguisher line, framed as an environment fault", errb.String())
+	}
+	if strings.Contains(errb.String(), "was lost") {
+		t.Errorf("stderr = %q, a tool never reached must not read as a connection lost under a running command", errb.String())
+	}
+	if !strings.Contains(errb.String(), "connect: no such file or directory") {
+		t.Errorf("stderr = %q, want the dial's own error in the transport line", errb.String())
+	}
+}
+
 // The interactive command's own dial rides out the wait too: a sidecar that binds only once the
 // probe's window is spent still gets the session, after the probe's warning.
 func TestAttachTerminalRidesOutASidecarThePreflightGaveUpOn(t *testing.T) {
