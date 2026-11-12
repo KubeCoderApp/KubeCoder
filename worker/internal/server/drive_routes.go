@@ -237,7 +237,8 @@ func responseSSE(rt *runtime.Runtime) http.HandlerFunc {
 }
 
 // writeStreamEvent frames one runtime.StreamEvent as an SSE block: a `raw` frame as
-// `event: raw\nid: <offset>\ndata: <line>\n\n`, the line as it is; every other kind as
+// `event: raw\nid: <offset>\ndata: <line>\n\n`, the line as it is, a tagged one with `tag: <tag>\n`
+// between its `id:` and its `data:`; every other kind as
 // `event: <type>\ndata: <json>\n\n`, marshaling the Task-01 contract payload exactly as notify.go
 // frames its forward. It returns false only on a write error (the client is gone → end the stream);
 // a marshal error skips the one frame and keeps the stream (a background-loop swallow, per
@@ -247,7 +248,11 @@ func writeStreamEvent(w http.ResponseWriter, ev runtime.StreamEvent) bool {
 	var payload any
 	switch ev.Kind {
 	case runtime.StreamEventRaw:
-		if _, err := fmt.Fprintf(w, "event: raw\nid: %d\ndata: %s\n\n", ev.Raw.Offset, ev.Raw.Line); err != nil {
+		tag := ""
+		if ev.Raw.Tag != "" {
+			tag = "tag: " + ev.Raw.Tag + "\n"
+		}
+		if _, err := fmt.Fprintf(w, "event: raw\nid: %d\n%sdata: %s\n\n", ev.Raw.Offset, tag, ev.Raw.Line); err != nil {
 			slog.Error("write response stream event", "error", err)
 			return false
 		}

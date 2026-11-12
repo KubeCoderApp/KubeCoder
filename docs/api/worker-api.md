@@ -492,17 +492,23 @@ model, save a `raw` frame's:
   known to answer the nudge, and one whose whole text is `WAITING` once a nudge has been written.
   `offset` is the log's byte offset after the frame's line, as for a `log` frame, so a reconnect at
   it resumes exactly.
-- `event: raw` → in the raw format, one line of the raw file, `id:` and `data:` but no JSON model:
+- `event: raw` → in the raw format, one line of the raw file, `id:` and `data:` — and on one line
+  `tag:`, below — but no JSON model:
   `event: raw\nid: 12345\ndata: <line>\n\n`. `data:` is the line exactly as `claude` printed it to
   stdout — a stream-json event, the partial-message `stream_event` lines among them (a headless
   turn runs with `--include-partial-messages`), or a blank or non-JSON line it printed there. `id:`
   is the raw file's **byte offset after that line**; a reconnecting client passes its last-seen `id:`
   back as `?offset=M` to resume exactly (no `Last-Event-ID` header is read). The raw file holds every
   line the session's turns printed, in order, less the main thread's lines of the turn known to
-  answer the worker's nudge — from that turn's first line through its `result` line — of which it
-  keeps `claude`'s task-status `system` notices and a sub-agent's own lines (`parent_tool_use_id`
-  set). Neither a sent message nor the nudge is a line of it: `claude` does not run with
-  `--replay-user-messages`. No frame carries a turn number.
+  answer the worker's nudge, from that turn's first line up to its `result` line. Of those it keeps
+  `claude`'s task-status `system` notices and a sub-agent's own lines (`parent_tool_use_id` set).
+  The turn's `result` line is kept too — it carries the run's cumulative `modelUsage` and
+  `total_cost_usd` — and its frame, alone among `raw` frames, carries a `tag:` field between its
+  `id:` and its `data:`: `event: raw\nid: 12345\ntag: nudge\ndata: <line>\n\n`. The tag marks the
+  line as the worker's own exchange with the session, for a client to hide; it is on the frame
+  live and on every replay, and is no part of the line or of the raw file, so `id:` offsets count
+  `claude`'s bytes alone. Neither a sent message nor the nudge is a line of the raw file: `claude`
+  does not run with `--replay-user-messages`. No frame carries a turn number.
 - `event: result` → a terminal **result event** `{ "turn": 3, "result": "…", "isError": false,
   "interrupted": false }` — the monotonic turn number (output-side freshness) and the turn outcome;
   `result` is the turn's whole text, every result the turn produced joined in order, blank-line

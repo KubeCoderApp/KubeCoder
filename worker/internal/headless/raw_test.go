@@ -17,7 +17,7 @@ import (
 
 // Slice 247 P2: beside its condensed log, each session keeps a raw file — every line the turns'
 // processes print to stdout, in the order the engine reads them, less the main thread's lines of the
-// nudge's own turn — with a byte size of its own.
+// nudge's own turn short of its `result` — with a byte size of its own.
 
 // rawPath is the session's raw file.
 func rawPath(name string) string { return filepath.Join(session.HeadlessLogDir(), name+".raw") }
@@ -154,9 +154,9 @@ func nudgeTurnSpan(t *testing.T, rest []string) (from, through int) {
 	return 0, firstResultAt(t, rest)
 }
 
-// V09 against the WAITING capture: the nudge's turn leaves nothing in the raw file — its init, its
-// partial messages, the WAITING text and its result — and the delivery turn after it is there whole.
-func TestRawFileLeavesOutANudgeTurnAnsweredWaiting(t *testing.T) {
+// The WAITING capture: of the nudge's turn — its init, its partial messages, the WAITING text and its
+// result — the raw file keeps the result line alone, and the delivery turn after it is there whole.
+func TestRawFileKeepsOnlyTheResultOfANudgeTurnAnsweredWaiting(t *testing.T) {
 	e, sp := newTestEngine(t)
 	armed := holdTimers(e)
 	name, p := startTurn(t, e, sp)
@@ -172,7 +172,7 @@ func TestRawFileLeavesOutANudgeTurnAnsweredWaiting(t *testing.T) {
 	response(t, e, name)
 
 	raw := rawFileLines(t, e, name)
-	requireLines(t, "the raw file", raw, slices.Concat(lines[:own+1], rest[through+1:]))
+	requireLines(t, "the raw file", raw, slices.Concat(lines[:own+1], rest[through:]))
 	if noted := lines[assistantTextAt(t, lines, "NOTED")]; !slices.Contains(raw, noted) {
 		t.Error("the delivery turn's NOTED is missing from the raw file")
 	}
@@ -181,10 +181,10 @@ func TestRawFileLeavesOutANudgeTurnAnsweredWaiting(t *testing.T) {
 	}
 }
 
-// V09 against the TaskStop capture: of the nudge's turn — ToolSearch, TaskStop, their results, the
-// main thread's status lines, the closing text and result — the raw file keeps the stopped task's
-// status notices alone.
-func TestRawFileKeepsOnlyTheTaskNoticesOfANudgeTurnStoppingTheTask(t *testing.T) {
+// The TaskStop capture: of the nudge's turn — ToolSearch, TaskStop, their results, the main thread's
+// status lines, the closing text and result — the raw file keeps the stopped task's status notices
+// and the result line, nothing else.
+func TestRawFileKeepsTheTaskNoticesAndTheResultOfANudgeTurnStoppingTheTask(t *testing.T) {
 	e, sp := newTestEngine(t)
 	armed := holdTimers(e)
 	name, p := startTurn(t, e, sp)
@@ -210,11 +210,11 @@ func TestRawFileKeepsOnlyTheTaskNoticesOfANudgeTurnStoppingTheTask(t *testing.T)
 	nextTimer(t, armed, deliveryQuietWindow).fire <- time.Time{}
 	response(t, e, name)
 
-	requireLines(t, "the raw file", rawFileLines(t, e, name), slices.Concat(lines[:own+1], notices, rest[through+1:]))
+	requireLines(t, "the raw file", rawFileLines(t, e, name), slices.Concat(lines[:own+1], notices, rest[through:]))
 }
 
-// V18: a background sub-agent's own lines inside the nudge's turn stay in the raw file, in order,
-// while the main thread's lines around them stay out. A sub-agent talking during the nudge's turn
+// A background sub-agent's own lines inside the nudge's turn stay in the raw file, in order, while
+// the main thread's lines around them, short of the turn's result, stay out. A sub-agent talking during the nudge's turn
 // cannot be staged on demand, so the sub-agent capture's lines carrying a parent_tool_use_id are
 // spliced one after each main-thread line of the WAITING capture's nudge turn, before its result.
 func TestRawFileKeepsASubagentsLinesInsideTheNudgeTurn(t *testing.T) {
@@ -251,10 +251,11 @@ func TestRawFileKeepsASubagentsLinesInsideTheNudgeTurn(t *testing.T) {
 	emitAll(p, spliced)
 	response(t, e, name)
 
-	requireLines(t, "the raw file", rawFileLines(t, e, name), slices.Concat(lines[:own+1], subagent, rest[through+1:]))
+	requireLines(t, "the raw file", rawFileLines(t, e, name), slices.Concat(lines[:own+1], subagent, rest[through:]))
 }
 
-// V10: a send that ends inside the nudge's turn leaves the next send with nothing left out.
+// A send that ends inside the nudge's turn leaves the next send with nothing left out and no line
+// tagged.
 func TestRawFileSuppressionEndsWithTheSend(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -293,14 +294,18 @@ func TestRawFileSuppressionEndsWithTheSend(t *testing.T) {
 			response(t, e, name)
 
 			requireLines(t, "the raw file", rawFileLines(t, e, name), slices.Concat(lines[:own+1], next))
+			frames, _ := rawFramesOf(t, rawStreamFrom(t, e, name, 0))
+			if tagged := taggedFrames(frames); len(tagged) != 0 {
+				t.Errorf("%d raw frames carry a tag, want none: %+v", len(tagged), tagged)
+			}
 		})
 	}
 }
 
 // What the raw file keeps, line by line, as the tracker positions it: the main thread's lines of the
-// nudge's own turn are left out — a line that is not stream-json among them — and every other line is
-// kept, R3a's accepted residue included.
-func TestObserveLineLeavesOutTheNudgeTurn(t *testing.T) {
+// nudge's own turn are left out — a line that is not stream-json among them — save its `result`,
+// which is kept and tagged; every other line is kept untagged, R3a's accepted residue included.
+func TestObserveLineKeepsOfTheNudgeTurnItsResultTagged(t *testing.T) {
 	// nudged is a tracker past the model's own result, with task a running and nudged.
 	nudged := func(t *testing.T) *turnTracker {
 		t.Helper()
@@ -310,8 +315,8 @@ func TestObserveLineLeavesOutTheNudgeTurn(t *testing.T) {
 			`{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`,
 			`{"type":"result","result":"own"}`,
 		} {
-			if _, kept := tr.observeLine(obj(t, line)); !kept {
-				t.Fatalf("%s left out before the nudge", line)
+			if _, keep := tr.observeLine(obj(t, line)); keep != rawKept {
+				t.Fatalf("%s: keep = %d before the nudge, want kept untagged", line, keep)
 			}
 		}
 		tr.nudge()
@@ -319,65 +324,73 @@ func TestObserveLineLeavesOutTheNudgeTurn(t *testing.T) {
 	}
 	type fed struct {
 		line string
-		kept bool
+		keep rawKeep
 	}
 	run := func(t *testing.T, tr *turnTracker, lines []fed) {
 		t.Helper()
 		for _, f := range lines {
 			event, _ := parseObj(f.line)
-			if _, kept := tr.observeLine(event); kept != f.kept {
-				t.Errorf("%s: kept = %v, want %v", f.line, kept, f.kept)
+			if _, keep := tr.observeLine(event); keep != f.keep {
+				t.Errorf("%s: keep = %d, want %d", f.line, keep, f.keep)
 			}
 		}
 	}
 
 	t.Run("the nudge's turn and nothing around it", func(t *testing.T) {
 		run(t, nudged(t), []fed{
-			{`{"type":"system","subtype":"init"}`, false},
-			{`{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta"}}`, false},
-			{`not stream-json`, false},
-			{`{"type":"system","subtype":"status"}`, false},
-			{`{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"text","text":"sub"}]}}`, true},
-			{`{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"content_block_delta"}}`, true},
-			{`{"type":"user","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"tool_result"}]}}`, true},
-			{`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"TaskStop"}]}}`, false},
-			{`{"type":"system","subtype":"task_updated","task_id":"a"}`, true},
-			{`{"type":"system","subtype":"task_progress","task_id":"a"}`, true},
-			{`{"type":"system","subtype":"task_notification","task_id":"a"}`, true},
-			{`{"type":"system","subtype":"background_tasks_changed"}`, true},
-			{`{"type":"system","subtype":"task_started","task_id":"b"}`, true},
-			{`{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result"}]}}`, false},
-			{`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"WAITING"}]}}`, false},
-			{`{"type":"result","result":"WAITING"}`, false},
-			{`not stream-json`, true},
-			{`{"type":"system","subtype":"init"}`, true},
-			{`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"a delivered"}]}}`, true},
-			{`{"type":"result","result":"a delivered"}`, true},
+			{`{"type":"system","subtype":"init"}`, rawOmitted},
+			{`{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta"}}`, rawOmitted},
+			{`not stream-json`, rawOmitted},
+			{`{"type":"system","subtype":"status"}`, rawOmitted},
+			{`{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"text","text":"sub"}]}}`, rawKept},
+			{`{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"content_block_delta"}}`, rawKept},
+			{`{"type":"user","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"tool_result"}]}}`, rawKept},
+			{`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"TaskStop"}]}}`, rawOmitted},
+			{`{"type":"system","subtype":"task_updated","task_id":"a"}`, rawKept},
+			{`{"type":"system","subtype":"task_progress","task_id":"a"}`, rawKept},
+			{`{"type":"system","subtype":"task_notification","task_id":"a"}`, rawKept},
+			{`{"type":"system","subtype":"background_tasks_changed"}`, rawKept},
+			{`{"type":"system","subtype":"task_started","task_id":"b"}`, rawKept},
+			{`{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result"}]}}`, rawOmitted},
+			{`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"WAITING"}]}}`, rawOmitted},
+			{`{"type":"result","result":"WAITING"}`, rawKeptNudge},
+			{`not stream-json`, rawKept},
+			{`{"type":"system","subtype":"init"}`, rawKept},
+			{`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"a delivered"}]}}`, rawKept},
+			{`{"type":"result","result":"a delivered"}`, rawKept},
+		})
+	})
+
+	t.Run("a nudge's turn that answers in other words", func(t *testing.T) {
+		run(t, nudged(t), []fed{
+			{`{"type":"system","subtype":"init"}`, rawOmitted},
+			{`{"type":"result","result":"Stopped the task."}`, rawKeptNudge},
+			{`{"type":"result","result":"WAITING"}`, rawKept},
 		})
 	})
 
 	t.Run("a wakeup's turn", func(t *testing.T) {
 		run(t, nudged(t), []fed{
-			{`{"type":"command_lifecycle","state":"started"}`, true},
-			{`{"type":"system","subtype":"init"}`, true},
-			{`{"type":"result","result":"AWAKE"}`, true},
+			{`{"type":"command_lifecycle","state":"started"}`, rawKept},
+			{`{"type":"system","subtype":"init"}`, rawKept},
+			{`{"type":"result","result":"AWAKE"}`, rawKept},
 		})
 	})
 
 	t.Run("a turn opening with a delivery still owed", func(t *testing.T) {
 		run(t, nudged(t), []fed{
-			{`{"type":"system","subtype":"task_notification","task_id":"a"}`, true},
-			{`{"type":"system","subtype":"init"}`, true},
-			{`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"WAITING"}]}}`, true},
-			{`{"type":"result","result":"WAITING"}`, true},
+			{`{"type":"system","subtype":"task_notification","task_id":"a"}`, rawKept},
+			{`{"type":"system","subtype":"init"}`, rawKept},
+			{`{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"WAITING"}]}}`, rawKept},
+			{`{"type":"result","result":"WAITING"}`, rawKept},
 		})
 	})
 
 	t.Run("no nudge written", func(t *testing.T) {
 		run(t, newTurnTracker(), []fed{
-			{`{"type":"system","subtype":"init"}`, true},
-			{`not stream-json`, true},
-			{`{"type":"result","result":"WAITING"}`, true},
+			{`{"type":"system","subtype":"init"}`, rawKept},
+			{`not stream-json`, rawKept},
+			{`{"type":"result","result":"WAITING"}`, rawKept},
 		})
 	})
 }

@@ -239,10 +239,12 @@ type StreamEvent struct {
 }
 
 // RawFrame is a `raw` frame's payload: one line of the session's raw file, which the frame's `data:`
-// carries as it is, and the raw-file byte offset after it, which its `id:` carries.
+// carries as it is, the raw-file byte offset after it, which its `id:` carries, and the line's tag,
+// which a `tag:` field carries on a frame that has one.
 type RawFrame struct {
 	Line   string
 	Offset int
+	Tag    string
 }
 
 // Drive is the cross-kind session-drive seam both worker front doors (surface ③ and the localhost

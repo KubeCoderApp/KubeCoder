@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -72,11 +73,16 @@ type Event struct {
 	Status  contracts.HeadlessStatus
 }
 
-// RawFrame is one line of a session's raw file, as `claude` printed it, and the raw-file byte offset
-// after that line (the raw stream's reconnect cursor).
+// RawTagNudge tags the `result` line of the turn known to answer the worker's nudge.
+const RawTagNudge = "nudge"
+
+// RawFrame is one line of a session's raw file, as `claude` printed it, the raw-file byte offset
+// after that line (the raw stream's reconnect cursor), and the line's tag: RawTagNudge, or empty on
+// every other line. The tag is no part of the line or of the raw file.
 type RawFrame struct {
 	Line   string
 	Offset int
+	Tag    string
 }
 
 // sessionState is one headless session's in-memory state (process-lifetime; never persisted, does
@@ -132,6 +138,11 @@ type sessionState struct {
 
 	raw     *logStore
 	rawSize int64 // on-disk raw-file byte size == the latest raw offset
+
+	// rawNudge is the raw-file byte offset after each line tagged RawTagNudge, ascending. Append-only,
+	// and appended in the critical section that appends the line, so a response stream reads a slice
+	// it took under mu outside it.
+	rawNudge []int64
 
 	// notify is closed (and replaced) on every state change (log append, status flip, terminal), so
 	// response streams and wake-on-idle waiters re-evaluate. Snapshotting it before waiting means a
@@ -413,9 +424,9 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 			result.observe(obj, omit)
 			logged = messages.observe(obj, omit, tracker)
 		}
-		var kept bool
-		terminal, kept = tracker.observeLine(obj)
-		e.appendLog(s, rawLine(line, kept), append(logged, processor.processLine(line)...))
+		var keep rawKeep
+		terminal, keep = tracker.observeLine(obj)
+		e.appendLog(s, rawLine(line, keep), append(logged, processor.processLine(line)...))
 		if terminal {
 			break
 		}
@@ -429,8 +440,8 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		proc.Kill()
 		for line := range proc.Lines() {
 			obj, _ := parseObj(line)
-			_, kept := tracker.observeLine(obj)
-			e.appendLog(s, rawLine(line, kept), nil)
+			_, keep := tracker.observeLine(obj)
+			e.appendLog(s, rawLine(line, keep), nil)
 		}
 	} else {
 		// EOF without a terminal result: the process exited on its own (crash, or killed by an
@@ -516,20 +527,26 @@ func (e *Engine) finishTurn(s *sessionState, resultText string, isError bool) {
 	slog.Info("headless turn resolved", "name", s.name, "turn", s.turn, "error", isError, "interrupted", interrupted)
 }
 
-// rawLine is what one stdout line puts in the raw file: the line itself, or nothing when the raw file
-// leaves it out.
-func rawLine(line string, kept bool) []string {
-	if !kept {
-		return nil
-	}
-	return []string{line}
+// rawEntry is one stdout line the raw file keeps, and whether its frame is tagged RawTagNudge.
+type rawEntry struct {
+	line  string
+	nudge bool
 }
 
-// appendLog appends stdout lines to the raw file and condensed lines to the condensed log, advances
-// each file's cached byte size, resets the idle clock (turn activity), and wakes streams. A write
-// error is logged and skipped (background-loop swallow, per code-style — the reaper deletes both
-// files anyway).
-func (e *Engine) appendLog(s *sessionState, raw, lines []string) {
+// rawLine is what one stdout line puts in the raw file: the line itself, or nothing when the raw file
+// leaves it out.
+func rawLine(line string, keep rawKeep) []rawEntry {
+	if keep == rawOmitted {
+		return nil
+	}
+	return []rawEntry{{line: line, nudge: keep == rawKeptNudge}}
+}
+
+// appendLog appends stdout lines to the raw file — the line alone, its tag recorded beside the file —
+// and condensed lines to the condensed log, advances each file's cached byte size, resets the idle
+// clock (turn activity), and wakes streams. A write error is logged and skipped (background-loop
+// swallow, per code-style — the reaper deletes both files anyway).
+func (e *Engine) appendLog(s *sessionState, raw []rawEntry, lines []string) {
 	if len(raw) == 0 && len(lines) == 0 {
 		return
 	}
@@ -538,13 +555,16 @@ func (e *Engine) appendLog(s *sessionState, raw, lines []string) {
 	if s.detached {
 		return // ended/reaped mid-turn: never re-create a deleted file or write under a reused name
 	}
-	for _, ln := range raw {
-		n, err := s.raw.append(ln)
+	for _, entry := range raw {
+		n, err := s.raw.append(entry.line)
 		if err != nil {
 			slog.Error("headless raw append failed", "name", s.name, "error", err)
 			continue
 		}
 		s.rawSize += int64(n)
+		if entry.nudge {
+			s.rawNudge = append(s.rawNudge, s.rawSize)
+		}
 	}
 	for _, ln := range lines {
 		n, err := s.log.append(ln)
@@ -612,22 +632,26 @@ func (e *Engine) StreamRawResponse(ctx context.Context, name string, waitMs *int
 	return e.openStream(ctx, name, waitMs, offset, rawStream)
 }
 
-// streamSource is the file a response stream replays and the frame each of its lines becomes. file
-// and size are read under e.mu.
+// streamSource is the file a response stream replays and the frame each of its lines becomes. file,
+// its size and its nudge-tagged lines — the offset after each, ascending — are read under e.mu.
 type streamSource struct {
-	file  func(*sessionState) (*logStore, int64)
-	frame func(lineAt) (Event, error)
+	file  func(*sessionState) (file *logStore, size int64, nudge []int64)
+	frame func(la lineAt, nudge bool) (Event, error)
 }
 
 var (
 	condensedStream = streamSource{
-		file:  func(s *sessionState) (*logStore, int64) { return s.log, s.size },
-		frame: lineEvent,
+		file:  func(s *sessionState) (*logStore, int64, []int64) { return s.log, s.size, nil },
+		frame: func(la lineAt, _ bool) (Event, error) { return lineEvent(la) },
 	}
 	rawStream = streamSource{
-		file: func(s *sessionState) (*logStore, int64) { return s.raw, s.rawSize },
-		frame: func(la lineAt) (Event, error) {
-			return Event{Kind: EventRaw, Raw: RawFrame{Line: la.text, Offset: int(la.offset)}}, nil
+		file: func(s *sessionState) (*logStore, int64, []int64) { return s.raw, s.rawSize, s.rawNudge },
+		frame: func(la lineAt, nudge bool) (Event, error) {
+			frame := RawFrame{Line: la.text, Offset: int(la.offset)}
+			if nudge {
+				frame.Tag = RawTagNudge
+			}
+			return Event{Kind: EventRaw, Raw: frame}, nil
 		},
 	}
 )
@@ -662,7 +686,7 @@ func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, o
 
 	for {
 		e.mu.Lock()
-		file, size := src.file(s)
+		file, size, nudge := src.file(s)
 		term := s.terminal
 		res := s.result
 		n := s.notify
@@ -671,7 +695,8 @@ func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, o
 		if size > offset {
 			gone := false
 			err := file.eachLine(offset, size, func(la lineAt) bool {
-				ev, err := src.frame(la)
+				_, tagged := slices.BinarySearch(nudge, la.offset)
+				ev, err := src.frame(la, tagged)
 				if err != nil {
 					slog.Error("headless response line unreadable", "name", s.name, "error", err)
 					return true

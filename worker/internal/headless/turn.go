@@ -253,21 +253,40 @@ func (t *turnTracker) omitsFromReply(obj map[string]any) bool {
 	return t.nudgeTurn || (t.nudged && strings.TrimSpace(getStr(obj, "result")) == nudgeWaiting)
 }
 
+// rawKeep is what the raw file does with one stdout line.
+type rawKeep int
+
+const (
+	rawOmitted rawKeep = iota
+	rawKept
+	// rawKeptNudge keeps the line and tags its frame RawTagNudge.
+	rawKeptNudge
+)
+
 // observeLine feeds one stdout line to the tracker — obj its parse, nil for a line that is not a
-// stream-json event — and returns whether it is a terminal `result` and whether the raw file keeps
+// stream-json event — and returns whether it is a terminal `result` and what the raw file does with
 // it. The raw file leaves out the main thread's lines of the turn known to be the nudge's, decided
-// by position alone: from the opener at which observe identifies that turn through the `result` at
-// which observe ends it. Inside that span it keeps what keptInNudgeTurn names.
-func (t *turnTracker) observeLine(obj map[string]any) (terminal, rawKept bool) {
+// by position alone: from the opener at which observe identifies that turn up to the `result` at
+// which observe ends it. That `result` it keeps, tagged, and inside the span it keeps what
+// keptInNudgeTurn names.
+func (t *turnTracker) observeLine(obj map[string]any) (terminal bool, raw rawKeep) {
 	if obj == nil {
-		return false, !t.nudgeTurn
+		if t.nudgeTurn {
+			return false, rawOmitted
+		}
+		return false, rawKept
 	}
 	inNudgeTurn := t.nudgeTurn
 	terminal = t.observe(obj)
-	if !inNudgeTurn && !t.nudgeTurn {
-		return terminal, true
+	switch {
+	case !inNudgeTurn && !t.nudgeTurn:
+		return terminal, rawKept
+	case inNudgeTurn && getStr(obj, "type") == "result":
+		return terminal, rawKeptNudge
+	case keptInNudgeTurn(obj):
+		return terminal, rawKept
 	}
-	return terminal, keptInNudgeTurn(obj)
+	return terminal, rawOmitted
 }
 
 // taskNotices are the `system` subtypes that report a task's state.
@@ -279,8 +298,8 @@ var taskNotices = map[string]bool{
 	"background_tasks_changed": true,
 }
 
-// keptInNudgeTurn reports a line of the nudge's own turn the raw file still keeps: a task-status
-// notice, without which a reader would show a task the nudge stopped as running for good, or a
+// keptInNudgeTurn reports a line of the nudge's own turn, short of its `result`, the raw file still
+// keeps: a task-status notice, without which a reader would show a task the nudge stopped as running for good, or a
 // background sub-agent's own line — one carrying its `parent_tool_use_id` — which is that
 // sub-agent's transcript, not the nudge's exchange.
 func keptInNudgeTurn(obj map[string]any) bool {

@@ -14,8 +14,8 @@ import (
 // The condensed log is the file the default response stream replays from by byte offset and get_log
 // reads head/tail; beside the condensed lines it holds one message line per settled assistant
 // message (message.go). The raw file, which the raw response stream replays, holds the turns' stdout
-// lines as `claude` printed them, less the main thread's lines of the nudge's own turn
-// (turnTracker.observeLine), with offsets of its own.
+// lines as `claude` printed them, less the main thread's lines of the nudge's own turn short of its
+// `result` (turnTracker.observeLine), with offsets of its own.
 // Neither is a ring buffer — each accumulates across turns so offsets are monotonic and a
 // reconnecting reader always resumes exactly; the 1h reaper (and end) deletes both. Not internally
 // locked — appends run under the engine mutex, which also guards the session's cached byte sizes;

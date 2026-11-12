@@ -207,35 +207,162 @@ func TestRawStreamBoundedIncomplete(t *testing.T) {
 	_ = e.End(snap.Name)
 }
 
-// The worker's exchange with the session stays out of the raw stream: neither the nudge it writes
-// nor the condensed log's [nudge] line, nor the main thread's lines of the nudge's turn, reach it —
-// it frames the raw file, whose nudge-turn rule P2 pins — and the worker's result still ends it,
-// after a kept task notice where the nudge's turn stopped a task.
-func TestRawStreamLeavesOutTheNudgeExchange(t *testing.T) {
+// taggedFrames is the raw frames that carry a tag.
+func taggedFrames(frames []RawFrame) []RawFrame {
+	var tagged []RawFrame
+	for _, f := range frames {
+		if f.Tag != "" {
+			tagged = append(tagged, f)
+		}
+	}
+	return tagged
+}
+
+// taskNoticeLines is the task-status `system` notices among lines.
+func taskNoticeLines(lines []string) []string {
+	var notices []string
+	for _, line := range lines {
+		if event, _ := parseObj(line); getStr(event, "type") == "system" {
+			switch getStr(event, "subtype") {
+			case "task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed":
+				notices = append(notices, line)
+			}
+		}
+	}
+	return notices
+}
+
+// runFigures is the cumulative figures a `result` line carries: its modelUsage summed over the
+// models, and its total_cost_usd.
+type runFigures struct {
+	input, cacheRead, output, cost float64
+}
+
+func figuresOf(t *testing.T, line string) runFigures {
+	t.Helper()
+	event, _ := parseObj(line)
+	if getStr(event, "type") != "result" {
+		t.Fatalf("%.120s is not a result line", line)
+	}
+	number := func(m map[string]any, key string) float64 {
+		n, ok := m[key].(float64)
+		if !ok {
+			t.Fatalf("the result line carries no %s", key)
+		}
+		return n
+	}
+	f := runFigures{cost: number(event, "total_cost_usd")}
+	for model := range getMap(event, "modelUsage") {
+		usage := getMap(getMap(event, "modelUsage"), model)
+		f.input += number(usage, "inputTokens")
+		f.cacheRead += number(usage, "cacheReadInputTokens")
+		f.output += number(usage, "outputTokens")
+	}
+	return f
+}
+
+// Of the worker's exchange with the session the raw stream carries one line, the `result` of the
+// nudge's turn, and its frame alone carries the nudge tag — on the stream that follows the turn live
+// and on a replay from any frame's offset. The nudge the worker writes, the condensed log's [nudge]
+// line and the rest of the main thread's lines of that turn stay out; the tag is in no line, so the
+// offsets count the capture's own bytes. Where the run ends on the nudge's turn (TaskStop) the
+// stream's last result line is that turn's, carrying the run's cumulative figures; where a delivery
+// turn follows (WAITING) it is the delivery's, untagged.
+func TestRawStreamTagsTheNudgeTurnsResult(t *testing.T) {
 	for _, c := range []struct {
-		golden string
-		settle func(t *testing.T, armed chan armedTimer)
-		before string
+		golden      string
+		settle      func(t *testing.T, armed chan armedTimer)
+		endsOnNudge bool
+		own, nudge  runFigures
 	}{
-		{claudeshim.GoldenHeadlessNudgeWaiting, func(*testing.T, chan armedTimer) {}, "result"},
-		{claudeshim.GoldenHeadlessNudgeTaskStop, func(t *testing.T, armed chan armedTimer) {
-			nextTimer(t, armed, deliveryQuietWindow).fire <- time.Time{}
-		}, "system"},
+		{
+			golden: claudeshim.GoldenHeadlessNudgeWaiting,
+			settle: func(*testing.T, chan armedTimer) {},
+			own:    runFigures{4, 43288, 420, 0.00198753},
+			nudge:  runFigures{6, 73056, 463, 0.002361785},
+		},
+		{
+			golden: claudeshim.GoldenHeadlessNudgeTaskStop,
+			settle: func(t *testing.T, armed chan armedTimer) {
+				nextTimer(t, armed, deliveryQuietWindow).fire <- time.Time{}
+			},
+			endsOnNudge: true,
+			own:         runFigures{4, 43112, 425, 0.001967145},
+			nudge:       runFigures{10, 133299, 687, 0.00314099},
+		},
 	} {
 		t.Run(c.golden, func(t *testing.T) {
 			e, sp := newTestEngine(t)
 			armed := holdTimers(e)
 			name, p := startTurn(t, e, sp)
+			lines := captureLines(t, c.golden)
 			rest := nudgeCapture(t, armed, p, c.golden)
-			emitAll(p, rest)
-			c.settle(t, armed)
-			response(t, e, name)
+			own := len(lines) - len(rest) - 1
+			_, through := nudgeTurnSpan(t, rest)
+			nudgeResult := rest[through]
+			want := slices.Concat(taskNoticeLines(rest[:through]), rest[through:])
 
-			frames, end := rawFramesOf(t, rawStreamFrom(t, e, name, 0))
-			requireLines(t, "the raw stream", frameLines(frames), rawFileLines(t, e, name))
-			if len(frames) >= len(captureLines(t, c.golden)) {
-				t.Errorf("the raw stream holds %d of the capture's %d lines, want the nudge's turn left out", len(frames), len(captureLines(t, c.golden)))
+			// The live stream, opened at the nudge: each kept line is framed as the process prints it.
+			_, _, atNudge := sessionFiles(t, e, name)
+			ch, err := e.StreamRawResponse(context.Background(), name, nil, int(atNudge))
+			if err != nil {
+				t.Fatalf("StreamRawResponse: %v", err)
 			}
+			var live []RawFrame
+			for _, line := range rest {
+				p.emit(line)
+				if len(live) == len(want) || line != want[len(live)] {
+					continue
+				}
+				ev := nextEvent(t, ch)
+				if ev.Kind != EventRaw || ev.Raw.Line != line {
+					t.Fatalf("after %.80q the live stream framed %+v, want that line", line, ev)
+				}
+				if wantTag := map[bool]string{true: RawTagNudge}[line == nudgeResult]; ev.Raw.Tag != wantTag {
+					t.Errorf("the live frame of %.80q carries the tag %q, want %q", line, ev.Raw.Tag, wantTag)
+				}
+				live = append(live, ev.Raw)
+			}
+			if len(live) != len(want) {
+				t.Fatalf("the live stream framed %d lines after the nudge, want %d", len(live), len(want))
+			}
+			c.settle(t, armed)
+			requireResult(t, nextEvent(t, ch), 1)
+			if ev, open := <-ch; open {
+				t.Fatalf("a frame after the result: %+v", ev)
+			}
+
+			// The replay from 0: the raw file's lines, the capture's own bytes, the same frames.
+			frames, end := rawFramesOf(t, rawStreamFrom(t, e, name, 0))
+			requireResult(t, end, 1)
+			requireLines(t, "the raw stream", frameLines(frames), rawFileLines(t, e, name))
+			requireLines(t, "the raw stream", frameLines(frames), slices.Concat(lines[:own+1], want))
+			offset := 0
+			for _, f := range frames {
+				offset += len(f.Line) + 1
+				if f.Offset != offset {
+					t.Fatalf("frame %.80q carries offset %d, want %d (the capture's bytes through it)", f.Line, f.Offset, offset)
+				}
+			}
+			if !slices.Equal(frames[own+1:], live) {
+				t.Errorf("the replay's frames after the nudge are %+v, want the live stream's %+v", frames[own+1:], live)
+			}
+			tagged := taggedFrames(frames)
+			if len(tagged) != 1 || tagged[0].Tag != RawTagNudge || tagged[0].Line != nudgeResult {
+				t.Fatalf("the tagged frames are %+v, want the nudge turn's result alone, tagged %q", tagged, RawTagNudge)
+			}
+
+			// A reconnect at any frame's offset carries the tag on the same line.
+			for i, f := range frames {
+				resumed, resumedEnd := rawFramesOf(t, rawStreamFrom(t, e, name, f.Offset))
+				if !slices.Equal(resumed, frames[i+1:]) {
+					t.Fatalf("a reconnect at frame %d's offset %d resumed with %+v, want %+v", i, f.Offset, resumed, frames[i+1:])
+				}
+				if resumedEnd != end {
+					t.Fatalf("a reconnect at frame %d's offset ended on %+v, want %+v", i, resumedEnd, end)
+				}
+			}
+
 			nudge := capturedNudge(t, c.golden)
 			for _, f := range frames {
 				if strings.Contains(f.Line, "[nudge]") || strings.Contains(f.Line, nudge) {
@@ -245,11 +372,42 @@ func TestRawStreamLeavesOutTheNudgeExchange(t *testing.T) {
 			if !strings.Contains(condensedLog(t, e, name), "[nudge]") {
 				t.Error("the condensed log no longer marks the nudge")
 			}
-			requireResult(t, end, 1)
-			if last, _ := parseObj(frames[len(frames)-1].Line); getStr(last, "type") != c.before {
-				t.Errorf("the frame before the result is %.120s, want a %s line", frames[len(frames)-1].Line, c.before)
+
+			// The figures a reader counts: the last result line's.
+			if got := figuresOf(t, lines[own]); got != c.own {
+				t.Fatalf("the model's own result carries %+v, want %+v", got, c.own)
+			}
+			if got := figuresOf(t, tagged[0].Line); got != c.nudge {
+				t.Errorf("the nudge turn's result carries %+v, want %+v", got, c.nudge)
+			}
+			var last RawFrame
+			for _, f := range frames {
+				if event, _ := parseObj(f.Line); getStr(event, "type") == "result" {
+					last = f
+				}
+			}
+			if (last == tagged[0]) != c.endsOnNudge {
+				t.Errorf("the stream's last result line is %.120s (tag %q); ends on the nudge's turn = %v", last.Line, last.Tag, c.endsOnNudge)
 			}
 		})
+	}
+}
+
+// A raw stream with no nudge in it carries no tag on any frame.
+func TestRawStreamWithoutANudgeCarriesNoTag(t *testing.T) {
+	e, _ := newTestEngine(t)
+	bufferedSpawn(e, captureLines(t, claudeshim.GoldenHeadlessSuccess))
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	sendAndResolve(t, e, snap.Name)
+	sendAndResolve(t, e, snap.Name)
+
+	frames, _ := rawFramesOf(t, rawStreamFrom(t, e, snap.Name, 0))
+	firstResultAt(t, frameLines(frames))
+	if tagged := taggedFrames(frames); len(tagged) != 0 {
+		t.Errorf("%d raw frames carry a tag, want none: %+v", len(tagged), tagged)
 	}
 }
 

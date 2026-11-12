@@ -640,16 +640,19 @@ func TestResponseSSECondensedFormatIsTheDefault(t *testing.T) {
 }
 
 // `format=raw` opens the raw stream: each raw frame's `data:` is its line as it is — a blank line
-// included — and its `id:` the raw offset after the line; the result and incomplete frames are framed
-// as in the condensed stream, and waitMs + offset reach the Drive as there.
+// included — and its `id:` the raw offset after the line; a tagged frame, and no other, carries a
+// `tag:` field between the two; the result and incomplete frames are framed as in the condensed
+// stream, and waitMs + offset reach the Drive as there.
 func TestResponseSSERawFormat(t *testing.T) {
 	line := `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":" a \"b\""}}}`
+	nudgeResult := `{"type":"result","subtype":"success","result":"WAITING"}`
 	text := "done"
 	for _, door := range responseDoors {
 		t.Run(door.name, func(t *testing.T) {
 			fd := &internaltest.FakeDrive{StreamEvents: []runtime.StreamEvent{
 				{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: line, Offset: 120}},
 				{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: "", Offset: 121}},
+				{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: nudgeResult, Offset: 160, Tag: "nudge"}},
 				{Kind: runtime.StreamEventResult, Result: contracts.ResultEvent{Turn: 2, Result: &text}},
 			}}
 			rec := door.get(t, fd, "?format=raw&waitMs=250&offset=42")
@@ -664,6 +667,7 @@ func TestResponseSSERawFormat(t *testing.T) {
 			}
 			want := "event: raw\nid: 120\ndata: " + line + "\n\n" +
 				"event: raw\nid: 121\ndata: \n\n" +
+				"event: raw\nid: 160\ntag: nudge\ndata: " + nudgeResult + "\n\n" +
 				"event: result\ndata: {\"result\":\"done\",\"turn\":2}\n\n"
 			if body := rec.Body.String(); body != want {
 				t.Errorf("body = %q, want %q", body, want)

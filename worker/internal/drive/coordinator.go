@@ -115,7 +115,7 @@ func translate(ev headless.Event) runtime.StreamEvent {
 	case headless.EventMessage:
 		return runtime.StreamEvent{Kind: runtime.StreamEventMessage, Message: ev.Message}
 	case headless.EventRaw:
-		return runtime.StreamEvent{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: ev.Raw.Line, Offset: ev.Raw.Offset}}
+		return runtime.StreamEvent{Kind: runtime.StreamEventRaw, Raw: runtime.RawFrame{Line: ev.Raw.Line, Offset: ev.Raw.Offset, Tag: ev.Raw.Tag}}
 	case headless.EventResult:
 		return runtime.StreamEvent{Kind: runtime.StreamEventResult, Result: ev.Result}
 	default: // headless.EventIncomplete
