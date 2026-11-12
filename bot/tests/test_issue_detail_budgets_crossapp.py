@@ -46,12 +46,16 @@ from kubecoder_controller import (
     upgrade_roll,
 )
 from kubecoder_controller.errors import CAUSE_CAP
+from kubecoder_controller.live import ContainerTermination
 
 # A capped cause of PLAIN text: ``errors.cause_text`` cuts at CAUSE_CAP and appends an ellipsis to
 # the cut, so this costs CAUSE_CAP + 1 rendered chars, not CAUSE_CAP. It cuts in RAW characters
 # though, where the budgets below count rendered ones — a cause dense in ``<``/``&``/quotes renders
 # wider than anything here models, and the details carrying one take the two-ended cut instead.
 CAPPED_CAUSE = "c" * CAUSE_CAP + "…"
+
+# What the pod reports for a container the kernel killed at its memory limit.
+_OUT_OF_MEMORY = ContainerTermination("OOMKilled", 137, None)
 
 # The deployment default for the one warning that interpolates a count (``config.max_tunnels``).
 MAX_TUNNELS = 10
@@ -113,7 +117,16 @@ DETAIL_CASES: list[DetailCase] = [
     DetailCase("store._FLEET_ADMIN_UNAVAILABLE_DETAIL", store._FLEET_ADMIN_UNAVAILABLE_DETAIL),
     DetailCase("store._STALE_WORKER_DETAIL", store._STALE_WORKER_DETAIL),
     DetailCase("store._setup_failed_detail", store._setup_failed_detail([]), headroom=135),
-    DetailCase("store._tool_restarted_detail", store._tool_restarted_detail(""), headroom=176),
+    DetailCase("store._tool_restarted_detail", store._tool_restarted_detail([]), headroom=230),
+    # The out-of-memory regime closes on a longer instruction, and only a restarted tool selects
+    # it: one tool is its smallest detail, and the headroom is what that leaves a second one.
+    DetailCase(
+        "store._tool_restarted_detail[out of memory]",
+        store._tool_restarted_detail(
+            [store._RestartedTool("playwright", False, _OUT_OF_MEMORY, "16Gi")]
+        ),
+        headroom=80,
+    ),
     DetailCase("store._SSHD_DOWN_DETAIL", store._SSHD_DOWN_DETAIL),
     DetailCase("store._SSHD_NO_IDENTITY_DETAIL", store._SSHD_NO_IDENTITY_DETAIL),
     DetailCase("store._SSHD_NO_CERT_DETAIL", store._SSHD_NO_CERT_DETAIL),
@@ -284,26 +297,34 @@ _DEAD_WEIGHT_REPOS = ", ".join(
     )
 )
 
-_RESTARTED_TOOLS = ", ".join(
-    (
-        "python",
-        "go",
-        "node",
-        "iac",
-        "dotnet",
-        "rust-nightly",
-        "java-graalvm",
-        "playwright",
-        "esp-idf",
-        "cuda-toolkit",
-        "android-sdk",
-        "flutter",
-        "postgres-client",
-        "playwright-firefox",
-        "matlab-runtime",
-        "verilator",
-    )
+_RESTARTED_TOOL_NAMES = (
+    "python",
+    "go",
+    "node",
+    "iac",
+    "dotnet",
+    "rust-nightly",
+    "java-graalvm",
+    "playwright",
+    "esp-idf",
+    "cuda-toolkit",
+    "android-sdk",
+    "flutter",
+    "postgres-client",
+    "playwright-firefox",
+    "matlab-runtime",
+    "verilator",
 )
+# The same fat env twice: every tool crashed, and every tool killed at its memory limit — catalog
+# selectors and inline tools alternating, which selects the instruction that covers both.
+_CRASHED_TOOLS = [
+    store._RestartedTool(name, True, ContainerTermination("Error", 1, None), "2Gi")
+    for name in _RESTARTED_TOOL_NAMES
+]
+_OUT_OF_MEMORY_TOOLS = [
+    store._RestartedTool(name, index % 2 == 0, _OUT_OF_MEMORY, "2Gi")
+    for index, name in enumerate(_RESTARTED_TOOL_NAMES)
+]
 
 OVERRUN_CASES: list[OverrunCase] = [
     OverrunCase(
@@ -332,9 +353,19 @@ OVERRUN_CASES: list[OverrunCase] = [
     ),
     OverrunCase(
         "store._tool_restarted_detail",
-        store._tool_restarted_detail(_RESTARTED_TOOLS),
-        lead="Restarted since this environment's pod started:",
+        store._tool_restarted_detail(_CRASHED_TOOLS),
+        lead="Restarted since the pod started:",
         remedy="Restart the environment to run setup again.",
+    ),
+    OverrunCase(
+        "store._tool_restarted_detail[out of memory]",
+        store._tool_restarted_detail(_OUT_OF_MEMORY_TOOLS),
+        lead="Restarted since the pod started:",
+        remedy=(
+            "For each tool that ran out of memory, raise resources.limits.memory on its entry "
+            "under tools: in .kubecoder/config.yaml, then restart the environment, which also "
+            "runs setup again."
+        ),
     ),
 ]
 

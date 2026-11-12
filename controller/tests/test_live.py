@@ -34,6 +34,7 @@ from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.image_digests import PinnedImage
 from kubecoder_controller.live import (
     FAILED_PHASES,
+    ContainerTermination,
     CrashLoop,
     LivePod,
     PodLiveness,
@@ -1380,6 +1381,183 @@ def test_the_restart_position_lifted_from_the_model_object_shape() -> None:
         spec=SimpleNamespace(node_name=None),
     )
     assert dict(live_pod_from_obj(as_model).container_restarts) == {"dev": 2, "postgres": 5}
+
+
+# --- slice 253: each native sidecar's last termination, and the memory limits (KC-216) ---
+#
+# The tool-restart warning says WHY a tool container stopped, and for an out-of-memory kill which
+# limit it hit. Both come off the pod the controller already watches: a sidecar's termination off
+# `status.init_container_statuses`, which `_restart_reason` never reads, and the limit off the spec.
+
+_OOM_KILLED = {"reason": "OOMKilled", "exit_code": 137, "finished_at": "2026-11-12T08:15:30Z"}
+
+
+def _sidecar_pod(init_key: str = "initContainers", policy_key: str = "restartPolicy") -> dict:
+    """A pod with a run-to-completion init, two native sidecars and the dev container."""
+    pod = _pod(
+        container_statuses=[
+            {"name": "dev", "restart_count": 1, "last_state": {"terminated": dict(_OOM_KILLED)}}
+        ],
+        init_container_statuses=[
+            {
+                "name": "home-seed",
+                "restart_count": 0,
+                "state": {"terminated": {"reason": "Completed", "exit_code": 0}},
+            },
+            {
+                "name": "esp-idf",
+                "restart_count": 1,
+                "state": {"running": {}},
+                "last_state": {"terminated": dict(_OOM_KILLED)},
+            },
+            {"name": "postgres", "restart_count": 0, "state": {"running": {}}, "last_state": {}},
+        ],
+    )
+    pod["spec"] = {
+        "containers": [{"name": "dev", "resources": {"limits": {"memory": "8Gi"}}}],
+        init_key: [
+            {"name": "home-seed"},
+            {
+                "name": "esp-idf",
+                policy_key: "Always",
+                "resources": {"limits": {"memory": "2Gi"}, "requests": {"memory": "0"}},
+            },
+            {"name": "postgres", policy_key: "Always", "resources": {"limits": {"cpu": "1"}}},
+        ],
+    }
+    return pod
+
+
+@pytest.mark.parametrize(
+    ("init_key", "policy_key"),
+    [("initContainers", "restartPolicy"), ("init_containers", "restart_policy")],
+)
+def test_a_native_sidecars_last_termination_is_lifted_off_the_pod(
+    init_key: str, policy_key: str
+) -> None:
+    # Exactly the sidecars: `home-seed` is an init container too, but one that runs to completion
+    # (no `restartPolicy: Always`), and the dev container's cause stays `restart_reason`. A sidecar
+    # that has never terminated is absent rather than carrying an empty record. Both spec spellings
+    # are pinned, for the reason `container_names` pins them.
+    live = live_pod_from_obj(_sidecar_pod(init_key, policy_key))
+    assert dict(live.sidecar_terminations) == {
+        "esp-idf": ContainerTermination(
+            reason="OOMKilled",
+            exit_code=137,
+            finished_at=datetime(2026, 11, 12, 8, 15, 30, tzinfo=UTC),
+        )
+    }
+    assert (live.restart_reason, live.restart_exit_code) == ("OOMKilled", 137)
+
+
+def test_a_sidecar_that_is_down_right_now_reports_the_run_that_just_ended() -> None:
+    # Between a kill and the restart the status holds two terminations: the run that just ended
+    # (`state.terminated`) and the one before it (`last_state.terminated`). The most recent wins.
+    pod = _sidecar_pod()
+    pod["status"]["init_container_statuses"][1] = {
+        "name": "esp-idf",
+        "restart_count": 2,
+        "state": {"terminated": {"reason": "Error", "exit_code": 1}},
+        "last_state": {"terminated": dict(_OOM_KILLED)},
+    }
+    assert dict(live_pod_from_obj(pod).sidecar_terminations) == {
+        "esp-idf": ContainerTermination(reason="Error", exit_code=1, finished_at=None)
+    }
+
+
+def test_a_termination_is_never_given_a_cause_the_pod_does_not_report() -> None:
+    # A `terminated` state with nothing in it is recorded as it stands: every field None, and no
+    # token stands in for the reason.
+    pod = _sidecar_pod()
+    pod["status"]["init_container_statuses"][1]["last_state"] = {"terminated": {}}
+    assert dict(live_pod_from_obj(pod).sidecar_terminations) == {
+        "esp-idf": ContainerTermination(reason=None, exit_code=None, finished_at=None)
+    }
+    assert live_pod_from_obj(_pod()).sidecar_terminations == frozenset()
+    assert live_pod_from_obj({}).sidecar_terminations == frozenset()
+
+
+@pytest.mark.parametrize("init_key", ["initContainers", "init_containers"])
+def test_the_memory_limit_each_container_declares_is_read_off_the_spec(init_key: str) -> None:
+    # Main container and sidecar alike. One declaring no memory limit (`home-seed` declares no
+    # resources at all, `postgres` here a cpu limit only) is absent, never defaulted.
+    live = live_pod_from_obj(_sidecar_pod(init_key))
+    assert dict(live.container_memory_limits) == {"dev": "8Gi", "esp-idf": "2Gi"}
+    assert live_pod_from_obj(_pod()).container_memory_limits == frozenset()
+
+
+def test_sidecar_terminations_and_memory_limits_lifted_from_the_model_object_shape() -> None:
+    # The production shape: attribute access, the snake_case init list and `restart_policy`, a
+    # `datetime` where the fakes carry a string, and `resources.limits` a plain dict on a model.
+    finished_at = datetime(2026, 11, 12, 8, 15, 30, tzinfo=UTC)
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations=None),
+        status=SimpleNamespace(
+            phase="Running",
+            reason=None,
+            conditions=[],
+            container_statuses=[],
+            init_container_statuses=[
+                SimpleNamespace(
+                    name="esp-idf",
+                    restart_count=1,
+                    image=None,
+                    state=SimpleNamespace(terminated=None, waiting=None),
+                    last_state=SimpleNamespace(
+                        terminated=SimpleNamespace(
+                            reason="OOMKilled", exit_code=137, finished_at=finished_at
+                        )
+                    ),
+                )
+            ],
+        ),
+        spec=SimpleNamespace(
+            node_name="srvk8s4",
+            containers=[SimpleNamespace(name="dev", resources=SimpleNamespace(limits=None))],
+            init_containers=[
+                SimpleNamespace(
+                    name="esp-idf",
+                    restart_policy="Always",
+                    resources=SimpleNamespace(limits={"memory": "2Gi"}),
+                )
+            ],
+        ),
+    )
+    live = live_pod_from_obj(as_model)
+    assert dict(live.sidecar_terminations) == {
+        "esp-idf": ContainerTermination(reason="OOMKilled", exit_code=137, finished_at=finished_at)
+    }
+    assert dict(live.container_memory_limits) == {"esp-idf": "2Gi"}
+
+
+def test_a_composed_tool_sidecar_is_read_back_as_one_with_its_memory_limit() -> None:
+    # Against what the composer really writes: a tool and a service are native sidecars there, so a
+    # termination the pod reports for either is lifted, and the tool's limit is the catalog's.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    manifest = Manifest.model_validate(
+        {"cwd": "DA", "services": ["postgres"], "tools": [{"use": "esp-idf"}]}
+    )
+    composed = composer.compose(
+        "pvginkel-da-abc123",
+        "pvginkel/DA",
+        manifest,
+        "control-tok",
+        "self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
+    )
+    pod = composed.pod
+    pod["status"] = {
+        "phase": "Running",
+        "init_container_statuses": [
+            {"name": name, "restart_count": 1, "last_state": {"terminated": dict(_OOM_KILLED)}}
+            for name in ("home-seed", "esp-idf", "postgres")
+        ],
+    }
+    live = live_pod_from_obj(pod)
+    assert {name for name, _termination in live.sidecar_terminations} == {"esp-idf", "postgres"}
+    assert dict(live.container_memory_limits)["esp-idf"] == "2Gi"
 
 
 # --- slice 184: the crash loop of a pod that HAS served (#551) ---------------------------

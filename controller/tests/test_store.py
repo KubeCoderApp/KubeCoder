@@ -31,6 +31,7 @@ from kubecoder_controller import store as store_module
 from kubecoder_controller.config import ControllerConfig, FleetAdapter, Settings
 from kubecoder_controller.constants import CATALOG_IMAGES_ANNOTATION
 from kubecoder_controller.live import (
+    ContainerTermination,
     LiveCache,
     LivePod,
     LiveService,
@@ -4000,7 +4001,8 @@ def test_read_model_dns_name_is_derived_not_read_back(
 # the advisory setup sequence that apt-installed into it runs once per pod. So the setup product is
 # gone while every other surface still reads healthy. Report only, on the one error/warning channel:
 # the count is the whole signal (the crash-loop verdict needs a never-Ready pod plus three restarts,
-# and never sees this), and the prose names the tools without carrying the count.
+# and never sees this), and the prose names the tools, and why each stopped where the pod says so
+# (slice 253, KC-216), without carrying the count.
 _TOOL_MANIFEST: dict[str, Any] = {
     **SAMPLE_MANIFEST,
     # Declared in an order that is neither the sorted one nor its reverse, so an assertion on the
@@ -4028,9 +4030,12 @@ def _env_with_restarts(
     metadata_store: MetadataStore,
     env_id: str,
     restarts: dict[str, int],
+    terminations: dict[str, ContainerTermination] | None = None,
+    memory_limits: dict[str, str] | None = None,
 ) -> EnvironmentStore:
     """A running env declaring both tool shapes (a catalog selector and an inline tool), its pod
-    carrying ``restarts`` as its per-container counters."""
+    carrying ``restarts`` as its per-container counters, ``terminations`` as its sidecars' last
+    terminations and ``memory_limits`` as the limits its spec declares."""
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=_TOOL_MANIFEST)
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
@@ -4041,12 +4046,27 @@ def _env_with_restarts(
             node_name="srvk8s4",
             deployment_id=SAMPLE_DEPLOYMENT_ID,
             container_restarts=frozenset(restarts.items()),
+            sidecar_terminations=frozenset((terminations or {}).items()),
+            container_memory_limits=frozenset((memory_limits or {}).items()),
             container_names=frozenset(
                 {"postgres", "minio", "esp-idf", "playwright", "arm-gcc", "go"}
             ),
         ),
     )
     return store
+
+
+def _terminated(
+    reason: str | None, exit_code: int | None, finished_at: datetime | None = None
+) -> ContainerTermination:
+    return ContainerTermination(reason=reason, exit_code=exit_code, finished_at=finished_at)
+
+
+_OOM_KILLED = _terminated("OOMKilled", 137, datetime(2026, 11, 12, 8, 15, 30, tzinfo=UTC))
+_TOOL_LOSS = (
+    "A restarted tool container comes back from its image, without what setup installed into it."
+)
+_PLAIN_RESTART_REMEDY = "Restart the environment to run setup again."
 
 
 def test_a_restarted_tool_sidecar_warns_naming_the_tools(
@@ -4063,6 +4083,15 @@ def test_a_restarted_tool_sidecar_warns_naming_the_tools(
         metadata_store,
         env_id,
         {"dev": 2, "postgres": 3, "esp-idf": 1, "playwright": 4, "arm-gcc": 5, "go": 0},
+        # A service's termination and a never-restarted tool's limit are on the pod too, and
+        # neither reaches the prose.
+        terminations={
+            "postgres": _OOM_KILLED,
+            "esp-idf": _terminated("Error", 1),
+            "playwright": _terminated("Error", None),
+            "arm-gcc": _terminated(None, 3),
+        },
+        memory_limits={"esp-idf": "2Gi", "go": "1Gi"},
     )
 
     env = store.get(env_id)
@@ -4071,13 +4100,120 @@ def test_a_restarted_tool_sidecar_warns_naming_the_tools(
     assert warning is not None
     assert warning.severity == IssueSeverity.warning  # the pod is up; every other container is fine
     assert warning.time is None  # live re-derived, so no timestamp (CT-20)
-    # Exactly the restarted tools are named, joined in `tools` declaration order (which here is
-    # neither the sorted order nor the pod's) — not `go` (a tool at 0 restarts), not the dev
-    # container and not the `postgres` service sidecar.
-    assert warning.detail == store_module._tool_restarted_detail("esp-idf, playwright, arm-gcc")
-    # Reading only this entry, the operator learns what was lost and what puts it back.
-    assert "setup installed into it is gone" in warning.detail
-    assert "Restart the environment" in warning.detail
+    # Exactly the restarted tools are named, in `tools` declaration order (which here is neither
+    # the sorted order nor the pod's) — not `go` (a tool at 0 restarts), not the dev container and
+    # not the `postgres` service sidecar. Each cause is the pod's own reason token and exit code,
+    # whichever of the two it reports. Reading only this entry, the operator learns what was lost
+    # and what puts it back: with no out-of-memory kill among them, that is still a plain restart.
+    assert warning.detail == (
+        "Restarted since the pod started: esp-idf (Error, exit code 1), "
+        f"playwright (Error), arm-gcc (exit code 3). {_TOOL_LOSS} {_PLAIN_RESTART_REMEDY}"
+    )
+
+
+def test_a_restart_the_pod_reports_no_termination_for_names_no_cause(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The counter moved and the pod says nothing about why — no termination at all, or one carrying
+    # neither a reason nor an exit code. The warning says so; it never guesses a cause.
+    env_id = "e-tool-no-cause"
+    store = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {"esp-idf": 1, "playwright": 1},
+        terminations={"playwright": _terminated(None, None)},
+        memory_limits={"esp-idf": "2Gi", "playwright": "2Gi"},
+    )
+
+    warning = _tool_restart_warning(store.get(env_id))
+    assert warning is not None
+    assert warning.detail == (
+        "Restarted since the pod started: esp-idf (the pod reports no cause), "
+        f"playwright (the pod reports no cause). {_TOOL_LOSS} {_PLAIN_RESTART_REMEDY}"
+    )
+
+
+def test_an_out_of_memory_kill_names_the_limit_and_the_key_that_raises_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R2 (KC-216): a restart alone brings the tool back at the limit it just hit, so the entry
+    # gives that limit and the key that raises it — on the `use:` entry for a catalog selector —
+    # and restarting becomes the step that applies it, no longer the fix on offer.
+    env_id = "e-tool-oom"
+    store = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {"esp-idf": 1},
+        terminations={"esp-idf": _OOM_KILLED},
+        memory_limits={"esp-idf": "2Gi", "playwright": "4Gi"},
+    )
+
+    warning = _tool_restart_warning(store.get(env_id))
+    assert warning is not None
+    assert warning.detail == (
+        f"Restarted since the pod started: esp-idf (ran out of memory, limit 2Gi). {_TOOL_LOSS} "
+        "Raise resources.limits.memory on its use: entry in .kubecoder/config.yaml, then restart "
+        "the environment, which also runs setup again."
+    )
+    assert _PLAIN_RESTART_REMEDY not in warning.detail
+
+
+def test_an_out_of_memory_kill_of_an_inline_tool_points_at_its_own_entry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An inline tool has no `use:` entry: its `resources` sits on its own entry under `tools:`.
+    # A pod whose spec declares no limit for it gives none rather than inventing one.
+    env_id = "e-tool-oom-inline"
+    store = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {"playwright": 1},
+        terminations={"playwright": _OOM_KILLED},
+    )
+
+    warning = _tool_restart_warning(store.get(env_id))
+    assert warning is not None
+    assert warning.detail == (
+        f"Restarted since the pod started: playwright (ran out of memory). {_TOOL_LOSS} Raise "
+        "resources.limits.memory on its entry under tools: in .kubecoder/config.yaml, then "
+        "restart the environment, which also runs setup again."
+    )
+
+
+def test_the_memory_remedy_is_aimed_at_the_tools_that_ran_out_of_memory(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Several tools restarted and not all for the same reason: the instruction says which ones it
+    # is about, and with an inline tool among them it names the place both shapes share.
+    env_id = "e-tool-oom-mixed"
+    store = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {"esp-idf": 1, "playwright": 2, "arm-gcc": 1},
+        terminations={
+            "esp-idf": _OOM_KILLED,
+            "playwright": _OOM_KILLED,
+            "arm-gcc": _terminated("Error", 1),
+        },
+        memory_limits={"esp-idf": "2Gi", "playwright": "4Gi", "arm-gcc": "1Gi"},
+    )
+
+    warning = _tool_restart_warning(store.get(env_id))
+    assert warning is not None
+    assert warning.detail == (
+        "Restarted since the pod started: esp-idf (ran out of memory, limit 2Gi), playwright "
+        f"(ran out of memory, limit 4Gi), arm-gcc (Error, exit code 1). {_TOOL_LOSS} For each "
+        "tool that ran out of memory, raise resources.limits.memory on its entry under tools: in "
+        ".kubecoder/config.yaml, then restart the environment, which also runs setup again."
+    )
 
 
 def test_a_healthy_pod_and_a_pod_less_env_carry_no_tool_restart_warning(
@@ -4095,20 +4231,70 @@ def test_a_healthy_pod_and_a_pod_less_env_carry_no_tool_restart_warning(
     assert _tool_restart_warning(stopped.get("e-tool-stopped")) is None
 
 
-def test_the_tool_restart_warning_carries_no_count(
+def test_the_tool_restart_warning_carries_no_count_and_no_time(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # `events._detail_for` compares this assembled prose to decide whether to re-render the
-    # operator's card, so an entry embedding the count would push a frame to every subscriber on
-    # every restart. One restart and nine read identically, and neither prose carries a digit.
-    once = _env_with_restarts(config, settings, metadata_store, "e-tool-once", {"esp-idf": 1})
-    nine = _env_with_restarts(config, settings, metadata_store, "e-tool-nine", {"esp-idf": 9})
+    # operator's card, so an entry embedding the count, or when the tool last stopped, would push a
+    # frame to every subscriber on every restart. One kill and nine read identically, whenever the
+    # last one finished, and reading the same pod twice yields the same prose.
+    once = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        "e-tool-once",
+        {"esp-idf": 1},
+        terminations={"esp-idf": _OOM_KILLED},
+        memory_limits={"esp-idf": "2Gi"},
+    )
+    nine = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        "e-tool-nine",
+        {"esp-idf": 9},
+        terminations={
+            "esp-idf": replace(_OOM_KILLED, finished_at=datetime(2026, 11, 12, 21, 4, tzinfo=UTC))
+        },
+        memory_limits={"esp-idf": "2Gi"},
+    )
 
     first = _tool_restart_warning(once.get("e-tool-once"))
     later = _tool_restart_warning(nine.get("e-tool-nine"))
     assert first is not None and later is not None
     assert first.detail == later.detail
-    assert first.detail is not None and not any(char.isdigit() for char in first.detail)
+    assert _tool_restart_warning(once.get("e-tool-once")) == first
+    # The only digits are the limit's: nothing counts restarts or dates one.
+    assert first.detail is not None
+    assert [char for char in first.detail if char.isdigit()] == ["2"]
+
+
+def test_the_tool_restart_warning_moves_when_a_cause_changes(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The other half of the re-render gate: the same tool, restarted for a different reason, is a
+    # different entry, so the card does follow a cause that changed.
+    killed = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        "e-tool-killed",
+        {"esp-idf": 1},
+        terminations={"esp-idf": _OOM_KILLED},
+    )
+    crashed = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        "e-tool-crashed",
+        {"esp-idf": 2},
+        terminations={"esp-idf": _terminated("Error", 1)},
+    )
+
+    first = _tool_restart_warning(killed.get("e-tool-killed"))
+    later = _tool_restart_warning(crashed.get("e-tool-crashed"))
+    assert first is not None and later is not None
+    assert first.detail != later.detail
 
 
 def test_the_tool_restart_warning_holds_a_fixed_slot_among_the_live_warnings(

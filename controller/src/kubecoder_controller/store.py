@@ -74,6 +74,7 @@ from .env_shape import (
 from .gitclient import github_repo_url
 from .live import (
     UNSCHEDULABLE_REASON,
+    ContainerTermination,
     CrashLoop,
     LiveCache,
     LivePod,
@@ -351,23 +352,74 @@ _STALE_WORKER_DETAIL = (
 # untouched, so D165's "can't start" demarcation does not apply. Keyed on the RESTART COUNT rather
 # than on a termination reason — the count catches every cause, and it is clear of the crash-loop
 # verdict, which fires only while the pod is not Ready, after `CRASH_LOOP_RESTART_THRESHOLD`
-# restarts with no Ready in between, and so never fires for a single OOMKill on a healthy pod. No
-# status gate: the signal is the live pod's own counter, so the entry rides exactly as long as the
-# pod carrying it and clears when the env is recreated.
+# restarts with no Ready in between, and so never fires for a single OOMKill on a healthy pod. The
+# termination only says WHY, where the pod reports one. No status gate: the signal is the live
+# pod's own counter, so the entry rides exactly as long as the pod carrying it and clears when the
+# env is recreated.
 _TOOL_RESTARTED_TITLE = "A tool container in this environment restarted"
+# The `terminated.reason` Kubernetes writes for a container the kernel killed at its memory limit.
+_OOM_KILLED_REASON = "OOMKilled"
 
 
-def _tool_restarted_detail(names: str) -> str:
-    """The tool-restart warning's prose, naming the tool containers that restarted.
+@dataclass(frozen=True)
+class _RestartedTool:
+    """One tool sidecar whose restart counter has moved, with what the pod says about it."""
 
-    Names, never counts: ``events._detail_for`` compares this assembled prose to decide whether to
-    re-render the operator's card, so an entry carrying the count (or an age, or a timestamp) would
-    push a frame to every subscriber on every restart. The name set moves only when a different tool
-    restarts."""
+    name: str
+    is_selector: bool  # a `use:` entry, else an inline tool's own entry
+    termination: ContainerTermination | None  # None where the pod reports none
+    memory_limit: str | None
+
+    @property
+    def out_of_memory(self) -> bool:
+        return self.termination is not None and self.termination.reason == _OOM_KILLED_REASON
+
+
+def _tool_restart_cause(tool: _RestartedTool) -> str:
+    """Why ``tool`` stopped, in the pod's own terms: its reason token and exit code verbatim, an
+    out-of-memory kill spelled out with the limit it hit, and no cause at all where the pod reports
+    neither."""
+    if tool.out_of_memory:
+        limit = f", limit {tool.memory_limit}" if tool.memory_limit is not None else ""
+        return f"ran out of memory{limit}"
+    termination = tool.termination
+    parts = []
+    if termination is not None and termination.reason is not None:
+        parts.append(termination.reason)
+    if termination is not None and termination.exit_code is not None:
+        parts.append(f"exit code {termination.exit_code}")
+    return ", ".join(parts) or "the pod reports no cause"
+
+
+def _tool_restart_remedy(tools: list[_RestartedTool]) -> str:
+    """The warning's closing instruction. A restart alone brings an out-of-memory kill back at the
+    same limit, so there it names the key that raises the limit and where that key goes — a
+    ``use:`` entry and an inline tool's own entry both carry ``resources``, and both sit under
+    ``tools:``."""
+    out_of_memory = [tool for tool in tools if tool.out_of_memory]
+    if not out_of_memory:
+        return "Restart the environment to run setup again."
+    all_selectors = all(tool.is_selector for tool in out_of_memory)
+    entry = "its use: entry" if all_selectors else "its entry under tools:"
+    opening = "Raise" if len(tools) == 1 else "For each tool that ran out of memory, raise"
     return (
-        f"Restarted since this environment's pod started: {names}. A tool container that restarts "
-        "comes back from its image, so anything the environment's setup installed into it is gone. "
-        "Restart the environment to run setup again."
+        f"{opening} resources.limits.memory on {entry} in .kubecoder/config.yaml, then restart "
+        "the environment, which also runs setup again."
+    )
+
+
+def _tool_restarted_detail(tools: list[_RestartedTool]) -> str:
+    """The tool-restart warning's prose: each restarted tool container with why it stopped, what
+    the restart cost, and what to do.
+
+    Names and causes, never counts: ``events._detail_for`` compares this assembled prose to decide
+    whether to re-render the operator's card, so an entry carrying the count (or an age, or the
+    termination's timestamp) would push a frame to every subscriber on every restart. The prose
+    moves only when a different tool restarts or a tool's cause changes."""
+    restarted = ", ".join(f"{tool.name} ({_tool_restart_cause(tool)})" for tool in tools)
+    return (
+        f"Restarted since the pod started: {restarted}. A restarted tool container comes back "
+        f"from its image, without what setup installed into it. {_tool_restart_remedy(tools)}"
     )
 
 
@@ -531,7 +583,7 @@ def _assemble_issues(
     deployment_id: str,
     setup: SetupStatus | None,
     sshd_issue: EnvIssue | None,
-    restarted_tools: list[str],
+    restarted_tools: list[_RestartedTool],
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
 
@@ -585,8 +637,9 @@ def _assemble_issues(
 
     A **tool-restart warning** joins them for an env whose live pod has a tool sidecar with a
     restart count above zero (``restarted_tools``, slice 218): that container came back from its
-    image and the setup product inside it went with the old one. Report only — nothing re-runs
-    setup — and no status gate, because the counter it reads is the pod's own.
+    image and the setup product inside it went with the old one. It names why each one stopped,
+    where the pod reports it. Report only — nothing re-runs setup — and no status gate, because the
+    counter it reads is the pod's own.
 
     A **setup-failure warning** joins them for an env whose ``setup`` blob — the same value the
     projection puts on ``Environment.setup``, and its whole input here — holds a failed step (slice
@@ -749,7 +802,7 @@ def _assemble_issues(
             EnvIssue(
                 severity=IssueSeverity.warning,
                 title=_TOOL_RESTARTED_TITLE,
-                detail=_tool_restarted_detail(", ".join(restarted_tools)),
+                detail=_tool_restarted_detail(restarted_tools),
             )
         )
 
@@ -794,8 +847,9 @@ def _assemble_issues(
     ]
 
 
-def _restarted_tools(manifest: Manifest | None, pod: LivePod | None) -> list[str]:
-    """The env's tool sidecars whose restart counter has moved, in ``tools`` declaration order.
+def _restarted_tools(manifest: Manifest | None, pod: LivePod | None) -> list[_RestartedTool]:
+    """The env's tool sidecars whose restart counter has moved, in ``tools`` declaration order,
+    each with its most recent termination and its memory limit as the pod carries them.
 
     WHICH containers are the tool ones comes off the manifest: nothing on the pod marks them (no
     annotation lists them), and the composer names a tool sidecar after the tool
@@ -807,7 +861,18 @@ def _restarted_tools(manifest: Manifest | None, pod: LivePod | None) -> list[str
     if manifest is None or pod is None:
         return []
     restarted = {name for name, count in pod.container_restarts if count > 0}
-    return [name for name, _expose, _is_selector in normalized_tools(manifest) if name in restarted]
+    terminations = dict(pod.sidecar_terminations)
+    memory_limits = dict(pod.container_memory_limits)
+    return [
+        _RestartedTool(
+            name=name,
+            is_selector=is_selector,
+            termination=terminations.get(name),
+            memory_limit=memory_limits.get(name),
+        )
+        for name, _expose, is_selector in normalized_tools(manifest)
+        if name in restarted
+    ]
 
 
 def _declared_repos(repo: str, manifest: Manifest | None, clone_host: str) -> list[DeclaredRepo]:

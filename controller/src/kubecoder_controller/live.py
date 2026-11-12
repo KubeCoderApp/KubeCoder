@@ -29,6 +29,17 @@ from .metadata import ReadyWatermark
 
 
 @dataclass(frozen=True)
+class ContainerTermination:
+    """One container run's end, as the pod's own status reports it: the ``terminated`` state's
+    ``reason`` (``OOMKilled``, ``Error``, ``Completed``), ``exit_code`` and ``finished_at``,
+    verbatim. Each is ``None`` where the status carries none — never a synthesized cause."""
+
+    reason: str | None
+    exit_code: int | None
+    finished_at: datetime | None
+
+
+@dataclass(frozen=True)
 class LivePod:
     phase: str  # k8s pod phase (Pending/Running/Succeeded/Failed/Unknown)
     ready: bool  # the pod Ready condition (AND of all containers)
@@ -54,6 +65,17 @@ class LivePod:
     # see a sidecar at all. A frozenset of pairs rather than a dict: this dataclass is frozen and
     # its instances are handed out of ``LiveCache`` to several threads at once.
     container_restarts: frozenset[tuple[str, int]] = frozenset()
+    # Each native sidecar's MOST RECENT termination, keyed by container name — the tool, service,
+    # samba and image-builder containers alike (an init container the spec gives ``restartPolicy:
+    # Always``). The run that just ended (``state.terminated``) where the container is down right
+    # now, else the previous run's (``last_state.terminated``). RAW, like ``container_restarts``
+    # above: a clean exit is recorded as it stands, and a sidecar that has never terminated is
+    # absent. The main containers' restart cause stays ``restart_reason`` below.
+    sidecar_terminations: frozenset[tuple[str, ContainerTermination]] = frozenset()
+    # The memory limit each container's SPEC declares (``resources.limits.memory``), keyed by
+    # container name, as the pod carries the quantity (``"1Gi"``). A container declaring none is
+    # absent.
+    container_memory_limits: frozenset[tuple[str, str]] = frozenset()
     deleting: bool = False  # deletion_timestamp set → terminating
     pod_ip: str | None = None  # in-cluster IP the controller reaches the worker on (R14)
     # Why the pod *involuntarily* restarted (slice 007, #14): the raw k8s reason string
@@ -536,19 +558,66 @@ def _container_restarts(obj: Any) -> frozenset[tuple[str, int]]:
     )
 
 
+def _spec_init_containers(obj: Any) -> list[Any]:
+    """The pod spec's init containers — the native sidecars and the run-to-completion inits.
+
+    BOTH spellings of the list are read, exactly as ``capacity._pod_committed_bytes`` reads them:
+    :func:`_get` walks keys and attributes literally and converts no case, the composed pod body is
+    a plain dict keyed ``initContainers`` and production hands this function a ``V1Pod`` model
+    object whose attribute is ``init_containers``. A single-spelling read would pass the whole suite
+    against the dict-shaped fake and lose every sidecar in the cluster."""
+    return _get(obj, "spec", "initContainers") or _get(obj, "spec", "init_containers") or []
+
+
 def _spec_containers(obj: Any) -> list[Any]:
     """Every container the pod's ``spec`` declares — ``spec.containers`` plus the native sidecars,
-    which are init containers (slice 142).
+    which are init containers (slice 142)."""
+    return [*(_get(obj, "spec", "containers") or []), *_spec_init_containers(obj)]
 
-    BOTH spellings of the init list are read, exactly as ``capacity._pod_committed_bytes`` reads
-    them: :func:`_get` walks keys and attributes literally and converts no case, the composed pod
-    body is a plain dict keyed ``initContainers`` and production hands this function a ``V1Pod``
-    model object whose attribute is ``init_containers``. A single-spelling read would pass the whole
-    suite against the dict-shaped fake and lose every sidecar in the cluster."""
-    return [
-        *(_get(obj, "spec", "containers") or []),
-        *(_get(obj, "spec", "initContainers") or _get(obj, "spec", "init_containers") or []),
-    ]
+
+def _sidecar_terminations(obj: Any) -> frozenset[tuple[str, ContainerTermination]]:
+    """Each native sidecar's most recent termination, off ``status.init_container_statuses``.
+
+    WHICH init containers are sidecars comes off the spec: Kubernetes makes an init container a
+    sidecar by its ``restartPolicy: Always``, read in both spellings for the reason
+    :func:`_spec_init_containers` gives. The status is snake_case only, like
+    :func:`_container_restarts`."""
+    sidecars = {
+        _get(container, "name")
+        for container in _spec_init_containers(obj)
+        if (_get(container, "restartPolicy") or _get(container, "restart_policy")) == "Always"
+    }
+    found: set[tuple[str, ContainerTermination]] = set()
+    for cs in _get(obj, "status", "init_container_statuses") or []:
+        name = _get(cs, "name")
+        if not name or name not in sidecars:
+            continue
+        terminated = _get(cs, "state", "terminated") or _get(cs, "last_state", "terminated")
+        if terminated is None:
+            continue
+        found.add(
+            (
+                name,
+                ContainerTermination(
+                    reason=_get(terminated, "reason"),
+                    exit_code=_get(terminated, "exit_code"),
+                    finished_at=_as_datetime(_get(terminated, "finished_at")),
+                ),
+            )
+        )
+    return frozenset(found)
+
+
+def _container_memory_limits(obj: Any) -> frozenset[tuple[str, str]]:
+    """Each ``(container, memory limit)`` of a spec container declaring
+    ``resources.limits.memory``."""
+    found: set[tuple[str, str]] = set()
+    for container in _spec_containers(obj):
+        name = _get(container, "name")
+        limit = _get(container, "resources", "limits", "memory")
+        if name and limit is not None:
+            found.add((name, str(limit)))
+    return frozenset(found)
 
 
 def _container_names(obj: Any) -> frozenset[str]:
@@ -617,6 +686,8 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         restart_count=restart_count,
         crash_loop_restarts=_crash_loop_restarts(obj),
         container_restarts=_container_restarts(obj),
+        sidecar_terminations=_sidecar_terminations(obj),
+        container_memory_limits=_container_memory_limits(obj),
         deleting=_get(obj, "metadata", "deletion_timestamp") is not None,
         pod_ip=_get(obj, "status", "pod_ip"),
         restart_reason=restart_reason,
