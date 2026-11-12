@@ -1044,10 +1044,12 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
 The worker ships as its own `scratch` image that is **never run**, and its image **root is the
 binaries directory**: the controller declares it as a Kubernetes **ImageVolume** mounted
 **read-only** at `/opt/kubecoder/bin` on the dev container, carrying `worker` (the static Go binary)
-plus three build-time relative symlinks to it — `kc`, `cexec`, `cexecd`. `basename(argv[0])` selects
-the mode ([D125](../../../KubeCoderSpecs/decisions.md#d125)) — `worker` the daemon, `kc` the in-pod CLI, `cexec` the exec
-shim, `cexecd` the tool-sidecar exec daemon — so `/opt/kubecoder/bin` leading `PATH` is what makes
-them reachable. The packaged VS Code session-restore extension is a **second** ship image, mounted at
+plus build-time relative symlinks to it — `kc`, `cexec`, `cexecd`, `kanikod`, `renderpolicy` and
+`imagebuilder/kaniko`, as the layout table in
+[binary-modes.md](../../worker/docs/binary-modes.md#packaging-and-delivery) lists them.
+`basename(argv[0])` selects the mode ([D125](../../../KubeCoderSpecs/decisions.md#d125)) — `worker` the daemon, `kc` the
+in-pod CLI, `cexec` the exec shim — so `/opt/kubecoder/bin` leading `PATH` is what makes the CLIs
+reachable. The packaged VS Code session-restore extension is a **second** ship image, mounted at
 `/opt/kubecoder/share`, where the worker resolves it relative to its own executable
 (`../share/extension.vsix`, [D095](../../../KubeCoderSpecs/decisions.md#d095)). Neither takes a `subPath` — this cluster
 silently ignores it on an ImageVolume — so each image root lands whole at the path its contents
