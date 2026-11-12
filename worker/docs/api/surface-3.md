@@ -138,9 +138,10 @@ payload the marshaled Task-01 contract model. A `message` frame carries one main
 message's whole text, its `final` flag (true when its text is a `result`'s) and its turn: the log
 holds one message line per settled message beside the condensed lines
 ([../sessions/headless-engine.md](../sessions/headless-engine.md)). `format=raw` frames the raw file —
-`claude`'s own stdout, less the nudge's turn (D291, same doc) — as `event: raw` frames, each an `id:`
-carrying the raw file's byte offset after the line and a `data:` carrying the line as it is, no
-model. Either format ends on a terminal `event: result`(`ResultEvent`) — or, for a bounded `waitMs`,
+`claude`'s own stdout, less the nudge's turn short of its `result` (D291, same doc) — as `event: raw`
+frames, each an `id:` carrying the raw file's byte offset after the line and a `data:` carrying the
+line as it is, no model; that `result`'s frame alone carries a `tag: nudge` field between the two
+(D301). Either format ends on a terminal `event: result`(`ResultEvent`) — or, for a bounded `waitMs`,
 an `event: incomplete`(current `HeadlessStatus`) end marker. `offset` (default 0) replays the
 format's file from that byte offset first, so a reconnecting client resumes exactly, off a `log` or
 `message` frame's `offset` or a `raw` frame's `id:`. Heartbeats keep the connection open through a

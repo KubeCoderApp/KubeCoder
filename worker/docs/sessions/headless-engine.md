@@ -282,10 +282,10 @@ non-JSON line, and what the process prints after its terminal `result` while it 
 reaches the raw file alone. It is the data a client renders a native chat view from, and it is kept
 on disk rather than sent live only, so a late open or a reconnect replays the deltas as well. It
 leaves out one span: the main thread's lines of the turn known to be the nudge's, from the opener at
-which the tracker identifies that turn through its `result` (`turnTracker.observeLine`). That is
-decided **by position** as each line arrives, because a `WAITING` reply cannot be told from its
-first delta, so no content is judged and the reply's other rules do not reach the raw file: a
-`WAITING` outside the nudge's turn, and a turn the tracker cannot tell is the nudge's, are kept
+which the tracker identifies that turn up to its `result` (`turnTracker.observeLine`), which stays
+(below). That is decided **by position** as each line arrives, because a `WAITING` reply cannot be
+told from its first delta, so no content is judged and the reply's other rules do not reach the raw
+file: a `WAITING` outside the nudge's turn, and a turn the tracker cannot tell is the nudge's, are kept
 whole. Inside the span two kinds of line stay: `claude`'s task-status notices (`system` lines
 `task_started`, `task_progress`, `task_updated`, `task_notification`, `background_tasks_changed`),
 without which a reader would show a task the nudge stopped as running for good, and a sub-agent's
@@ -296,6 +296,22 @@ send that ends inside the nudge's turn — an interrupt, an exit — leaves the 
 `appendLog` writes a stdout line to the raw file and its condensed lines to the log in one critical
 section, each file advancing its own cached size, so the raw file's byte offsets are its own and,
 like the log's, monotonic across turns.
+
+**The nudge turn's `result` line stays, its frame tagged (D301).** The line carries the run's
+cumulative `modelUsage` and `total_cost_usd`, so a client that reads a run's figures off its last
+`result` line would, without it, under-count a run that ends by answering the nudge, by that turn's
+own calls. It goes into the file verbatim like any other line; what marks it as the worker's
+exchange, for a client to hide, is a `tag: nudge` field on its `raw` frame, between `id:` and
+`data:`. The tag sits beside the line rather than in it, so the file stays `claude`'s bytes alone
+(D291) and the frames' offsets count nothing else; and it is a field of the `raw` frame rather than
+an event of its own because an SSE client ignores a field it does not know, so a reader unaware of
+the tag takes the frame as any other. It marks that one line: a `WAITING` result outside the nudge's
+turn, and the result of a turn the tracker cannot tell is the nudge's, go untagged. `appendLog`
+records the offset after each tagged line (`sessionState.rawNudge`) in the critical section that
+appends the line, and a stream takes that list under the lock it reads the file's size under, so no
+frame is read before its tag; each frame's offset is looked up in it, so the tag is on the frame
+live and on every replay alike. The list is held in memory, not on disk beside the file: a headless
+session does not outlive the worker process, and the boot sweep deletes its files (below).
 
 The response is delivered as a **replayable event stream**, not a JSON return
 (`Engine.StreamResponse(ctx, name, waitMs, offset)` over the condensed log, D150, or
@@ -311,9 +327,10 @@ SSE; one loop serves both):
   carries the same message frames, flags included. Every message frame of a turn precedes the turn's
   `result` event.
 - **`raw` events** are the raw stream's alone, one per raw-file line: the line as `claude` printed
-  it and the raw file's byte offset after it. A raw stream carries no `log` or `message` event, and
-  an offset from one file means nothing in the other. The drained post-terminal lines are written
-  before the result is buffered, so every raw line of a turn precedes its `result` event.
+  it, the raw file's byte offset after it, and on the nudge turn's `result` line its tag. A raw
+  stream carries no `log` or `message` event, and an offset from one file means nothing in the
+  other. The drained post-terminal lines are written before the result is buffered, so every raw
+  line of a turn precedes its `result` event.
 - a terminal **`result` event** carries the monotonic turn and ends an **unbounded** stream (`waitMs`
   omitted — the CLI path). If the turn already finished, the stream replays its file then delivers
   the **buffered** result immediately.
@@ -424,11 +441,13 @@ turn increment + buffered result); the response stream (unconditional logs → t
 reconnect, buffered-result replay, bounded `incomplete`, ctx cancel, offsets == on-disk byte
 positions); the message frames over the captures (one per message, held until settled, the final
 flag, the nudge rule, replay by offset); the raw file over the captures (verbatim, the nudge's turn
-left out with its task notices and spliced-in sub-agent lines kept, a send ending inside that turn
-leaving the next whole) and the raw stream (replay equal to the file, reconnect at every frame, the
-worker's result last); chunked reads; head/tail reads; the reaper (injected clock — request resets, ≥1h reaps, busy skipped);
-the boot sweep (orphans deleted, the sibling registry untouched); and cross-kind name coexistence. The
-process supervisor is exercised against a real controlled binary (`sh`) for spawn/stdin/stdout/kill.
+left out short of its result, with its task notices and spliced-in sub-agent lines kept, a send
+ending inside that turn leaving the next whole and untagged) and the raw stream (replay equal to the
+file, reconnect at every frame, the nudge turn's result the one frame tagged, live and on every
+reconnect, no tag on a stream without a nudge, the worker's result last); chunked reads; head/tail
+reads; the reaper (injected clock — request resets, ≥1h reaps, busy skipped); the boot sweep
+(orphans deleted, the sibling registry untouched); and cross-kind name coexistence. The process
+supervisor is exercised against a real controlled binary (`sh`) for spawn/stdin/stdout/kill.
 
 The end-to-end path is in the ordinary `go test ./...`: the engine spawns the `claude` shim through
 the real `osSpawn`, and the fake behind that seam is held to the same scenario set the real spawn is

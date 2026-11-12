@@ -47,11 +47,15 @@ start. `capture.sh <scenario>...` takes only the named scenarios — the names a
 selection that leaves out a golden with no committed entry fails the run.
 
 The throwaway home holds a copy of the operator's `.credentials.json`, a `settings.json` carrying
-`skipDangerousModePermissionPrompt` and `syncClaudeAiSkills: false`, and a `.claude.json` answering
-onboarding. Without the prompt skip and the onboarding answer the interactive launch parks on a
-first-run wizard and never writes a status file. The skill sync is off because a stream's
-`system`/`commands_changed` records would otherwise list the account's claude.ai skills, which the
-scrub's redaction check refuses.
+`skipDangerousModePermissionPrompt`, `syncClaudeAiSkills: false` and
+`disableClaudeAiConnectors: true`, and a `.claude.json` answering onboarding. Without the prompt
+skip and the onboarding answer the interactive launch parks on a first-run wizard and never writes a
+status file. The skill sync is off because a stream's `system`/`commands_changed` records would
+otherwise list the account's claude.ai skills, which the scrub's redaction check refuses. The
+connectors are off because every session would otherwise list the account's claude.ai connectors —
+their `mcp__claude_ai_…` tools in an `init` record's `tools[]` and in a `deferred_tools_delta`
+attachment, their `claude.ai …` display names in `mcp_servers[]` and in that attachment's pending
+and failed lists — which the verification refuses ([below](#the-redaction)).
 
 - **The headless captures** are driven with `buildArgv`'s list verbatim — the script's
   `HEADLESS_ARGV`, `--include-partial-messages` among it, plus the cross-session refusal payload it
@@ -127,7 +131,6 @@ and whole events no worker parser reads stay in.
 | `procStart` | `10000000` |
 | `pidDomain` | `linux:0…0:pid:[4026531836]` |
 | `tmux` | `claude-shim-capture:@0.%0` |
-| a connector's display name, and each tool name it contributes | `claude.ai connector <NN>`, and `mcp__claude_ai_connector_<NN>__tool_<NNNN>` |
 | the capture machine's home, in a path no `HOME` override reached | the capture home, `/tmp/claude-shim-capture/home` |
 
 Because it maps by shape and by a small set of keys, a live value in a shape it does not map survives
@@ -138,7 +141,7 @@ resumed agent by a seven-character prefix of its live id, which no worker parser
 
 ### The redaction
 
-The captures come off a real machine and a real account, and four surfaces carry that machine's or
+The captures come off a real machine and a real account, and three surfaces carry that machine's or
 that account's content rather than the binary's. The scrub blanks them — the one rule that changes
 what a record says:
 
@@ -146,19 +149,14 @@ what a record says:
   the system prompt and the tool schemas around it; `session_context`, the account's own details;
   and `instructions`, the instruction files the machine's managed policy contributes, its
   `/etc/claude-code/CLAUDE.md` verbatim among them. Every value in the attachment is blanked to its
-  type's zero — `""`, `0`, `false` — its keys, its `type` fields and the record around it kept, and
-  the record's own `rendered` array goes with it: it repeats the same payload as the prose the
-  session read;
+  type's zero — `""`, `0`, `false` — its keys, each `type` that holds a string (what a record or
+  block is) and the record around it kept, and the record's own `rendered` array goes with it: it
+  repeats the same payload as the prose the session read. A `type` holding anything else — a tool
+  schema's property named `type` holds an object — is payload, blanked like the rest;
 - **the request snapshot** a transcript records beside them: an `api-request-shape` record's `shape`
   (the system prompt and the tool schemas) and an `api-request-blob` record's `message` (the
   messages sent, which repeat the managed instructions and the account's details as the reminders
   the session read), each blanked to its zeros the same way, the record kept;
-- **the account's connector inventory**, in both shapes it occupies: the `mcp__claude_ai_…` tool
-  names in an `init` record's `tools[]` and in a `deferred_tools_delta` attachment, and the
-  connectors' display names in `mcp_servers[]` and in that attachment's pending and failed lists. One
-  map for the whole run rather than one per group — a connector is the same connector in every
-  capture — and both shapes go through it, so a tool name and the server entry it belongs to still
-  agree afterwards;
 - **the capture machine's home**, in the two paths no `HOME` override reaches: `provenance.json`'s
   `claudeBinary`, and the absolute command of a hook the machine's managed settings registered, which
   the `system`/`stop_hook_summary` record names. The synthetic is the capture home rather than a
@@ -172,12 +170,20 @@ every record it captured stays honest about what the binary emits. Nothing a wor
 changes shape or value, and a blanked record is the only one re-serialised — every other line keeps
 the bytes it was captured with.
 
-**What the redaction misses fails the run.** Its verification does not reuse the patterns that
-redact. Every occurrence of the `mcp__claude_ai_` and `claude.ai ` prefixes must continue as a
-synthetic, so a connector named only inside a sentence — where nothing marks where the name ends —
-or carrying a character the renamer's pattern lacks stops the capture instead of shipping; and a
-blanked payload must hold nothing but zeros. `goldens_redaction_test.go` makes both checks again,
-apart from the script, of the committed bytes.
+**What the scrub leaves in fails the run.** A capture lists no connector, so neither the
+`mcp__claude_ai_` nor the `claude.ai ` prefix may occur in a golden at all, whatever follows it: a
+connector the setting failed to keep out, or one named only inside a sentence, stops the capture
+instead of shipping. A blanked payload must hold nothing but zeros. Either failure stops the run
+before it writes a single file.
+
+Ten of the committed goldens — every `headless_*.jsonl` but `headless_success.jsonl` and
+`headless_error.jsonl`, and `transcript_interactive.jsonl` — were taken with the account's
+connectors on, and carry their inventory under synthetic names: `claude.ai connector <NN>` for a
+connector's display name and `mcp__claude_ai_connector_<NN>__tool_<NNNN>` for each tool name it
+contributes, as `provenance.json`'s `syntheticValues.connector` records. `goldens_redaction_test.go`
+checks the committed bytes again, apart from the script: a connector prefix there may continue only
+as one of those synthetic names, and a blanked payload may hold nothing but zeros, its `type` fields
+aside.
 
 ## What the captures turned out to hold
 

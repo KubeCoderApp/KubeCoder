@@ -186,10 +186,11 @@ the root [`docs/`](../../docs/index.md).
   gets, the whole-turn reply a resolution buffers and the nudge exchange it leaves out, the
   replayable on-disk log with its offset stream, the message line that carries each main-thread
   assistant message whole and when it is settled final or not, the raw file of `claude`'s stdout
-  less the nudge's turn and its own offset stream (D291), the idle reaper, pod-restart non-survival
-  and the boot sweep (D149/D150), the two ways a session gives up the fleet tools and the one that
-  takes the credential too (D295), a boxed session's scope, refusals and per-turn box and hook, and
-  why a headless turn refuses inbound peer messages unless the create opted in (D241).
+  less the nudge's turn short of its tagged `result` and its own offset stream (D291, D301), the idle
+  reaper, pod-restart non-survival and the boot sweep (D149/D150), the two ways a session gives up
+  the fleet tools and the one that takes the credential too (D295), a boxed session's scope,
+  refusals and per-turn box and hook, and why a headless turn refuses inbound peer messages unless
+  the create opted in (D241).
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /
   `--new` / `--ui`), TTY detection and the no-TTY create rule, the two-tab picker's construction, and
   the two tabs' row rules (D072/D163/D172).
