@@ -44,7 +44,8 @@ class TimerOutcome(StrEnum):
 
 class TimerRow(BaseModel):
     """One ``list_timers`` headline. ``last_run_at`` / ``last_outcome`` come from the more recent
-    of the timer's last success and last failure — ``None`` on a timer that has never run."""
+    of the timer's last success and last failure — ``None`` on a timer that has never run.
+    ``failed_runs``, ``retry_at`` and ``in_error`` are the ``Timer``'s own, a one-off's retries."""
 
     timer_id: str
     title: str
@@ -53,6 +54,9 @@ class TimerRow(BaseModel):
     next_run_at: datetime | None
     last_run_at: datetime | None
     last_outcome: TimerOutcome | None
+    failed_runs: int | None
+    retry_at: datetime | None
+    in_error: bool
 
 
 class CreatedTimer(BaseModel):
@@ -98,6 +102,9 @@ def _row(timer: Timer) -> TimerRow:
         next_run_at=timer.next_run_at,
         last_run_at=last_run_at,
         last_outcome=last_outcome,
+        failed_runs=timer.failed_runs,
+        retry_at=timer.retry_at,
+        in_error=timer.in_error,
     )
 
 
@@ -113,13 +120,16 @@ def register_timer_tools(mcp: FastMCP, context: AdapterContext) -> None:
         ] = None,
     ) -> list[TimerRow]:
         """List the timers — prompts run on a schedule — of every project, or of one `repo`'s;
-        headlines only. Each row is
-        `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome}`: `schedule` is
-        `cron <expression>` or, for a one-off, `at <time>`; `last_run_at` and `last_outcome`
-        (`succeeded`, `skipped` or `failed`) are the more recent of the timer's last success and
-        last failure, null on a timer that has never run. The prompt, the run in flight and each
-        run's detail — why it was skipped or failed, where it ran, its result — are
-        `get_timer`'s."""
+        headlines only. Each row is `{timer_id, title, repo, schedule, next_run_at, last_run_at,
+        last_outcome, failed_runs, retry_at, in_error}`: `schedule` is `cron <expression>` or, for
+        a one-off, `at <time>`; `last_run_at` and `last_outcome` (`succeeded`, `skipped` or
+        `failed`) are the more recent of the timer's last success and last failure, null on a timer
+        that has never run. A one-off whose scheduled run failed or was skipped is retried: while a
+        retry is pending, `retry_at` is when it is due — `next_run_at` is that time too — and
+        `failed_runs` is which retry it is, `1` for the first. `in_error` is true once the retries
+        are used up: the one-off then runs only by `run_timer`. Outside that the three are null,
+        null and false, as on every cron timer. The prompt, the run in flight and each run's
+        detail — why it was skipped or failed, where it ran, its result — are `get_timer`'s."""
         timers = await call_controller(controller.list_timers(repo))
         return [_row(timer) for timer in timers]
 
@@ -128,7 +138,10 @@ def register_timer_tools(mcp: FastMCP, context: AdapterContext) -> None:
         """Get one timer whole: its schedule and the `timezone` its cron is read in, the prompt,
         `model` / `reasoningEffort`, `nextRunAt`, the run in flight (`running`), and the last-run
         record split in two — `lastSuccess`, and `lastFailure`, whose `outcome` is `skipped` or
-        `failed` with a `reason` and, for an `in-use` skip, each environment judged and why."""
+        `failed` with a `reason` and, for an `in-use` skip, each environment judged and why. A
+        one-off's retries are `failedRuns`, its scheduled runs failed in a row, `retryAt`, when
+        the pending retry is due, and `inError`, true once the retries are used up; null, null
+        and false outside them and on a cron timer."""
         return await call_controller(controller.get_timer(timer_id))
 
     @mcp.tool()

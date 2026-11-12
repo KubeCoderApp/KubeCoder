@@ -70,6 +70,7 @@ from .conftest import (
     make_client,
     make_enrollment,
     make_env,
+    make_one_off,
     make_session,
     make_settings,
     make_timer,
@@ -5970,6 +5971,69 @@ def test_a_first_seen_timer_and_a_re_seed_broadcast_nothing(controller) -> None:
     drive(controller, body)
 
 
+# --- 255: a one-off's retries alert once, as it enters the error state (Ruling D2) --------------
+
+
+def _cycle_failure(hour: int, reason: TimerFailureReason = TimerFailureReason.in_use):
+    return timer_failure(reason, ended_at=datetime(2026, 9, 19, hour, 0, tzinfo=UTC))
+
+
+def test_a_one_off_whose_four_runs_fail_alerts_once_as_it_enters_the_error_state(
+    controller,
+) -> None:  # 255 V05
+    # Each failure a retry still follows sends nothing; the fourth sends the one alert, loud, and
+    # says the retries are used up. A run now that then fails alerts as any failure does.
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_one_off())
+        for failed_runs in (1, 2, 3):
+            ended = 2 * failed_runs
+            retry_at = datetime(2026, 9, 19, ended + 1, 0, tzinfo=UTC)
+            await d.timer_frame(
+                make_one_off(
+                    failed_runs=failed_runs, retry_at=retry_at, last_failure=_cycle_failure(ended)
+                )
+            )
+            # the retry's run starts: the retry is consumed and the count stays
+            await d.timer_frame(
+                make_one_off(
+                    failed_runs=failed_runs,
+                    running=timer_running(),
+                    last_failure=_cycle_failure(ended),
+                )
+            )
+        assert d.rec.of("sendMessage") == []
+        fourth = _cycle_failure(8, TimerFailureReason.timeout).model_copy(update={"env_id": "e-1"})
+        await d.timer_frame(make_one_off(failed_runs=4, last_failure=fourth))
+        sends = d.rec.of("sendMessage")
+        assert [p["text"] for p in sends] == [
+            "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — timed out in KubeCoder-1\n"
+            "Its retries are used up: it runs again only on Run now."
+        ]
+        assert not sends[0].get("disable_notification")
+        # a run now in the error state that fails: an alert as today, the retries line gone
+        again = _cycle_failure(10, TimerFailureReason.turn_error)
+        await d.timer_frame(make_one_off(failed_runs=4, last_failure=again))
+        assert [p["text"] for p in d.rec.of("sendMessage")][1:] == [
+            "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — the turn ended in an error"
+        ]
+
+    drive(controller, body)
+
+
+def test_a_one_off_failure_outside_its_retries_alerts_as_today(controller) -> None:  # 255 V05
+    # A run now that fails begins no retries: no retry follows, so the failure is announced.
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_one_off())
+        await d.timer_frame(make_one_off(last_failure=_cycle_failure(2)))
+        assert [p["text"] for p in d.rec.of("sendMessage")] == [
+            "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — every environment was in use"
+        ]
+
+    drive(controller, body)
+
+
 def test_a_timer_gone_for_a_timer_not_held_renders_nothing(controller) -> None:  # V13
     async def body(d) -> None:
         await d.timer_gone_frame("never-held")
@@ -6133,6 +6197,40 @@ def test_run_now_while_a_run_is_in_flight_is_the_refusal(controller) -> None:  #
         )
         assert shown["reply_markup"] == detail["reply_markup"]
         assert d.rec.of("sendMessage") == []
+
+    drive(controller, body)
+
+
+def test_the_screens_follow_a_one_offs_retries_into_the_error_state(controller) -> None:  # 255 V09
+    # The list's row and the open detail re-render as the frames land: the pending retry with its
+    # number and time, then the error state, Run now and Delete beside it throughout.
+    retry_at = datetime(2026, 9, 19, 7, 0, tzinfo=UTC)
+    skipped = timer_failure(ended_at=datetime(2026, 9, 19, 6, 0, tzinfo=UTC))
+    failed = timer_failure(TimerFailureReason.timeout, ended_at=retry_at)
+
+    async def body(d) -> None:
+        token = await _open_timers(d, make_one_off(_A))
+        await d.timer_frame(
+            make_one_off(_A, failed_runs=3, retry_at=retry_at, last_failure=skipped)
+        )
+        [row] = _rows(_screen(d))
+        assert row.startswith("⏭ Nightly triage · pvginkel/KubeCoder · retry 3 at ")
+        token = _timers_token(_screen(d))
+        await d.tap(cb2(render.CB_TIMER, token, "0"), message_id=_TIMERS_MSG)
+        assert "\nNext run: retry 3 at " in _screen(d)["text"]
+        await d.timer_frame(make_one_off(_A, failed_runs=4, last_failure=failed))
+        detail = _screen(d)
+        assert (
+            "\n⛔ In error. Its retries are used up: it runs again only on Run now.\n"
+            in (detail["text"])
+        )
+        assert _callback_data(detail) == [
+            cb2(render.CB_TIMER_RUN, token, "0"),
+            cb2(render.CB_TIMER_DELETE, token, "0"),
+            cb(render.CB_MENU, "tmr"),
+        ]
+        await d.tap(cb(render.CB_MENU, "tmr"), message_id=_TIMERS_MSG)
+        assert _rows(_screen(d)) == ["⛔ Nightly triage · pvginkel/KubeCoder · in error"]
 
     drive(controller, body)
 

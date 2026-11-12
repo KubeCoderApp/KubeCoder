@@ -2,8 +2,10 @@
 
 A run's end is a change of ``lastSuccess`` / ``lastFailure`` against what the bot holds
 (``api/controller-api.md``, §"The timer channel"); only a ``lastFailure`` change announces it, and
-a timer the bot first learns of is adopted silently (D225). A ``lastForcedStop`` change announces
-the stop when it ended a session besides the run's own or could not list them (slice 240).
+a timer the bot first learns of is adopted silently (D225). A one-off's failure that leaves a
+retry pending announces nothing, and the one that puts it in the error state announces as the one
+that used the retries up (slice 255). A ``lastForcedStop`` change announces the stop when it ended a
+session besides the run's own or could not list them (slice 240).
 """
 
 from __future__ import annotations
@@ -13,10 +15,10 @@ from datetime import UTC, datetime
 from kubecoder_bot import render
 from kubecoder_bot.render import cb2
 from kubecoder_bot.stash import TIMER_STASH
-from kubecoder_bot.timers import TimerSet, render_timer_list, timer_row
+from kubecoder_bot.timers import TimerNews, TimerSet, render_timer_list, timer_row
 from kubecoder_contracts import TimerFailureReason, TimerRunning
 
-from .conftest import make_timer, timer_failure, timer_forced_stop, timer_success
+from .conftest import make_one_off, make_timer, timer_failure, timer_forced_stop, timer_success
 
 _LATER = datetime(2026, 9, 20, 1, 0, tzinfo=UTC)
 
@@ -70,6 +72,84 @@ def test_a_frame_carrying_a_success_and_a_new_failure_announces_the_failure() ->
     failure = timer_failure(TimerFailureReason.turn_error, env_id="e-1", ended_at=_LATER)
     frame = make_timer(last_success=timer_success(), last_failure=failure)
     assert timers.observe(frame).failure == failure
+
+
+# --- 255: a one-off's retries (Ruling D2) ------------------------------------------------------
+
+
+def _failure_at(hour: int, reason: TimerFailureReason = TimerFailureReason.in_use):
+    """A failure record of a run that ended at ``hour`` — each run's record differs."""
+    return timer_failure(reason, ended_at=datetime(2026, 9, 19, hour, 0, tzinfo=UTC))
+
+
+def _retry_at(hour: int) -> datetime:
+    return datetime(2026, 9, 19, hour, 0, tzinfo=UTC)
+
+
+def test_a_one_off_failure_that_leaves_a_retry_pending_announces_nothing() -> None:  # 255 V05
+    timers = TimerSet()
+    timers.observe(make_one_off())
+    for failed_runs in (1, 2, 3):
+        frame = make_one_off(
+            failed_runs=failed_runs,
+            retry_at=_retry_at(failed_runs + 2),
+            last_failure=_failure_at(failed_runs + 1),
+        )
+        assert timers.observe(frame) == TimerNews(
+            failure=None, retries_used_up=False, forced_stop=None
+        )
+
+
+def test_the_failure_that_enters_the_error_state_announces_the_retries_used_up() -> None:
+    # 255 V05: the one alert of a one-off whose four runs all failed.
+    timers = TimerSet()
+    timers.observe(make_one_off(failed_runs=3, retry_at=_retry_at(5), last_failure=_failure_at(4)))
+    # the third retry's run starts: the retry is consumed, the count stays
+    timers.observe(make_one_off(failed_runs=3, last_failure=_failure_at(4)))
+    fourth = _failure_at(6, TimerFailureReason.timeout)
+    news = timers.observe(make_one_off(failed_runs=4, last_failure=fourth))
+    assert (news.failure, news.retries_used_up) == (fourth, True)
+
+
+def test_a_failed_run_now_in_the_error_state_announces_as_any_failure() -> None:  # 255 V05
+    # `inError` is true on both sides of the frame: the retries were used up before this run.
+    timers = TimerSet()
+    timers.observe(make_one_off(failed_runs=4, last_failure=_failure_at(6)))
+    again = _failure_at(8, TimerFailureReason.turn_error)
+    news = timers.observe(make_one_off(failed_runs=4, last_failure=again))
+    assert (news.failure, news.retries_used_up) == (again, False)
+
+
+def test_a_one_off_failure_outside_its_retries_announces_as_any_failure() -> None:  # 255 V05
+    # A run now of a one-off that fails begins no retries: no retry follows it, so it announces.
+    timers = TimerSet()
+    timers.observe(make_one_off())
+    failure = _failure_at(2, TimerFailureReason.turn_error)
+    news = timers.observe(make_one_off(last_failure=failure))
+    assert (news.failure, news.retries_used_up) == (failure, False)
+
+
+def test_a_failed_run_now_while_a_retry_is_pending_announces_nothing() -> None:  # 255 V05
+    # The run now leaves the retry where it was: a retry is still to come.
+    timers = TimerSet()
+    pending = {"failed_runs": 2, "retry_at": _retry_at(6)}
+    timers.observe(make_one_off(**pending, last_failure=_failure_at(4)))
+    run_now = _failure_at(5, TimerFailureReason.timeout)
+    assert timers.observe(make_one_off(**pending, last_failure=run_now)).failure is None
+
+
+def test_a_first_sighting_of_a_one_off_in_the_error_state_is_silent() -> None:  # 255 V05 / D225
+    timers = TimerSet()
+    news = timers.observe(make_one_off(failed_runs=4, last_failure=_failure_at(6)))
+    assert (news.failure, news.retries_used_up) == (None, False)
+
+
+def test_a_cron_timers_failure_never_reads_as_retries_used_up() -> None:  # 255 V03 / V05
+    timers = TimerSet()
+    timers.observe(make_timer())
+    failure = timer_failure(TimerFailureReason.no_capacity)
+    news = timers.observe(make_timer(last_failure=failure))
+    assert (news.failure, news.retries_used_up) == (failure, False)
 
 
 def test_a_forced_stop_that_ended_another_session_announces() -> None:  # 240 V07 / V09

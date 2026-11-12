@@ -1329,13 +1329,17 @@ def timer_judged_lines(failure: TimerFailure, labels: Mapping[str, str]) -> list
     return lines
 
 
+_TIMER_RETRIES_USED_UP = "Its retries are used up: it runs again only on Run now."
+
+
 def timer_failure_notification(
-    timer: Timer, failure: TimerFailure, labels: Mapping[str, str]
+    timer: Timer, failure: TimerFailure, labels: Mapping[str, str], *, retries_used_up: bool
 ) -> RenderedMessage:
     """The standalone message for a timer run the bot watched end in ``lastFailure``
     (``events.py``): "⏭ Timer skipped" or "❌ Timer failed", the timer's title and repo, and the
     reason in words (:func:`timer_reason`), followed by the judged environments when the run judged
-    any (:func:`timer_judged_lines`).
+    any (:func:`timer_judged_lines`). ``retries_used_up`` — the failure put a one-off in the error
+    state — closes it with a line saying so.
 
     No control: the message is a fresh, UNTRACKED broadcast and names no environment's card."""
     head = (
@@ -1345,7 +1349,10 @@ def timer_failure_notification(
     judged = timer_judged_lines(failure, labels)
     if judged:
         head += ":"
-    return RenderedMessage("\n".join([head, *judged]))
+    lines = [head, *judged]
+    if retries_used_up:
+        lines.append(_TIMER_RETRIES_USED_UP)
+    return RenderedMessage("\n".join(lines))
 
 
 # The forced-stop message's session names, joined, in rendered chars: each name is the worker's,
@@ -1376,10 +1383,11 @@ def timer_forced_stop_notification(
 
 # --- the Timers screens -----------------------------------------------------------------
 
-# A row's icon: a run in flight, else how the more recent of `lastSuccess` / `lastFailure` ended — a
-# failure record takes the glyph its broadcast heads with, and a success or a timer never run reads
-# as the idle clock.
+# A row's icon: a run in flight, else a one-off's error state, else how the more recent of
+# `lastSuccess` / `lastFailure` ended — a failure record takes the glyph its broadcast heads with,
+# and a success or a timer never run reads as the idle clock.
 _TIMER_RUNNING_ICON = "⏳"
+_TIMER_ERROR_ICON = "⛔"
 _TIMER_IDLE_ICON = "🕒"
 _TIMER_FAILURE_ICON = {
     TimerFailureOutcome.skipped: "⏭",
@@ -1414,7 +1422,10 @@ def _timer_time(at: datetime, zone: ZoneInfo, now: datetime) -> str:
 
 
 def _timer_next(timer: Timer, zone: ZoneInfo, now: datetime) -> str:
-    """When the timer next runs."""
+    """When the timer next runs. A one-off's pending retry reads as its number and when it is
+    due: while ``retryAt`` is set, ``failedRuns`` is that retry's number."""
+    if timer.retry_at is not None:
+        return f"retry {timer.failed_runs} at {_timer_time(timer.retry_at, zone, now)}"
     if timer.next_run_at is None:
         return "no next run"
     return _timer_time(timer.next_run_at, zone, now)
@@ -1430,6 +1441,8 @@ def _timer_last_run(timer: Timer) -> TimerSuccess | TimerFailure | None:
 def _timer_icon(timer: Timer) -> str:
     if timer.running is not None:
         return _TIMER_RUNNING_ICON
+    if timer.in_error:
+        return _TIMER_ERROR_ICON
     last = _timer_last_run(timer)
     if isinstance(last, TimerFailure):
         return _TIMER_FAILURE_ICON[last.outcome]
@@ -1443,8 +1456,9 @@ def timers_view(timers: list[Timer], *, token: str, now: datetime) -> RenderedMe
     the generation ``token`` each row carries with its index (D146 form 3), so a tap resolves the
     timer the operator saw.
 
-    A row reads ``{icon} {title} · {repo} · {next}`` (:func:`_timer_icon`, :func:`_timer_time`) —
-    the repo because a timer belongs to a project and two projects can hold one titled alike. It
+    A row reads ``{icon} {title} · {repo} · {next}`` (:func:`_timer_icon`, :func:`_timer_next`) —
+    the repo because a timer belongs to a project and two projects can hold one titled alike; a
+    one-off in the error state reads ``in error`` for its next run. It
     carries no Refresh: the controller pushes every change to a timer, so the list on screen
     re-renders itself (``events.py``)."""
     rows = [
@@ -1460,7 +1474,8 @@ def timers_view(timers: list[Timer], *, token: str, now: datetime) -> RenderedMe
 def _timer_row_label(timer: Timer, now: datetime) -> str:
     """One Timers-list row's button text — plain, never ``parse_mode=HTML``, so unescaped."""
     zone = ZoneInfo(timer.timezone)
-    return f"{_timer_icon(timer)} {timer.title} · {timer.repo} · {_timer_next(timer, zone, now)}"
+    upcoming = "in error" if timer.in_error else _timer_next(timer, zone, now)
+    return f"{_timer_icon(timer)} {timer.title} · {timer.repo} · {upcoming}"
 
 
 def _fit_label(label: str) -> str:
@@ -1484,8 +1499,9 @@ def _timer_result(result: str | None) -> list[str]:
 def timer_detail(
     timer: Timer, *, token: str, index: str, labels: Mapping[str, str], now: datetime
 ) -> RenderedMessage:
-    """One timer's detail, opened from a Timers-list row: title and repo, schedule, next run, the
-    run in flight when there is one, then the last success and the last failure, kept apart — the
+    """One timer's detail, opened from a Timers-list row: title and repo, schedule, next run — a
+    one-off's pending retry by its number — the error state when the one-off is in it, the run in
+    flight when there is one, then the last success and the last failure, kept apart — the
     ruling's "like Jenkins does" — each with when it started, where it ran and an excerpt of what
     the turn answered. The failure also says skipped or failed and why, in the broadcast's own
     words (:func:`timer_reason`, :func:`timer_judged_lines`). The prompt closes it, clamped.
@@ -1510,6 +1526,8 @@ def timer_detail(
         f"Schedule: {schedule}",
         f"Next run: {_timer_next(timer, zone, now)}",
     ]
+    if timer.in_error:
+        lines.append(f"{_TIMER_ERROR_ICON} In error. {_TIMER_RETRIES_USED_UP}")
     running = timer.running
     if running is not None and running.queued_until is not None:
         until = _timer_time(running.queued_until, zone, now)

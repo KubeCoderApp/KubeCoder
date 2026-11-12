@@ -903,7 +903,7 @@ def make_timer(
     last_forced_stop: TimerForcedStop | None = None,
 ) -> Timer:
     """A cron timer as the controller pushes it — ``0 3 * * *`` read in Amsterdam, next due at
-    03:00 there — never run unless a record is passed."""
+    03:00 there — never run unless a record is passed. A one-off is :func:`make_one_off`."""
     return Timer(
         timer_id=timer_id,
         repo=repo,
@@ -920,6 +920,38 @@ def make_timer(
         failed_runs=None,
         retry_at=None,
         in_error=False,
+    )
+
+
+def make_one_off(
+    timer_id: str = "3f9a1c2e",
+    *,
+    title: str = "Nightly triage",
+    failed_runs: int | None = None,
+    retry_at: datetime | None = None,
+    running: TimerRunning | None = None,
+    last_success: TimerSuccess | None = None,
+    last_failure: TimerFailure | None = None,
+) -> Timer:
+    """A one-off whose ``at`` occurrence is consumed, as the controller pushes it: its
+    ``nextRunAt`` is the pending retry's time (``retry_at``), and it is in the error state exactly
+    when ``failed_runs`` is 4."""
+    timer = make_timer(
+        timer_id,
+        title=title,
+        next_run_at=retry_at,
+        running=running,
+        last_success=last_success,
+        last_failure=last_failure,
+    )
+    return timer.model_copy(
+        update={
+            "cron": None,
+            "at": _TIMER_AT,
+            "failed_runs": failed_runs,
+            "retry_at": retry_at,
+            "in_error": failed_runs == 4,
+        }
     )
 
 

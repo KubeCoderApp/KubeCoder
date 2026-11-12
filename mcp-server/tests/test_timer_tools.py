@@ -163,6 +163,9 @@ def test_list_timers_rows_are_headlines() -> None:
         "next_run_at": "2026-09-19T03:00:00+02:00",
         "last_run_at": "2026-09-18T03:00:00+02:00",
         "last_outcome": "succeeded",
+        "failed_runs": None,
+        "retry_at": None,
+        "in_error": False,
     }
 
 
@@ -184,6 +187,41 @@ def test_a_consumed_one_off_lists_its_time_and_no_next_run() -> None:
     assert row["schedule"] == "at 2026-09-18T09:00:00+02:00"
     assert row["next_run_at"] is None
     assert (row["last_run_at"], row["last_outcome"]) == ("2026-09-18T09:00:00+02:00", "skipped")
+
+
+def _one_off_row(**retries: Any) -> dict[str, Any]:
+    """The ``list_timers`` row of a one-off whose ``at`` run was skipped, with ``retries`` on it."""
+    timer = timer_json(
+        cron=None,
+        at="2026-09-18T09:00:00+02:00",
+        lastFailure=failure_json("2026-09-18T09:00:00+02:00", "skipped", "in-use"),
+        **retries,
+    )
+    context = make_context(lambda request: httpx.Response(200, json={"items": [timer]}))
+    [row] = call_tool(context, "list_timers", {}).structuredContent["result"]
+    return row
+
+
+def test_a_one_off_with_a_retry_pending_lists_which_retry_and_when() -> None:  # 255 V09
+    row = _one_off_row(
+        nextRunAt="2026-09-18T12:10:00+02:00",
+        failedRuns=2,
+        retryAt="2026-09-18T12:10:00+02:00",
+    )
+
+    assert (row["failed_runs"], row["retry_at"], row["in_error"]) == (
+        2,
+        "2026-09-18T12:10:00+02:00",
+        False,
+    )
+    assert row["next_run_at"] == row["retry_at"]
+
+
+def test_a_one_off_in_the_error_state_lists_as_such() -> None:  # 255 V09
+    row = _one_off_row(nextRunAt=None, failedRuns=4, inError=True)
+
+    assert (row["failed_runs"], row["retry_at"], row["in_error"]) == (4, None, True)
+    assert row["next_run_at"] is None
 
 
 @pytest.mark.parametrize(
@@ -257,6 +295,7 @@ def test_get_timer_answers_the_whole_timer() -> None:
     assert content["lastFailure"]["judged"] == [
         {"envId": "e-1", "detail": "session claude-2 is working"}
     ]
+    assert (content["failedRuns"], content["retryAt"], content["inError"]) == (None, None, False)
 
 
 def test_get_timer_unknown_id_is_a_tool_error() -> None:
@@ -551,8 +590,17 @@ def test_transport_failure_is_a_tool_error() -> None:
 # --- descriptions (D265) -----------------------------------------------------------------
 
 REPLY_SHAPES = {
-    "list_timers": ["timer_id", "schedule", "next_run_at", "last_run_at", "last_outcome"],
-    "get_timer": ["lastSuccess", "lastFailure"],
+    "list_timers": [
+        "timer_id",
+        "schedule",
+        "next_run_at",
+        "last_run_at",
+        "last_outcome",
+        "failed_runs",
+        "retry_at",
+        "in_error",
+    ],
+    "get_timer": ["lastSuccess", "lastFailure", "failedRuns", "retryAt", "inError"],
     "get_timer_log": ["`{record, started_at, ended_at, text}`", "null", "not-found"],
     "create_timer": ["`{timer_id, next_run_at}`"],
     "delete_timer": ["`{}`"],

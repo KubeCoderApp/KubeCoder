@@ -39,6 +39,7 @@ from .conftest import (
     make_client,
     make_enrollment,
     make_env,
+    make_one_off,
     make_session,
     make_timer,
     ready_env,
@@ -4044,7 +4045,9 @@ def test_the_reason_table_covers_every_reason_on_the_wire() -> None:  # 228 V12
     ],
 )
 def test_the_notification_heads_with_the_outcome(reason, head) -> None:  # 228 V03 / V12
-    msg = render.timer_failure_notification(make_timer(), timer_failure(reason), {})
+    msg = render.timer_failure_notification(
+        make_timer(), timer_failure(reason), {}, retries_used_up=False
+    )
     assert msg.text == f"{head}: Nightly triage · pvginkel/KubeCoder — " + render.timer_reason(
         timer_failure(reason), {}
     )
@@ -4055,10 +4058,37 @@ def test_a_start_failure_lists_its_judged_environment() -> None:  # 228 V12
     failure = timer_failure(
         TimerFailureReason.start, env_id="e-1", judged=[("e-1", "error after its start")]
     )
-    msg = render.timer_failure_notification(make_timer(), failure, _LABELS)
+    msg = render.timer_failure_notification(make_timer(), failure, _LABELS, retries_used_up=False)
     assert msg.text == (
         "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — could not start KubeCoder-1:\n"
         "• KubeCoder-1: error after its start"
+    )
+
+
+def test_the_notification_that_enters_the_error_state_says_the_retries_are_used_up() -> None:
+    # 255 V05: the line closes the message, under the judged environments when there are any.
+    used_up = "Its retries are used up: it runs again only on Run now."
+    plain = render.timer_failure_notification(
+        make_one_off(failed_runs=4),
+        timer_failure(TimerFailureReason.timeout, env_id="e-1"),
+        _LABELS,
+        retries_used_up=True,
+    )
+    assert plain.text == (
+        "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — timed out in KubeCoder-1\n"
+        f"{used_up}"
+    )
+    assert plain.buttons == []
+    judged = render.timer_failure_notification(
+        make_one_off(failed_runs=4),
+        timer_failure(judged=[("e-1", "session claude-2 is working")]),
+        _LABELS,
+        retries_used_up=True,
+    )
+    assert judged.text == (
+        "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — every environment was in use:\n"
+        "• KubeCoder-1: session claude-2 is working\n"
+        f"{used_up}"
     )
 
 
@@ -4073,7 +4103,9 @@ def test_the_judged_lines_are_capped_with_a_tail() -> None:  # 228 V03 — "and 
 def test_the_timer_notification_escapes_and_clamps_what_rides_the_wire() -> None:  # 228 V03
     long_detail = "x" * 1000
     failure = timer_failure(judged=[("e-1", long_detail)])
-    msg = render.timer_failure_notification(make_timer(title="<b>&"), failure, {"e-1": "<i>"})
+    msg = render.timer_failure_notification(
+        make_timer(title="<b>&"), failure, {"e-1": "<i>"}, retries_used_up=False
+    )
     assert msg.text.startswith("⏭ Timer skipped: &lt;b&gt;&amp; · ")
     assert "• &lt;i&gt;: " in msg.text
     assert len(msg.text.splitlines()[1]) < 250  # the detail is clamped
@@ -4082,13 +4114,14 @@ def test_the_timer_notification_escapes_and_clamps_what_rides_the_wire() -> None
 def test_the_worst_case_timer_notification_fits_telegram() -> None:  # 228 V03
     # Every free string at its bound, each one escaping at the widest substitution: a 64-char title
     # and display names (the rename rule), a GitHub-maximal repo, capped judged lines whose details
-    # overrun their budget.
+    # overrun their budget, and the line that closes the one entering the error state.
     wide = "'" * 64
     judged = [(f"e-{i}", "'" * 1000) for i in range(10)]
     labels = {f"e-{i}": wide for i in range(10)}
     failure = timer_failure(TimerFailureReason.in_use, env_id="e-0", judged=judged)
     timer = make_timer(title=wide, repo=f"{'o' * 39}/{'n' * 100}")
-    assert len(render.timer_failure_notification(timer, failure, labels).text) < 4096
+    msg = render.timer_failure_notification(timer, failure, labels, retries_used_up=True)
+    assert len(msg.text) < 4096
 
 
 # --- 240: the forced-stop notification -----------------------------------------------------------
@@ -4186,6 +4219,75 @@ _EARLIER = datetime(2026, 9, 18, 1, 0, tzinfo=UTC)
 )
 def test_a_timer_row_icon_follows_its_latest_run(timer, icon) -> None:  # 228 V06 / V08
     assert _row(timer).startswith(f"{icon} Nightly triage · ")
+
+
+# --- 255: a one-off's retries and error state on the Timers screens -----------------------------
+
+# 07:00 UTC on the fixture's day: 09:00 in Amsterdam.
+_RETRY_AT = datetime(2026, 9, 19, 7, 0, tzinfo=UTC)
+
+
+def test_a_pending_retry_reads_its_number_and_when_it_is_due() -> None:  # 255 V09
+    # The row keeps the icon of the failure the retry follows; the retry's time is the next run.
+    retry = make_one_off(failed_runs=2, retry_at=_RETRY_AT, last_failure=timer_failure())
+    assert _row(retry) == "⏭ Nightly triage · pvginkel/KubeCoder · retry 2 at 09:00"
+    lines = _detail(retry).text.splitlines()
+    assert lines[1:4] == [
+        "Schedule: at 03:00",
+        "Next run: retry 2 at 09:00",
+        "Last success: never",
+    ]
+
+
+def test_a_retry_due_on_another_day_reads_its_date() -> None:  # 255 V09
+    retry = make_one_off(failed_runs=1, retry_at=_RETRY_AT, last_failure=timer_failure())
+    yesterday = datetime(2026, 9, 18, 12, 0, tzinfo=UTC)
+    assert _row(retry, yesterday).endswith(" · retry 1 at 19 Sep 09:00")
+
+
+def test_a_retry_in_flight_is_no_next_run() -> None:  # 255 V09 / the attachment's assertion 4
+    # The retry was consumed as its run started: the count stays, nothing reads as a pending retry.
+    in_flight = make_one_off(failed_runs=2, running=timer_running(), last_failure=timer_failure())
+    assert _row(in_flight) == "⏳ Nightly triage · pvginkel/KubeCoder · no next run"
+    assert "Next run: no next run" in _detail(in_flight).text.splitlines()
+    assert "retry" not in _detail(in_flight).text
+
+
+def test_the_error_state_reads_apart_from_an_ordinary_failure() -> None:  # 255 V09
+    failure = timer_failure(TimerFailureReason.timeout, env_id="e-1")
+    errored = make_one_off(failed_runs=4, last_failure=failure)
+    assert _row(errored) == "⛔ Nightly triage · pvginkel/KubeCoder · in error"
+    msg = _detail(errored)
+    assert msg.text.splitlines()[2:5] == [
+        "Next run: no next run",
+        "⛔ In error. Its retries are used up: it runs again only on Run now.",
+        "Last success: never",
+    ]
+    # Run now and Delete stay where they are
+    assert [[b.text for b in row] for row in msg.buttons] == [["Run now", "Delete"], ["« Back"]]
+    # a one-off whose last run failed outside its retries reads as any failed timer
+    plain = make_one_off(last_failure=failure)
+    assert _row(plain) == "❌ Nightly triage · pvginkel/KubeCoder · no next run"
+    assert "In error" not in _detail(plain).text
+
+
+def test_a_run_now_in_flight_in_the_error_state_reads_both() -> None:  # 255 V09
+    running = make_one_off(
+        failed_runs=4, running=timer_running("e-1"), last_failure=timer_failure()
+    )
+    assert _row(running) == "⏳ Nightly triage · pvginkel/KubeCoder · in error"
+    assert _detail(running).text.splitlines()[3:5] == [
+        "⛔ In error. Its retries are used up: it runs again only on Run now.",
+        "⏳ Running since 03:00 in KubeCoder-1",
+    ]
+
+
+def test_a_cron_timer_never_reads_a_retry_or_the_error_state() -> None:  # 255 V03
+    failed = make_timer(last_failure=timer_failure(TimerFailureReason.timeout, env_id="e-1"))
+    assert _row(failed) == "❌ Nightly triage · pvginkel/KubeCoder · 03:00"
+    text = _detail(failed).text
+    assert "Next run: 03:00" in text.splitlines()
+    assert "retry" not in text and "In error" not in text
 
 
 def test_the_timers_list_addresses_each_row_by_index_under_its_generation() -> None:  # 228 V06
@@ -4330,6 +4432,14 @@ def test_the_worst_case_timer_detail_fits_telegram() -> None:  # 228 V06
         last_failure=failure,
     ).model_copy(update={"cron": "'" * 400, "prompt": "'" * 65_536})
     assert len(_detail(timer, labels=labels).text) < 4096
+    # 255: a one-off in the error state adds its line, and one with a retry pending its number
+    one_off = {"cron": None, "at": timer.next_run_at}
+    errored = timer.model_copy(update={**one_off, "failed_runs": 4, "in_error": True})
+    assert len(_detail(errored, labels=labels).text) < 4096
+    retrying = timer.model_copy(
+        update={**one_off, "failed_runs": 3, "retry_at": timer.next_run_at, "running": None}
+    )
+    assert len(_detail(retrying, labels=labels).text) < 4096
 
 
 def test_the_timer_delete_confirm_names_the_timer_and_returns_to_its_detail() -> None:  # V06

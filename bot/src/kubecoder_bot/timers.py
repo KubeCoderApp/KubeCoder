@@ -7,9 +7,11 @@ is what the stream pushed since the connect.
 
 A run's end is a change of ``lastSuccess`` or ``lastFailure`` against what the bot holds, and only
 the ``lastFailure`` half announces — a success, a run starting and an occurrence consumed as overlap
-say nothing. A change of ``lastForcedStop`` — an environment on the timer's overflow lease stopped
-at a run's end (slice 240) — announces when the stop ended a session besides the run's own, or its
-sessions could not be listed. A timer the bot first learns of is adopted **silently**: its records
+say nothing. A one-off's failure that leaves a retry pending says nothing either: the failure that
+puts it in the error state announces, as the one that used its retries up. A change of
+``lastForcedStop`` — an environment on the timer's overflow lease stopped at a run's end (slice
+240) — announces when the stop ended a session besides the run's own, or its sessions could not be
+listed. A timer the bot first learns of is adopted **silently**: its records
 carry runs and stops that happened before the bot was reading. That is D225's accepted cost, the one
 :mod:`kubecoder_bot.fleet` takes for an environment.
 
@@ -40,10 +42,11 @@ class TimerNews:
     """What one pushed timer frame gives the operator to hear about."""
 
     failure: TimerFailure | None  # the record a run ending in `lastFailure` wrote
+    retries_used_up: bool  # that failure put a one-off in the error state
     forced_stop: TimerForcedStop | None  # a forced stop that ended someone's sessions, or may have
 
 
-_NO_NEWS = TimerNews(failure=None, forced_stop=None)
+_NO_NEWS = TimerNews(failure=None, retries_used_up=False, forced_stop=None)
 
 
 class TimerSet:
@@ -63,16 +66,27 @@ class TimerSet:
         """Adopt one pushed timer, REPLACING what was held for it, and answer what it announces:
         the failure record a run ending in ``lastFailure`` wrote, and the ``lastForcedStop`` a
         stop wrote that ended a session besides the run's own or could not list them. Neither on a
-        first sighting."""
+        first sighting.
+
+        A failure whose frame carries a pending retry (``retryAt``) is not announced; one whose
+        frame turns ``inError`` true is announced as the one that used the retries up. The frame
+        that carries a new ``lastFailure`` carries the retries as that failure left them
+        (``api/controller-api.md``, §"The timer channel")."""
         previous = self._timers.get(timer.timer_id)
         self._timers[timer.timer_id] = timer
         if previous is None:
             return _NO_NEWS
-        failure = timer.last_failure if timer.last_failure != previous.last_failure else None
+        failure = timer.last_failure
+        if failure == previous.last_failure or timer.retry_at is not None:
+            failure = None
         stop = timer.last_forced_stop
         if stop == previous.last_forced_stop or stop is None or stop.sessions_ended == []:
             stop = None
-        return TimerNews(failure=failure, forced_stop=stop)
+        return TimerNews(
+            failure=failure,
+            retries_used_up=failure is not None and timer.in_error and not previous.in_error,
+            forced_stop=stop,
+        )
 
     def forget(self, timer_id: str) -> None:
         """Drop a deleted timer. One the bot does not hold is nothing to drop."""

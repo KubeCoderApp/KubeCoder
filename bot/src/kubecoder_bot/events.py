@@ -250,8 +250,9 @@ class EventRenderer:
     async def handle_timer(self, timer: Timer) -> None:
         """Render one ``timer`` frame: adopt the timer, mark it, and alert on a run the bot watched
         end in ``lastFailure`` — skipped or failed — and on a forced stop of an environment on the
-        timer's overflow lease that ended someone's sessions. A success, a run starting and a timer
-        first seen here alert nothing (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
+        timer's overflow lease that ended someone's sessions. A success, a run starting, a one-off's
+        failure a retry still follows and a timer first seen here alert nothing
+        (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
 
         The alerts name each environment by its visible name, read from the fleet the bot holds;
         one it does not hold is named by its env id."""
@@ -259,7 +260,12 @@ class EventRenderer:
         self._mark(Change(Feed.timer, timer.timer_id))
         if news.failure is not None:
             await self._alert(
-                render.timer_failure_notification(timer, news.failure, self._fleet_labels())
+                render.timer_failure_notification(
+                    timer,
+                    news.failure,
+                    self._fleet_labels(),
+                    retries_used_up=news.retries_used_up,
+                )
             )
         if news.forced_stop is not None:
             await self._alert(
