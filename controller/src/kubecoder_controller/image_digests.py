@@ -28,13 +28,14 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from kubecoder_contracts import ImageDrift, StaleImage
+from kubecoder_contracts import ComposedImage, ImageDrift
 
 from .constants import LABEL_MANAGED_BY, MANAGED_BY
 
 if TYPE_CHECKING:
     from .config import DigestRegistryConfig
     from .k8s import K8sClient
+    from .live import DigestPin
 
 logger = logging.getLogger(__name__)
 
@@ -232,19 +233,20 @@ class ImageDigestResolver:
         resolved, _failures = self._lookup_all(wanted)
         return resolved
 
-    def drift(self, pinned: Iterable[tuple[str, str, str]]) -> ImageDrift:
-        """Compare each ``(container, catalog image, digest)`` a running pod was composed with
-        (``LivePod.pinned_images``) with the digest its catalog image's tag resolves to now. A
-        container whose tag did not resolve is ``unchecked``, never ``stale``."""
-        rows = sorted(pinned)
-        now = self.current(image for _container, image, _digest in rows)
-        stale: list[StaleImage] = []
-        unchecked: list[str] = []
-        for container, image, digest in rows:
-            if image not in now:
-                unchecked.append(container)
-            elif now[image] != digest:
-                stale.append(StaleImage(container=container, image=image))
+    def drift(self, pinned: Iterable[DigestPin]) -> ImageDrift:
+        """Compare each digest a running pod was composed at (``LivePod.pinned_images``) with the
+        digest its catalog image's tag resolves to now. An image whose tag did not resolve is
+        ``unchecked``, never ``stale``."""
+        pins = sorted(pinned)
+        now = self.current(pin.image for pin in pins)
+        stale: list[ComposedImage] = []
+        unchecked: list[ComposedImage] = []
+        for pin in pins:
+            row = ComposedImage(kind=pin.kind, name=pin.name, image=pin.image)
+            if pin.image not in now:
+                unchecked.append(row)
+            elif now[pin.image] != pin.digest:
+                stale.append(row)
         return ImageDrift(stale=stale, unchecked=unchecked)
 
     def _lookup_all(self, wanted: Sequence[str]) -> tuple[dict[str, str], dict[str, str]]:

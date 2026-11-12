@@ -26,6 +26,7 @@ from kubecoder_contracts import (
     CatalogToolchainView,
     CatalogView,
     CodeTunnelCapability,
+    ComposedImage,
     CreateEnvironmentRequest,
     CreateEnvironmentTimerRequest,
     CreatePromptRunRequest,
@@ -51,6 +52,8 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     HeadlessStatus,
+    ImageCarrierKind,
+    ImageDrift,
     InstructionSection,
     IssueSeverity,
     ListResponse,
@@ -5128,3 +5131,44 @@ def test_usage_window_carries_no_status() -> None:
                 "severity": "normal",
             }
         )
+
+
+def test_a_composed_image_names_its_carrier_by_kind_and_name() -> None:
+    # Slice 253: one row for a container and for an image volume, told apart by `kind`; the name is
+    # the carrier's own, never a container field holding a volume's name.
+    row = ComposedImage.model_validate(
+        {"kind": "image-volume", "name": "home-local", "image": "registry:5000/local-home:latest"}
+    )
+    assert row.kind is ImageCarrierKind.image_volume
+    assert row.model_dump(by_alias=True, mode="json") == {
+        "kind": "image-volume",
+        "name": "home-local",
+        "image": "registry:5000/local-home:latest",
+    }
+    assert {kind.value for kind in ImageCarrierKind} == {"container", "image-volume"}
+
+    with pytest.raises(ValidationError) as exc:
+        ComposedImage.model_validate({})
+    assert sorted(e["loc"] for e in exc.value.errors()) == [("image",), ("kind",), ("name",)]
+    with pytest.raises(ValidationError):
+        ComposedImage.model_validate({"kind": "volume", "name": "home-local", "image": "x:1"})
+    with pytest.raises(ValidationError):
+        ComposedImage.model_validate({"container": "dev", "image": "registry:5000/dev:latest"})
+
+
+def test_image_drift_lists_the_same_row_in_stale_and_unchecked() -> None:
+    drift = ImageDrift.model_validate(
+        {
+            "stale": [{"kind": "container", "name": "dev", "image": "registry:5000/dev:latest"}],
+            "unchecked": [
+                {
+                    "kind": "image-volume",
+                    "name": "home-local",
+                    "image": "registry:5000/local-home:latest",
+                }
+            ],
+        }
+    )
+    assert [type(row) for row in (*drift.stale, *drift.unchecked)] == [ComposedImage] * 2
+    with pytest.raises(ValidationError):
+        ImageDrift.model_validate({"stale": [], "unchecked": ["samba"]})

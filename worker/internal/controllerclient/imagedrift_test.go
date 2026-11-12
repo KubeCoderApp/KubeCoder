@@ -10,7 +10,7 @@ import (
 )
 
 // The image-drift read hits GET /environments/{envId}/image-drift with the self-action token as the
-// bearer, and a 200 decodes its stale containers.
+// bearer, and a 200 decodes its stale rows, a container's and an image volume's alike.
 func TestImageDriftBearerRequestShapingAndDecode(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -24,16 +24,22 @@ func TestImageDriftBearerRequestShapingAndDecode(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
-			"stale": [ { "container": "aac-tools", "image": "registry:5000/aac-tools:latest" } ],
-			"unchecked": [ "samba" ]
+			"stale": [
+				{ "kind": "container", "name": "aac-tools", "image": "registry:5000/aac-tools:latest" },
+				{ "kind": "image-volume", "name": "home-local", "image": "registry:5000/local-home:latest" }
+			],
+			"unchecked": [ { "kind": "container", "name": "samba", "image": "registry:5000/samba:latest" } ]
 		}`))
 	}))
 	defer srv.Close()
 
 	res := controllerclient.New(srv.URL, "env-abc.secret").ImageDrift("env-abc")
 	want := controllerclient.ImageDriftResponse{
-		OK:    true,
-		Stale: []controllerclient.StaleImage{{Container: "aac-tools", Image: "registry:5000/aac-tools:latest"}},
+		OK: true,
+		Stale: []controllerclient.ComposedImage{
+			{Kind: controllerclient.ImageCarrierContainer, Name: "aac-tools", Image: "registry:5000/aac-tools:latest"},
+			{Kind: controllerclient.ImageCarrierImageVolume, Name: "home-local", Image: "registry:5000/local-home:latest"},
+		},
 	}
 	if !reflect.DeepEqual(res, want) {
 		t.Errorf("ImageDrift = %+v, want %+v", res, want)

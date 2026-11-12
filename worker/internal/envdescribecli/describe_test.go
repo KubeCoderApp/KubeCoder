@@ -1188,13 +1188,15 @@ func TestConfigChangedWarnsAboveIssuesInHumanOnly(t *testing.T) {
 	}
 }
 
-// Each container the image-drift read names gets one restart line, under the config.yaml warning and
+// Each image the image-drift read names gets one restart line, under the config.yaml warning and
 // above the issues channel, in the human rundown only: --output=json neither asks for the drift nor
-// carries it.
-func TestStaleImagesWarnOneLinePerContainerAboveIssuesInHumanOnly(t *testing.T) {
-	stale := []controllerclient.StaleImage{
-		{Container: "aac-tools", Image: "registry:5000/aac-tools:latest"},
-		{Container: "iac", Image: "registry:5000/kube-coder-iac-toolchain:latest"},
+// carries it. A container's line names the container; the image volume's is worded for a volume and
+// names it by what KubeCoder composes, the deployment's local-home image mounted at .local.
+func TestStaleImagesWarnOneLinePerImageAboveIssuesInHumanOnly(t *testing.T) {
+	stale := []controllerclient.ComposedImage{
+		{Kind: controllerclient.ImageCarrierContainer, Name: "aac-tools", Image: "registry:5000/aac-tools:latest"},
+		{Kind: controllerclient.ImageCarrierContainer, Name: "iac", Image: "registry:5000/kube-coder-iac-toolchain:latest"},
+		{Kind: controllerclient.ImageCarrierImageVolume, Name: "home-local", Image: "registry:5000/kube-coder-dev-local-home:latest"},
 	}
 	d, fc, out, _ := depsFor(fullEnv(), "", nil)
 	d.ConfigChanged = true
@@ -1208,6 +1210,7 @@ func TestStaleImagesWarnOneLinePerContainerAboveIssuesInHumanOnly(t *testing.T) 
 	want := "\n" + confighash.Warning + "\n\n" +
 		"The aac-tools container runs an older image than registry:5000/aac-tools:latest now resolves to. Run kc env restart to pick it up.\n" +
 		"The iac container runs an older image than registry:5000/kube-coder-iac-toolchain:latest now resolves to. Run kc env restart to pick it up.\n" +
+		"The home-local image volume, the deployment's local-home image mounted at .local, holds an older image than registry:5000/kube-coder-dev-local-home:latest now resolves to. Run kc env restart to pick it up.\n" +
 		"\nissues:\n"
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("rundown missing the stale-image lines above issues:; got:\n%s", out.String())

@@ -609,16 +609,23 @@ connect is the whole recovery path, since there is **no event store and no repla
   share and the controller could not read it — the same discrimination `GET /environments/{envId}`
   makes, and the same retryable fault rather than a departure.
 
-### `GET /environments/{envId}/image-drift` — containers running an older image than their tag
-`200` → `{stale: [{container, image}], unchecked: [container]}`. The env's live pod is compared,
-container by container, with the registry as it stands at the call: each container composed at a
-digest (D274) — the dev container and the two inits that run its image, home-seed and
-policy-render, the services, the toolchains and samba — is looked up by the tag its catalog entry
-wrote, and lands in `stale` when that tag now resolves to another digest. `image` is that catalog
-reference, repository and tag, never a digest. A container
-whose tag got no answer is in `unchecked` — no answer is no verdict — and the lookups share the
-bring-up's 5 s budget, so an unreachable registry costs a call about that much and leaves every
-container unchecked. A container composed as written, or from a registry the controller does not
+### `GET /environments/{envId}/image-drift` — images older than their tag
+`200` → `{stale: [{kind, name, image}], unchecked: [{kind, name, image}]}`. The env's live pod is
+compared, image by image, with the registry as it stands at the call: each image the pod was
+composed with at a digest (D274) is looked up by the tag its catalog entry wrote, and lands in
+`stale` when that tag now resolves to another digest. The images compared are the dev container's,
+which the two inits home-seed and policy-render run too, each service's, each toolchain's, samba's,
+the image builder's, and the deployment's local-home image, which no container runs: the pod mounts
+it as an image volume at `.local`.
+
+Both lists hold the same row, which names what carries the image in the pod's spec. `kind` is
+`container` or `image-volume`, and `name` is that container's or that volume's name there
+(`home-local` for the local-home volume). `image` is the catalog reference, repository and tag,
+never a digest. Each list is ordered by `kind`, then `name`.
+
+An image whose tag got no answer is in `unchecked` — no answer is no verdict — and the lookups
+share the bring-up's 5 s budget, so an unreachable registry costs a call about that much and leaves
+every image unchecked. An image composed as written, or from a registry the controller does not
 resolve on, is in neither list. Nothing is cached and nothing is restarted: the remedy is the
 caller's `restart`. An env with no pod answers both lists empty.
 - Reachable in-pod by the env's own self-action principal (`read` — see Authentication): a token for

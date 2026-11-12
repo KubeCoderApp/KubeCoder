@@ -17,6 +17,7 @@ import pytest
 
 from kubecoder_contracts import (
     EnvActivity,
+    ImageCarrierKind,
     Manifest,
     SshdState,
     SshdStatus,
@@ -26,6 +27,7 @@ from kubecoder_contracts import (
 )
 from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.constants import (
+    CATALOG_IMAGE_VOLUMES_ANNOTATION,
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
     OVERFLOW_LEASE_ANNOTATION,
@@ -36,6 +38,7 @@ from kubecoder_controller.live import (
     FAILED_PHASES,
     ContainerTermination,
     CrashLoop,
+    DigestPin,
     LivePod,
     PodLiveness,
     WorkerStatusCache,
@@ -1693,6 +1696,16 @@ def test_the_two_halves_share_the_gates_and_the_never_ready_one_answers_first() 
 
 _PINNED = "sha256:" + "b" * 64
 _DEV_PINNED = "sha256:" + "c" * 64
+_LOCAL_PINNED = "sha256:" + "d" * 64
+_LOCAL_HOME = "registry:5000/local-home:latest"
+
+
+def _container_pin(name: str, image: str, digest: str) -> DigestPin:
+    return DigestPin(ImageCarrierKind.container, name, image, digest)
+
+
+def _volume_pin(name: str, image: str, digest: str) -> DigestPin:
+    return DigestPin(ImageCarrierKind.image_volume, name, image, digest)
 
 
 @pytest.mark.parametrize("init_key", ["initContainers", "init_containers"])
@@ -1714,8 +1727,8 @@ def test_pinned_images_join_the_annotation_with_the_spec_digest(init_key: str) -
         ],
     }
     assert live_pod_from_obj(pod).pinned_images == {
-        ("dev", "registry:5000/dev:latest", _DEV_PINNED),
-        ("aac-tools", "registry:5000/aac-tools:latest", _PINNED),
+        _container_pin("dev", "registry:5000/dev:latest", _DEV_PINNED),
+        _container_pin("aac-tools", "registry:5000/aac-tools:latest", _PINNED),
     }
 
 
@@ -1740,7 +1753,9 @@ def test_pinned_images_lifted_from_the_model_object_shape() -> None:
             init_containers=[SimpleNamespace(name="go", image=f"registry:5000/go@{_PINNED}")],
         ),
     )
-    assert live_pod_from_obj(as_model).pinned_images == {("go", "registry:5000/go:latest", _PINNED)}
+    assert live_pod_from_obj(as_model).pinned_images == {
+        _container_pin("go", "registry:5000/go:latest", _PINNED)
+    }
 
 
 def test_pinned_images_read_back_what_the_composer_pinned() -> None:
@@ -1759,7 +1774,107 @@ def test_pinned_images_read_back_what_the_composer_pinned() -> None:
     )
     # The dev container and the two inits that run its image are all reported.
     assert live_pod_from_obj(composed.pod).pinned_images == {
-        ("dev", dev, _PINNED),
-        ("policy-render", dev, _PINNED),
-        ("home-seed", dev, _PINNED),
+        _container_pin("dev", dev, _PINNED),
+        _container_pin("policy-render", dev, _PINNED),
+        _container_pin("home-seed", dev, _PINNED),
+    }
+
+
+# Slice 253: the local-home ImageVolume's pin, recorded beside the containers'.
+
+
+def _pod_with_pinned_volume(volume_annotation: str | None) -> dict[str, Any]:
+    """A pod whose dev container and ``home-local`` image volume both carry a digest, annotated
+    for the container and — unless ``volume_annotation`` is None — for the volume."""
+    pod = _pod()
+    annotations = {CATALOG_IMAGES_ANNOTATION: json.dumps({"dev": "registry:5000/dev:latest"})}
+    if volume_annotation is not None:
+        annotations[CATALOG_IMAGE_VOLUMES_ANNOTATION] = volume_annotation
+    pod["metadata"]["annotations"] = annotations
+    pod["spec"] = {
+        "containers": [{"name": "dev", "image": f"registry:5000/dev@{_DEV_PINNED}"}],
+        "volumes": [
+            {
+                "name": "home-local",
+                "image": {"reference": f"registry:5000/local-home@{_LOCAL_PINNED}"},
+            },
+            # An image volume the annotation does not name: an app pin, composed as written.
+            {"name": "worker", "image": {"reference": f"registry:5000/worker@{_PINNED}"}},
+            {"name": "work", "hostPath": {"path": "/zfs/work"}},
+        ],
+    }
+    return pod
+
+
+_DEV_PIN = DigestPin(ImageCarrierKind.container, "dev", "registry:5000/dev:latest", _DEV_PINNED)
+
+
+def test_pinned_images_carry_an_image_volume_the_annotation_names() -> None:
+    pod = _pod_with_pinned_volume(json.dumps({"home-local": _LOCAL_HOME}))
+    assert live_pod_from_obj(pod).pinned_images == {
+        _DEV_PIN,
+        _volume_pin("home-local", _LOCAL_HOME, _LOCAL_PINNED),
+    }
+
+
+def test_an_image_volume_composed_as_written_pins_nothing() -> None:
+    pod = _pod_with_pinned_volume(json.dumps({"home-local": _LOCAL_HOME}))
+    pod["spec"]["volumes"][0]["image"] = {"reference": _LOCAL_HOME, "pullPolicy": "Always"}
+    assert live_pod_from_obj(pod).pinned_images == {_DEV_PIN}
+
+
+@pytest.mark.parametrize(
+    "volume_annotation",
+    [None, "{not json", '["home-local"]', '{"home-local": 7}'],
+    ids=["composed before the volume was recorded", "not json", "not an object", "not a string"],
+)
+def test_a_pod_without_a_readable_volume_record_still_reports_its_containers(
+    volume_annotation: str | None,
+) -> None:
+    # The volume goes unreported until the pod is recomposed; the read never fails.
+    pod = _pod_with_pinned_volume(volume_annotation)
+    assert live_pod_from_obj(pod).pinned_images == {_DEV_PIN}
+
+
+def test_a_pinned_image_volume_lifted_from_the_model_object_shape() -> None:
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(
+            annotations={CATALOG_IMAGE_VOLUMES_ANNOTATION: json.dumps({"home-local": _LOCAL_HOME})}
+        ),
+        status=SimpleNamespace(phase="Running", conditions=[]),
+        spec=SimpleNamespace(
+            node_name="srvk8s4",
+            containers=[SimpleNamespace(name="dev", image="registry:5000/dev:latest")],
+            init_containers=[],
+            volumes=[
+                SimpleNamespace(
+                    name="home-local",
+                    image=SimpleNamespace(reference=f"registry:5000/local-home@{_LOCAL_PINNED}"),
+                ),
+                SimpleNamespace(name="work", image=None),
+            ],
+        ),
+    )
+    assert live_pod_from_obj(as_model).pinned_images == {
+        _volume_pin("home-local", _LOCAL_HOME, _LOCAL_PINNED)
+    }
+
+
+def test_pinned_images_read_back_the_local_home_volume_the_composer_pinned() -> None:
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    local_home = SAMPLE_CONFIG["images"]["localHome"]
+    repository = local_home.rsplit(":", 1)[0]
+    composed = composer.compose(
+        "pvginkel-da-abc123",
+        "pvginkel/DA",
+        Manifest.model_validate({"cwd": "DA"}),
+        "control-tok",
+        "self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
+        images={local_home: PinnedImage(f"{repository}@{_LOCAL_PINNED}")},
+    )
+    assert live_pod_from_obj(composed.pod).pinned_images == {
+        _volume_pin("home-local", local_home, _LOCAL_PINNED)
     }

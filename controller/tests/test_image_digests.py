@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from kubecoder_contracts import ImageDrift, StaleImage
+from kubecoder_contracts import ComposedImage, ImageCarrierKind, ImageDrift
 from kubecoder_controller.config import DigestRegistryConfig
 from kubecoder_controller.constants import LABEL_MANAGED_BY
 from kubecoder_controller.image_digests import (
@@ -22,6 +22,7 @@ from kubecoder_controller.image_digests import (
     PinnedImage,
 )
 from kubecoder_controller.k8s import K8sClient
+from kubecoder_controller.live import DigestPin
 
 from .conftest import FakeCoreV1, FakeRegistry, _api_exception, sample_digest
 
@@ -343,23 +344,52 @@ def test_current_answers_each_tag_once_and_touches_no_cache() -> None:
     assert CACHE_CONFIG_MAP not in core.config_maps
 
 
+def _container(name: str, image: str, digest: str) -> DigestPin:
+    return DigestPin(ImageCarrierKind.container, name, image, digest)
+
+
+def _volume(name: str, image: str, digest: str) -> DigestPin:
+    return DigestPin(ImageCarrierKind.image_volume, name, image, digest)
+
+
+def _row(pin: DigestPin) -> ComposedImage:
+    return ComposedImage(kind=pin.kind, name=pin.name, image=pin.image)
+
+
 def test_drift_names_each_container_whose_tag_has_moved_on() -> None:
     registry = FakeRegistry({DEV: DEV_DIGEST, LOCAL: LOCAL_DIGEST})
+    dev = _container("dev", DEV, sample_digest("dev-before"))
+    home_seed = _container("home-seed", DEV, sample_digest("dev-before"))
     drift = _resolver(FakeCoreV1(), registry.http).drift(
-        [
-            ("dev", DEV, sample_digest("dev-before")),
-            ("home-seed", DEV, sample_digest("dev-before")),
-            ("local-home", LOCAL, LOCAL_DIGEST),
-        ]
+        [dev, home_seed, _volume("home-local", LOCAL, LOCAL_DIGEST)]
     )
-    assert drift == ImageDrift(
-        stale=[
-            StaleImage(container="dev", image=DEV),
-            StaleImage(container="home-seed", image=DEV),
-        ]
-    )
+    assert drift == ImageDrift(stale=[_row(dev), _row(home_seed)])
     # The dev container and the home-seed init share one tag, asked about once.
     assert sorted(registry.asked()) == sorted([DEV, LOCAL])
+
+
+def test_drift_names_an_image_volume_whose_tag_has_moved_on() -> None:
+    # Slice 253: the local-home tag moved and the dev container's did not. The volume's row
+    # follows the containers', and says it is a volume.
+    registry = FakeRegistry({DEV: DEV_DIGEST, LOCAL: sample_digest("local-now")})
+    drift = _resolver(FakeCoreV1(), registry.http).drift(
+        [_volume("home-local", LOCAL, LOCAL_DIGEST), _container("dev", DEV, DEV_DIGEST)]
+    )
+    assert drift == ImageDrift(
+        stale=[ComposedImage(kind=ImageCarrierKind.image_volume, name="home-local", image=LOCAL)]
+    )
+    assert drift.model_dump(mode="json", by_alias=True) == {
+        "stale": [{"kind": "image-volume", "name": "home-local", "image": LOCAL}],
+        "unchecked": [],
+    }
+
+
+def test_a_container_and_a_volume_of_one_name_are_two_rows() -> None:
+    registry = FakeRegistry({DEV: DEV_DIGEST, LOCAL: LOCAL_DIGEST})
+    container = _container("shared", DEV, sample_digest("dev-before"))
+    volume = _volume("shared", LOCAL, sample_digest("local-before"))
+    drift = _resolver(FakeCoreV1(), registry.http).drift([volume, container])
+    assert drift == ImageDrift(stale=[_row(container), _row(volume)])
 
 
 def test_a_tag_the_registry_does_not_answer_for_is_unchecked_not_stale() -> None:
@@ -367,8 +397,9 @@ def test_a_tag_the_registry_does_not_answer_for_is_unchecked_not_stale() -> None
     # fall back to.
     core = FakeCoreV1()
     _seed_cache(core, {DEV: DEV_DIGEST})
-    drift = _resolver(core, _down().http).drift([("dev", DEV, sample_digest("dev-before"))])
-    assert drift == ImageDrift(unchecked=["dev"])
+    dev = _container("dev", DEV, sample_digest("dev-before"))
+    drift = _resolver(core, _down().http).drift([dev])
+    assert drift == ImageDrift(unchecked=[_row(dev)])
     assert _cache(core) == {DEV: DEV_DIGEST}
 
 
@@ -382,9 +413,11 @@ def test_a_registry_that_does_not_answer_costs_the_drift_read_one_budget() -> No
     resolver = _resolver(
         FakeCoreV1(), httpx.Client(transport=httpx.MockTransport(hang)), clock=lambda: now[0]
     )
-    drift = resolver.drift([("dev", DEV, DEV_DIGEST), ("local-home", LOCAL, LOCAL_DIGEST)])
+    dev = _container("dev", DEV, DEV_DIGEST)
+    local_home = _volume("home-local", LOCAL, LOCAL_DIGEST)
+    drift = resolver.drift([local_home, dev])
     assert now[0] == LOOKUP_BUDGET_SECONDS
-    assert drift == ImageDrift(unchecked=["dev", "local-home"])
+    assert drift == ImageDrift(unchecked=[_row(dev), _row(local_home)])
 
 
 def test_a_pod_with_nothing_pinned_asks_nothing() -> None:

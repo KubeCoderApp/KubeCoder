@@ -114,6 +114,7 @@ from .config import (
     profile_memory_limit,
 )
 from .constants import (
+    CATALOG_IMAGE_VOLUMES_ANNOTATION,
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
     OVERFLOW_LEASE_ANNOTATION,
@@ -1481,6 +1482,11 @@ class PodComposer:
             meta["annotations"][CATALOG_IMAGES_ANNOTATION] = json.dumps(
                 catalog_images, sort_keys=True
             )
+        volumes, catalog_image_volumes = self._volumes(env_id, manifest, kubeconfigs, images)
+        if catalog_image_volumes:
+            meta["annotations"][CATALOG_IMAGE_VOLUMES_ANNOTATION] = json.dumps(
+                catalog_image_volumes, sort_keys=True
+            )
         return {
             "apiVersion": "v1",
             "kind": "Pod",
@@ -1509,7 +1515,7 @@ class PodComposer:
                 "tolerations": self._tolerations(),
                 "initContainers": init_containers,
                 "containers": containers,
-                "volumes": self._volumes(env_id, manifest, kubeconfigs, images),
+                "volumes": volumes,
             },
         }
 
@@ -1885,7 +1891,9 @@ class PodComposer:
         manifest: Manifest,
         kubeconfigs: list[_KubeconfigProjection],
         images: Mapping[str, PinnedImage],
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """The pod's volumes, and for each image volume composed at a digest the reference its
+        catalog entry wrote, by volume name."""
         host = self._config.storage.zfs_host_path
         # The env's nested storage root ``<host>/<slug>/envs/<hash>`` — the SAME layout derivation
         # storage provisions, so the pod's hostPaths and the provisioned dirs cannot drift (D122).
@@ -1980,8 +1988,10 @@ class PodComposer:
         # ``.local`` is a k8s ImageVolume mounting the local-home image's root (the kubelet
         # distributes it), a facility image (D274).
         local_home = {"reference": self._config.images.local_home}
-        _pin_image(local_home, "reference", "pullPolicy", images)
-        volumes.append({"name": _overlay_volume(LOCAL_OVERLAY_DIRNAME), "image": local_home})
+        local_home_volume = _overlay_volume(LOCAL_OVERLAY_DIRNAME)
+        written = _pin_image(local_home, "reference", "pullPolicy", images)
+        catalog_image_volumes = {} if written is None else {local_home_volume: written}
+        volumes.append({"name": local_home_volume, "image": local_home})
         # Per-pod emptyDir home overlays (``.kube``): ephemeral, so nothing under them survives a
         # restart or reaches the shared home, and writable by the env uid under the pod's fsGroup.
         for dirname in HOME_OVERLAY_DIRS:
@@ -2037,7 +2047,7 @@ class PodComposer:
         # mounted at /dev/shm on ONLY that sidecar (see _sidecar_parity_mounts). Additive + pod-
         # lifetime; no filtered view drives a delete.
         volumes.extend(self._shm_volumes(manifest))
-        return volumes
+        return volumes, catalog_image_volumes
 
     def _shm_volumes(self, manifest: Manifest) -> list[dict[str, Any]]:
         """One ``medium: Memory`` emptyDir per tool/toolchain that declares ``shm_size`` (D117),

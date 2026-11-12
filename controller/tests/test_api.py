@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from kubecoder_contracts import (
     CONTENT_SHA256_HEADER,
+    ImageCarrierKind,
     Manifest,
     ProblemType,
     ProjectCommandResult,
@@ -37,11 +38,13 @@ from kubecoder_controller.app import create_app
 from kubecoder_controller.auth import credential_digest
 from kubecoder_controller.client_enrollment import PendingEnrollments
 from kubecoder_controller.config import ControllerConfig, DigestRegistryConfig, Settings
+from kubecoder_controller.constants import CATALOG_IMAGE_VOLUMES_ANNOTATION
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
-from kubecoder_controller.live import LivePod
+from kubecoder_controller.live import DigestPin, LivePod, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.notification_cursors import NotificationCursorStore
+from kubecoder_controller.podcomposer import PodComposer
 from kubecoder_controller.sessions import open_response_stream
 from kubecoder_controller.testing import build_controller_app
 from kubecoder_controller.worker_client import WorkerClient, WorkerUnreachable
@@ -194,16 +197,31 @@ def _drift_client(
     metadata_store: MetadataStore,
     tags: dict[str, str],
 ) -> tuple[TestClient, ControllerContext]:
+    client, context, _registry = _drift_app(config, settings, metadata_store, tags)
+    return client, context
+
+
+def _drift_app(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    tags: dict[str, str],
+) -> tuple[TestClient, ControllerContext, FakeRegistry]:
     write_env(
         metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
     )
     resolving = config.model_copy(
         update={"digest_registries": [DigestRegistryConfig(host="registry:5000", plain_http=True)]}
     )
+    registry = FakeRegistry(tags)
     context = make_context(
-        resolving, settings, metadata_store, core_v1=FakeCoreV1(), registry=FakeRegistry(tags)
+        resolving, settings, metadata_store, core_v1=FakeCoreV1(), registry=registry
     )
-    return TestClient(create_app(context)), context
+    return TestClient(create_app(context)), context, registry
+
+
+def _container_row(name: str, image: str) -> dict[str, str]:
+    return {"kind": "container", "name": name, "image": image}
 
 
 def test_image_drift_names_the_containers_whose_tag_has_moved_on(
@@ -221,11 +239,12 @@ def test_image_drift_names_the_containers_whose_tag_has_moved_on(
             phase="Running",
             ready=True,
             pinned_images=frozenset(
-                {
+                DigestPin(ImageCarrierKind.container, name, image, digest)
+                for name, image, digest in (
                     ("dev", _DRIFT_DEV, sample_digest("dev-then")),
                     ("postgres", _DRIFT_PG, sample_digest("pg")),
                     ("samba", "registry:5000/samba:latest", sample_digest("samba")),
-                }
+                )
             ),
         ),
     )
@@ -233,8 +252,115 @@ def test_image_drift_names_the_containers_whose_tag_has_moved_on(
     assert resp.status_code == 200
     # samba's tag is not in the registry: no answer is no verdict.
     assert resp.json() == {
-        "stale": [{"container": "dev", "image": _DRIFT_DEV}],
-        "unchecked": ["samba"],
+        "stale": [_container_row("dev", _DRIFT_DEV)],
+        "unchecked": [_container_row("samba", "registry:5000/samba:latest")],
+    }
+
+
+# Slice 253: the local-home ImageVolume, `.local`, is compared like a container. Each test composes
+# the pod as a bring-up does — the facility references resolved against the registry, the pod
+# composed at those digests and read back — so the route answers for what composition recorded.
+
+_DRIFT_LOCAL_HOME = SAMPLE_CONFIG["images"]["localHome"]
+_LOCAL_HOME_ROW = {"kind": "image-volume", "name": "home-local", "image": _DRIFT_LOCAL_HOME}
+
+
+def _pod_composed_at_the_registrys_digests(context: ControllerContext) -> dict[str, Any]:
+    """The pod of the minimal manifest, its facility images resolved against the registry and
+    composed at the digests it answered."""
+    manifest = Manifest.model_validate({"cwd": "DesignAssistant"})
+    composer = PodComposer(
+        context.config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
+    )
+    assert context.image_digests is not None
+    images = context.image_digests.resolve("pvginkel-da-abc", composer.facility_images(manifest))
+    composed = composer.compose(
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        manifest,
+        "control-tok",
+        "self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
+        images=images,
+    )
+    return composed.pod
+
+
+def test_image_drift_reports_the_local_home_volume_stale_once_its_tag_moves(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, context, registry = _drift_app(
+        config,
+        settings,
+        metadata_store,
+        {_DRIFT_DEV: sample_digest("dev"), _DRIFT_LOCAL_HOME: sample_digest("local-then")},
+    )
+    pod = _pod_composed_at_the_registrys_digests(context)
+    context.cache.set_pod("pvginkel-da-abc", live_pod_from_obj(pod))
+    fresh = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
+    assert fresh.status_code == 200
+    # The dev image and the local-home image both answer at the digests composed; samba's tag is
+    # not in this registry, so it was composed as written and is in neither list.
+    assert fresh.json() == {"stale": [], "unchecked": []}
+
+    registry.tags[_DRIFT_LOCAL_HOME] = sample_digest("local-now")
+    moved = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
+    assert moved.status_code == 200
+    assert moved.json() == {"stale": [_LOCAL_HOME_ROW], "unchecked": []}
+
+
+def test_image_drift_leaves_the_local_home_volume_unchecked_when_the_registry_does_not_answer(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, context, registry = _drift_app(
+        config,
+        settings,
+        metadata_store,
+        {_DRIFT_DEV: sample_digest("dev"), _DRIFT_LOCAL_HOME: sample_digest("local-then")},
+    )
+    pod = _pod_composed_at_the_registrys_digests(context)
+    context.cache.set_pod("pvginkel-da-abc", live_pod_from_obj(pod))
+    registry.tags[_DRIFT_LOCAL_HOME] = sample_digest("local-now")
+    registry.down = True
+    resp = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
+    assert resp.status_code == 200
+    # No answer is no verdict, for the volume as for the three containers on the dev image.
+    assert resp.json() == {
+        "stale": [],
+        "unchecked": [
+            _container_row("dev", _DRIFT_DEV),
+            _container_row("home-seed", _DRIFT_DEV),
+            _container_row("policy-render", _DRIFT_DEV),
+            _LOCAL_HOME_ROW,
+        ],
+    }
+
+
+def test_image_drift_of_a_pod_composed_before_the_volume_was_recorded_reports_its_containers(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, context, registry = _drift_app(
+        config,
+        settings,
+        metadata_store,
+        {_DRIFT_DEV: sample_digest("dev-then"), _DRIFT_LOCAL_HOME: sample_digest("local-then")},
+    )
+    pod = _pod_composed_at_the_registrys_digests(context)
+    # Such a pod carries the containers' record alone.
+    del pod["metadata"]["annotations"][CATALOG_IMAGE_VOLUMES_ANNOTATION]
+    context.cache.set_pod("pvginkel-da-abc", live_pod_from_obj(pod))
+    registry.tags[_DRIFT_DEV] = sample_digest("dev-now")
+    registry.tags[_DRIFT_LOCAL_HOME] = sample_digest("local-now")
+    resp = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "stale": [
+            _container_row("dev", _DRIFT_DEV),
+            _container_row("home-seed", _DRIFT_DEV),
+            _container_row("policy-render", _DRIFT_DEV),
+        ],
+        "unchecked": [],
     }
 
 

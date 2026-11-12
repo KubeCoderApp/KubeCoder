@@ -17,9 +17,10 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from kubecoder_contracts import WorkerStatus
+from kubecoder_contracts import ImageCarrierKind, WorkerStatus
 
 from .constants import (
+    CATALOG_IMAGE_VOLUMES_ANNOTATION,
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
     OVERFLOW_LEASE_ANNOTATION,
@@ -37,6 +38,17 @@ class ContainerTermination:
     reason: str | None
     exit_code: int | None
     finished_at: datetime | None
+
+
+@dataclass(frozen=True, order=True)
+class DigestPin:
+    """One image the pod's spec carries at a digest (D274): what carries it and under which name,
+    the image its catalog entry wrote — repository and tag — and the digest composed."""
+
+    kind: ImageCarrierKind
+    name: str
+    image: str
+    digest: str
 
 
 @dataclass(frozen=True)
@@ -134,12 +146,11 @@ class LivePod:
     # as ``container_names``: the on-disk config can name shared repos this pod was not composed
     # with, and the project listing of a running env walks what the pod was composed with.
     shared_repo_mounts: frozenset[tuple[str, str]] = frozenset()
-    # Each container composed at a digest (D274), as ``(container, catalog image, digest)`` —
-    # ``("aac-tools", "registry:5000/aac-tools:latest", "sha256:…")``: the CATALOG_IMAGES_ANNOTATION
-    # entry joined with the digest the spec's own ``image`` carries. What the image-drift read
-    # compares with the digest each tag resolves to now. A container composed as written carries no
-    # digest and is absent.
-    pinned_images: frozenset[tuple[str, str, str]] = frozenset()
+    # Each container and image volume composed at a digest (D274): the composer's annotation entry
+    # joined with the digest the spec's own reference carries. What the image-drift read compares
+    # with the digest each tag resolves to now. One composed as written carries no digest and is
+    # absent.
+    pinned_images: frozenset[DigestPin] = frozenset()
     # ``metadata.uid`` — the apiserver's identity for this pod OBJECT, which a same-named
     # replacement never inherits (slice 184). It is what lets a durable fact about a pod say which
     # pod it is about: the last-Ready watermark records it, and a reader holding a different pod
@@ -470,10 +481,10 @@ def _waiting(obj: Any, catalog_images: dict[str, str]) -> tuple[str | None, str 
     return None, None
 
 
-def _catalog_images(annotations: dict[str, str]) -> dict[str, str]:
-    """The composer's CATALOG_IMAGES_ANNOTATION — container name → the image its catalog entry
-    wrote — or ``{}`` on a pod without a readable one."""
-    raw = annotations.get(CATALOG_IMAGES_ANNOTATION)
+def _catalog_images(annotations: dict[str, str], annotation: str) -> dict[str, str]:
+    """One of the composer's two catalog-image annotations — container or volume name → the image
+    its catalog entry wrote — or ``{}`` on a pod without a readable one."""
+    raw = annotations.get(annotation)
     if raw is None:
         return {}
     try:
@@ -642,16 +653,30 @@ def _shared_repo_mounts(obj: Any) -> frozenset[tuple[str, str]]:
     return frozenset(found)
 
 
-def _pinned_images(obj: Any, catalog_images: dict[str, str]) -> frozenset[tuple[str, str, str]]:
-    """Each ``(container, catalog image, digest)`` of a container ``catalog_images`` names whose
-    spec ``image`` is a ``<repository>@sha256:…`` reference."""
-    found: set[tuple[str, str, str]] = set()
-    for container in _spec_containers(obj):
-        name = _get(container, "name")
-        catalog_image = catalog_images.get(name) if name else None
-        _, sep, digest = (_get(container, "image") or "").partition("@")
+def _pinned_images(
+    obj: Any, catalog_images: dict[str, str], catalog_image_volumes: dict[str, str]
+) -> frozenset[DigestPin]:
+    """Each container ``catalog_images`` names, and each image volume ``catalog_image_volumes``
+    names, whose spec reference is a ``<repository>@sha256:…`` one."""
+    carriers = [
+        (ImageCarrierKind.container, catalog_images, container, _get(container, "image"))
+        for container in _spec_containers(obj)
+    ] + [
+        (
+            ImageCarrierKind.image_volume,
+            catalog_image_volumes,
+            volume,
+            _get(volume, "image", "reference"),
+        )
+        for volume in _get(obj, "spec", "volumes") or []
+    ]
+    found: set[DigestPin] = set()
+    for kind, catalog, carrier, reference in carriers:
+        name = _get(carrier, "name")
+        catalog_image = catalog.get(name) if name else None
+        _, sep, digest = (reference or "").partition("@")
         if isinstance(catalog_image, str) and sep and digest.startswith("sha256:"):
-            found.add((name, catalog_image, digest))
+            found.add(DigestPin(kind, name, catalog_image, digest))
     return frozenset(found)
 
 
@@ -676,7 +701,8 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     # ``V1Pod`` model object (production) and a plain dict (``FakeCoreV1``) alike, and a pod with
     # no annotations at all yields None rather than raising.
     annotations = _get(obj, "metadata", "annotations") or {}
-    catalog_images = _catalog_images(annotations)
+    catalog_images = _catalog_images(annotations, CATALOG_IMAGES_ANNOTATION)
+    catalog_image_volumes = _catalog_images(annotations, CATALOG_IMAGE_VOLUMES_ANNOTATION)
     waiting_reason, waiting_image = _waiting(obj, catalog_images)
     return LivePod(
         phase=_get(obj, "status", "phase") or "Unknown",
@@ -702,7 +728,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         overflow_lease=annotations.get(OVERFLOW_LEASE_ANNOTATION),
         container_names=_container_names(obj),
         shared_repo_mounts=_shared_repo_mounts(obj),
-        pinned_images=_pinned_images(obj, catalog_images),
+        pinned_images=_pinned_images(obj, catalog_images, catalog_image_volumes),
         uid=_get(obj, "metadata", "uid"),
     )
 

@@ -358,8 +358,8 @@ def create_app(context: ControllerContext) -> FastAPI:
         "/environments/{env_id}/image-drift", response_model=ImageDrift, dependencies=read_auth
     )
     async def get_image_drift(env_id: str) -> ImageDrift:
-        # Which of the live pod's digest-composed containers run an older image than their
-        # tag resolves to now; `kc env describe` warns from it. A read of the same env, so the same
+        # Which of the live pod's digest-composed images are older than their tag resolves to
+        # now; `kc env describe` warns from it. A read of the same env, so the same
         # `read` self-action as the self-read. The registry is asked on every call, under the
         # bring-up's lookup budget; nothing is cached.
         env = await anyio.to_thread.run_sync(context.store.get, env_id)

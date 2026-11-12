@@ -41,6 +41,11 @@ DEPLOYMENT_ID_ANNOTATION = "kubecoder.local/deployment-id"
 # by digest. Here rather than in the composer for the reason given above.
 CATALOG_IMAGES_ANNOTATION = "kubecoder.local/catalog-images"
 
+# The image each digest-composed image volume's catalog entry wrote (D274): the same record as
+# CATALOG_IMAGES_ANNOTATION, keyed by volume name. ``live`` reports no image volume's digest for a
+# pod without it.
+CATALOG_IMAGE_VOLUMES_ANNOTATION = "kubecoder.local/catalog-image-volumes"
+
 # The lease a scheduled timer run's start took on an overflow slot above the node's cap (slice 240):
 # a controller-internal pod annotation whose value is the id of the timer whose run took it. Only
 # the composer of an overflow start writes it, and no pod inherits it from the one it replaces.

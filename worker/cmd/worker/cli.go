@@ -701,8 +701,9 @@ func newEnvDescribeCmd() *cobra.Command {
 			"run ahead of a restart and list a repo the pod does not check out yet, and the exemption is " +
 			"the one the controller's admission gate applies. When the primary repo's .kubecoder/config.yaml no " +
 			"longer matches the hash the worker recorded as the pod started, the rundown warns above " +
-			"issues that the file has changed and kc env restart applies it. Each container the " +
-			"controller finds running an older image than its tag resolves to in the registry now gets " +
+			"issues that the file has changed and kc env restart applies it. Each container, and the " +
+			"image volume mounted at .local, that the controller finds on an older image than its tag " +
+			"resolves to in the registry now gets " +
 			"one line there too, suggesting kc env restart; the registry is asked as describe runs, and " +
 			"when it does not answer nothing is printed. --output=json emits kc's own projected describe " +
 			"view, the repos as repos: [{url, dir, shared, ref}], and carries neither warning.",

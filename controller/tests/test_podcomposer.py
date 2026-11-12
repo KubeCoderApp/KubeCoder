@@ -18,6 +18,7 @@ from kubecoder_controller.config import (
     FleetAdapter,
 )
 from kubecoder_controller.constants import (
+    CATALOG_IMAGE_VOLUMES_ANNOTATION,
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
     LABEL_ENV_ID,
@@ -4946,6 +4947,22 @@ def test_a_digest_composed_container_is_annotated_with_its_catalog_image() -> No
     assert CATALOG_IMAGES_ANNOTATION not in unresolved.pod["metadata"]["annotations"]
 
 
+def test_a_digest_composed_image_volume_is_annotated_with_its_catalog_image() -> None:
+    # Slice 253: the local-home volume's pin is recorded beside the containers', under its own
+    # annotation, so the image-drift read can compare it. The worker and vsix volumes are the
+    # app's pins, composed as written, and are not recorded.
+    images = {ref: PinnedImage(_at_digest(ref)) for ref in _SPREAD_FACILITY}
+    composed = _compose_pull_policy_spread(SAMPLE_CONFIG, images=images)
+    annotations = composed.pod["metadata"]["annotations"]
+    assert json.loads(annotations[CATALOG_IMAGE_VOLUMES_ANNOTATION]) == {
+        "home-local": _LOCAL_HOME_IMAGE
+    }
+    # The containers' record is its own, and names no volume.
+    assert json.loads(annotations[CATALOG_IMAGES_ANNOTATION]) == _SPREAD_FACILITY_BY_CONTAINER
+    unresolved = _compose_pull_policy_spread(SAMPLE_CONFIG)
+    assert CATALOG_IMAGE_VOLUMES_ANNOTATION not in unresolved.pod["metadata"]["annotations"]
+
+
 def test_the_fallback_pulls_always_where_no_policy_is_declared() -> None:
     # A reference with no digest to compose is composed as written, pulling Always — the one policy
     # the controller writes, and only where the catalog entry declares none.
@@ -4964,6 +4981,7 @@ def test_the_fallback_pulls_always_where_no_policy_is_declared() -> None:
     assert set(volumes[WORKER_VOLUME_NAME]) == set(volumes[VSIX_VOLUME_NAME]) == {"reference"}
     # Nothing was composed at another reference, so there is nothing to annotate.
     assert CATALOG_IMAGES_ANNOTATION not in composed.pod["metadata"]["annotations"]
+    assert CATALOG_IMAGE_VOLUMES_ANNOTATION not in composed.pod["metadata"]["annotations"]
 
 
 def test_the_recovery_floor_composes_at_its_resolved_images() -> None:

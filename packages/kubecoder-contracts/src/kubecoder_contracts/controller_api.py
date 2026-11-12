@@ -278,22 +278,31 @@ class FileFindResult(CamelModel):
     truncated: bool
 
 
-class StaleImage(CamelModel):
-    """One container of a running env whose image tag now resolves to a different digest than the
-    one its pod was composed at."""
+class ImageCarrierKind(StrEnum):
+    """What in a pod's spec carries an image: a container that runs it, or an image volume that
+    mounts its root."""
 
-    container: str
+    container = "container"
+    image_volume = "image-volume"
+
+
+class ComposedImage(CamelModel):
+    """One image a running env's pod was composed with at a digest, named by what carries it."""
+
+    kind: ImageCarrierKind
+    # The carrier's name in the pod's spec: the container's, or the volume's.
+    name: str
     # The image as its catalog entry wrote it — repository and tag, never a digest.
     image: str
 
 
 class ImageDrift(CamelModel):
-    """`GET /environments/{envId}/image-drift`'s `200`: the env's digest-composed containers whose
-    tag has moved on (`stale`), and those whose tag the registry did not answer for (`unchecked`).
+    """`GET /environments/{envId}/image-drift`'s `200`: the env's digest-composed images whose tag
+    has moved on (`stale`), and those whose tag the registry did not answer for (`unchecked`).
     Both are empty for an env with no pod."""
 
-    stale: list[StaleImage] = Field(default_factory=list)
-    unchecked: list[str] = Field(default_factory=list)
+    stale: list[ComposedImage] = Field(default_factory=list)
+    unchecked: list[ComposedImage] = Field(default_factory=list)
 
 
 class RepoItem(CamelModel):
