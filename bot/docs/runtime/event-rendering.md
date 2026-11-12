@@ -175,8 +175,8 @@ lists an alert lands below the live message and leaves it, and any flow waiting 
   forgets the set, so a request still pending is posted once more. Every copy addresses the same
   request id, so whichever is answered second is told the request is closed.
 - **The timer skip / failure alert** fires when a pushed timer carries a `lastFailure` the bot did
-  not hold, and never for a timer first seen — a reconnect's seed included. The decision and the
-  words are [timers.md](timers.md)'s.
+  not hold and no pending retry, and never for a timer first seen — a reconnect's seed included. The
+  decision and the words are [timers.md](timers.md)'s.
 - **The timer forced-stop alert** fires when a pushed timer carries a `lastForcedStop` the bot did
   not hold whose stop ended a session besides the run's own, or could not list them. It follows the
   skip / failure alert's first-sighting rule; the decision and the words are

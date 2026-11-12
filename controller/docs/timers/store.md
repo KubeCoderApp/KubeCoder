@@ -45,11 +45,18 @@ lock, persisted tmp-then-replace, and runs off the loop.
 - **`delete` takes its scope as a predicate evaluated under the lock.** That makes the env family's
   project check, and the one-off retirement's expiry check, one step with the delete.
 
-`StoredTimer` is the wire `Timer` without two fields: `nextRunAt`, computed on every read by
-`next_occurrence`, and `timezone`, echoed from the deployment. `TimerService.project` builds the
-wire shape. A field a later version added defaults to `null` so an older file still reads:
-`lastForcedStop`, and `running.queuedUntil`, since `running` is the wire `TimerRunning` itself. The
-next write of the timer adds it.
+`StoredTimer` is the wire `Timer` without three fields — `nextRunAt`, computed on every read by
+`next_occurrence`, `inError`, computed from `failedRuns` (`in_error`), and `timezone`, echoed from
+the deployment — and with one the wire never carries: `runningScheduled`, whether the run in flight
+is the scheduler's own firing rather than a run now
+([schedule.md](schedule.md#d304--a-one-offs-failed-run-is-retried-then-held-in-the-error-state)).
+`TimerService.project` builds the wire shape. A field a later version added defaults so an older
+file still reads: `lastForcedStop`, `failedRuns`, `retryAt` and `running.queuedUntil` (`running`
+being the wire `TimerRunning` itself) to `null`, and `runningScheduled` to `false`, so a run in
+flight under a build without it is recorded as a run now. The next write of the timer adds it. A
+one-off's retry state is fields of the timer, never of a run record: the records are the contracts
+package's models, which forbid an unknown field, so an older build reading a file that carries a new
+field inside one would drop the whole timer, where `StoredTimer` ignores one at its own level.
 
 **An unreadable file refuses every write, on the minted-credential store's rule**
 ([client-credentials.md](../architecture/client-credentials.md)). An absent file is no timers. A

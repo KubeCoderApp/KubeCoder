@@ -68,10 +68,10 @@ controller.
   enrollment prompt posted once per request.
 - [runtime/timers.md](runtime/timers.md) — the timers held off the timer channel (the bot lists
   none), the loud alert for a skip, a failure or a forced stop that ended someone's sessions it
-  watched happen and the silence for everything else (D271), the seed that clears them, each
-  reason's words and the judged lines, the forced-stop alert's words, the Timers screens that
-  follow the channel and a run waiting for a slot, and times read in the timer's own zone with no
-  zone named.
+  watched happen and the silence for everything else (D271), a one-off's retries alerting once, as
+  they run out (D305), the seed that clears them, each reason's words and the judged lines, the
+  forced-stop alert's words, the Timers screens that follow the channel and a run waiting for a
+  slot, and times read in the timer's own zone with no zone named.
 - [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
   why it waits 0.75 s before its first send, why the seam is the handler entry point, and why
   `_ACTIVE` is a process-lifetime flag whose release has to be structural.

@@ -1,12 +1,14 @@
 # Timers — scheduled prompts
 
 A **timer** is a prompt KubeCoder runs on a schedule, unattended, in one of a project's
-environments. When a timer comes due, KubeCoder picks an environment of that project that nothing
-is using, runs the prompt there as a headless Claude session, and records how it went. When it had to
+environments. When a timer comes due, KubeCoder picks an environment of that project that nothing is
+using, runs the prompt there as a headless Claude session, and records how it went. When it had to
 start the environment for the run, it stops it again afterwards. A run that finds no environment it
-can use is skipped. Only a scheduled run at a full node gets more: it may start an environment on
-one of a few [overflow slots](#at-a-full-node-overflow-slots-and-the-wait) above the environment
-cap, or wait a while for a slot to free up.
+can use is skipped. A one-off whose run is skipped or fails is run again an hour later, up to three
+times ([below](#a-one-off-that-fails-is-retried)). Only a scheduled run at a full node gets more: it
+may start an environment on one of a few [overflow
+slots](#at-a-full-node-overflow-slots-and-the-wait) above the environment cap, or wait a while for a
+slot to free up.
 
 A timer belongs to a **project**, not to an environment. The project is the repository, in
 `owner/Name` form, and the timer covers every environment created from that repository but the ones
@@ -45,18 +47,22 @@ No `kc timer` verb names a repository, and another project's timer is not found 
 standard input), exactly one of `--at` and `--cron`, and optionally `--model` and
 `--reasoning-effort`; it prints the new timer's id, schedule and next run. `kc timer list` shows
 each timer's id, schedule, next run, last success, last failure with its outcome and reason, and
-title, with every time to the minute in the deployment's timezone and its UTC offset;
-`--output=json` prints every timer whole, prompt included. `kc timer delete <id>` deletes the timer
-`list` shows under that id. Each exits `0` when done, `2` on a usage error such as passing both
-`--at` and `--cron`, `3` when KubeCoder refused the request, printing what it answered, `4` when
-this environment is not allowed to make it, `5` when KubeCoder cannot be reached, and `1` for
-anything else, a timer id that does not exist included.
+title, with every time to the minute in the deployment's timezone and its UTC offset. A one-off
+waiting on a retry shows `retry <n> at <time>` as its next run, and one whose retries are used up
+shows `in error` there; `--output=json` prints every timer whole, prompt included.
+`kc timer delete <id>` deletes the timer `list` shows under that id. Each exits `0` when done, `2`
+on a usage error such as passing both `--at` and `--cron`, `3` when KubeCoder refused the request,
+printing what it answered, `4` when this environment is not allowed to make it, `5` when KubeCoder
+cannot be reached, and `1` for anything else, a timer id that does not exist included.
 
 **Run now** starts one extra run straight away, taking an environment and running the prompt exactly
 as a scheduled run does, except at a full node: it never takes an overflow slot and never waits for
 one ([below](#at-a-full-node-overflow-slots-and-the-wait)). It leaves the schedule where it was: a
-one-off still runs at its `at`. It is refused while the timer has a run in flight. Its outcome is
-recorded like any other run's.
+one-off still runs at its `at`, and a retry waiting still runs when due. The one exception is a Run
+now that succeeds on a one-off being retried: it ends the
+[retries](#a-one-off-that-fails-is-retried), cancelling a waiting one or taking the one-off out of
+error. It is refused while the timer has a run in flight. Its outcome is recorded like any other
+run's.
 
 ## When it runs
 
@@ -124,7 +130,8 @@ Every run records the occurrence it ran for beside the moment it started and the
 so the record shows how late it was.
 
 A timer's **next run** is the next occurrence after the last one used up. For a one-off, that is its
-`at` until it has run, and then there is none.
+`at` until it has run, then the time of a [retry](#a-one-off-that-fails-is-retried) while one is
+waiting, and otherwise there is none.
 
 ## Which environment a run takes
 
@@ -268,6 +275,8 @@ The overflow slot belongs to that environment's current pod only:
   outcome and reason. A skip also lists each environment the run looked at and why it could not use
   it: which session was working, that its setup was still running, that it was not running, and so
   on. A failed start names the environment it started and what went wrong with it.
+- **Retries**, on a one-off: how many of its scheduled runs in a row were skipped or failed, when
+  the retry waiting is due, and whether it is in error ([below](#a-one-off-that-fails-is-retried)).
 - **Last forced stop**: the most recent time an environment on one of this timer's overflow slots
   was stopped at a run's end — when, which environment, and the sessions the stop ended besides the
   run's own, or that they could not be listed.
@@ -300,10 +309,41 @@ in the record's environment with it as `resume`, and that conversation carries o
 it. It is empty when the run's turn never began, when KubeCoder restarted during the run, and when it
 could not be read.
 
-**A skip or a failure is never retried.** The occurrence is used up, and the timer's next run is its
-next occurrence. The one wait there is comes before a skip: a scheduled run's wait for a slot. A
-project with no environment, or only managed ones, has every run skipped until it has one a run may
-take, and the timer stays.
+**A repeating timer's skip or failure is never retried.** The occurrence is used up, and the timer's
+next run is its next occurrence. A one-off's is retried (below). The one wait there is comes before
+a skip: a scheduled run's wait for a slot. A project with no environment, or only managed ones, has
+every run skipped until it has one a run may take, and the timer stays.
+
+## A one-off that fails is retried
+
+When a one-off's run is skipped or fails, for any reason in the table above, KubeCoder runs it again
+an hour after that run ended, and again an hour after each retry that fails too: three retries at
+most, four runs in all. A one-off due at 09:00 that is skipped straight away is retried at about
+10:00; if that retry runs for twenty minutes and fails, the next one is at about 11:20. A retry is
+the one-off's own scheduled run, so it takes an environment the same way, and at a full node it may
+use an [overflow slot](#at-a-full-node-overflow-slots-and-the-wait) and wait for one. Like every
+run, it starts a fresh conversation.
+
+While a retry is waiting, it is the one-off's next run, shown by its number: *retry 1 at 10:00*,
+then *retry 2* and *retry 3*. A run that succeeds ends the retries. While a retry is running, the
+one-off has no next run.
+
+When the fourth run fails as well, the one-off is **in error**: no retry follows, and it shows *in
+error* where its next run would be — in the bot, in the desktop extension and in `kc timer list`. It
+stays in error, and is not deleted after a week, until a **Run now** of it succeeds, or until you
+delete it. Run now is the only way it runs again: in the bot, in the desktop extension, or with the
+automation adapter's `run_timer`, since `kc timer` has none. A Run now that fails leaves it in
+error.
+
+A Run now on a one-off whose retry is waiting is not one of the retries. If it succeeds, the waiting
+retry is cancelled; if it fails, the retry still runs when due. A retry that falls due while a Run
+now is going waits for that run to end.
+
+A repeating timer has no retries: its next occurrence is its next chance.
+
+The retries survive a KubeCoder restart. A retry that fell due while KubeCoder was down runs as soon
+as it is back, and a one-off's scheduled run that a restart cut short counts as a failed run
+([below](#when-kubecoder-restarts)).
 
 ## How you hear about a skip, a failure or a forced stop
 
@@ -325,6 +365,14 @@ then *… and N more*.
 
 An environment is named by its display name, or by its id where it has none.
 
+A one-off being retried alerts once, when its retries are used up: the alert for the run that put it
+in error ends with one more line.
+
+```
+❌ Timer failed: Weekly digest · acme/Widgets — timed out in dev 1
+Its retries are used up: it runs again only on Run now.
+```
+
 When an environment on an [overflow slot](#an-environment-on-an-overflow-slot-is-always-stopped) is
 stopped at a run's end and that ended a session besides the run's own, the bot posts this the same
 way:
@@ -339,13 +387,15 @@ any you had open there have ended.* A stop that ended no other session sends not
 Nothing is sent:
 
 - **for a run that succeeded.** To hear from one, ask for a notification in the prompt.
+- **for a one-off's run with a retry still to come**, a Run now's while a retry is waiting
+  included. The timer's screen shows the retry waiting.
 - **for a run that ended, or a stop that happened, while the bot was restarting or could not reach
   KubeCoder.** When it is back it reads every timer again and announces none of what it finds. The
   timer's record still shows the run, on the bot's Timers screen and everywhere else.
 - **for an occurrence that passed because a run was still going.** Nothing is recorded for it.
 
 The desktop extension announces nothing: its Timers row turns to a warning or an error icon
-instead, and shows nothing of a forced stop.
+instead, or a red slashed circle for a one-off in error, and shows nothing of a forced stop.
 
 ## A run still going when the next one is due
 
@@ -354,31 +404,39 @@ recorded as a success or a failure for it. Take a `*/5` timer whose 09:00 run ta
 09:05 and 09:10 pass without a run, and 09:15 runs. The **running** record is what shows the run in
 flight.
 
+A one-off's [retry](#a-one-off-that-fails-is-retried) is the exception. One that falls due while a
+Run now of the one-off is going is not used up: it runs once that run ends, unless that run
+succeeded, which cancels it.
+
 ## Deleting a timer
 
-Deleting a timer stops its later runs and deletes its logs. A scheduled run that has not yet
-reached an environment, such as one still waiting for a slot, ends at its next attempt, within
-about 30 seconds: it starts no environment and sends no prompt, and the runs queued behind it no
-longer wait for it. A run that has picked or started an environment is left alone. It finishes,
-ends its session and stops an environment it started, under the same guard, or always on an
-overflow slot. Either way its outcome and log are dropped, because the timer is gone, and a forced
-stop is recorded nowhere and announced by nothing.
+Deleting a timer stops its later runs, a one-off's waiting retry included, and deletes its logs. A
+scheduled run that has not yet reached an environment, such as one still waiting for a slot, ends at
+its next attempt, within about 30 seconds: it starts no environment and sends no prompt, and the
+runs queued behind it no longer wait for it. A run that has picked or started an environment is left
+alone. It finishes, ends its session and stops an environment it started, under the same guard, or
+always on an overflow slot. Either way its outcome and log are dropped, because the timer is gone,
+and a forced stop is recorded nowhere and announced by nothing.
 
 ## When KubeCoder restarts
 
-Timers and their records survive a restart of KubeCoder and every new version of it.
+Timers and their records survive a restart of KubeCoder and every new version of it, a one-off's
+retries included.
 
-A run in flight does not survive one, nor does a run waiting for a slot. It is not resumed and not
-run again. A new KubeCoder version also restarts every running environment, which takes the run's
-session with it; an environment on an overflow slot is stopped instead, without a message, whatever
-the version. When KubeCoder is back, it records that run as failed with `controller-restarted`, with
-no log and no conversation id. It then ends the run's session if the session survived, and gives an
-environment the run had started the same guarded stop. A [prompt
-run](../using/automation.md#prompt-runs) in flight is cleaned up the same way. No run of either kind
-starts before then.
+A run in flight does not survive one, nor does a run waiting for a slot. It is not resumed. A new
+KubeCoder version also restarts every running environment, which takes the run's session with it; an
+environment on an overflow slot is stopped instead, without a message, whatever the version. When
+KubeCoder is back, it records that run as failed with `controller-restarted`, with no log and no
+conversation id. A one-off's scheduled run lost this way counts as one of its failed runs: its next
+[retry](#a-one-off-that-fails-is-retried) is due an hour after KubeCoder recorded it, if it has one
+left. KubeCoder then ends the run's session if the session survived, and gives an environment the
+run had started the same guarded stop. A [prompt run](../using/automation.md#prompt-runs) in flight
+is cleaned up the same way. No run of either kind starts before then.
 
 ## A one-off is kept for a week
 
-Once its occurrence has run or been skipped, a one-off stays, outcome and all, until seven days after
-its last run ended. KubeCoder then deletes it, its logs with it. A repeating timer is never deleted
-this way, nor is a one-off whose `at` is still ahead or one whose run is in flight.
+Once its occurrence has run or been skipped, a one-off stays, outcome and all, until seven days
+after its last run ended. KubeCoder then deletes it, its logs with it. A repeating timer is never
+deleted this way, nor is a one-off whose `at` is still ahead, one whose run is in flight, one with a
+[retry](#a-one-off-that-fails-is-retried) waiting, or one in error. A one-off in error stays until a
+Run now of it succeeds, and is deleted a week after that run, or until you delete it.

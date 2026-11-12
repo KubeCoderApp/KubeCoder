@@ -133,10 +133,12 @@ reply shape, because the description is all a caller reads before it calls.
   `project` name collides across the env's repos — a `root` per cloned repo, typically — so the
   disambiguator appears exactly where it disambiguates (`tools/project.py`'s `_project_rows`).
   `list_timers` returns bare `TimerRow`s in ①'s creation order:
-  `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome}`. `schedule` is
-  `cron <expr>` or `at <time>`; `last_run_at` and `last_outcome` (`succeeded`, `skipped`, `failed`)
-  come from whichever of `lastSuccess` and `lastFailure` started later — a timer's runs never
-  overlap — and are null on a timer never run. The prompt and why a run ended are `get_timer`'s.
+  `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome, failed_runs, retry_at,
+  in_error}`. `schedule` is `cron <expr>` or `at <time>`; `last_run_at` and `last_outcome`
+  (`succeeded`, `skipped`, `failed`) come from whichever of `lastSuccess` and `lastFailure` started
+  later — a timer's runs never overlap — and are null on a timer never run. `failed_runs`,
+  `retry_at` and `in_error` are ①'s `failedRuns`, `retryAt` and `inError` in the row's snake case:
+  a one-off's retries. The prompt and why a run ended are `get_timer`'s.
   `list_files` and `find_files` return ①'s `FileListing` and `FileFindResult` whole: an entry is a
   path, already its own headline.
 - **Operations.**

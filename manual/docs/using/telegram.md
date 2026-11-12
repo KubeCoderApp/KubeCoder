@@ -400,20 +400,24 @@ icon for how it is doing:
 | Icon | Means |
 | --- | --- |
 | ⏳ | a run is in flight |
+| ⛔ | it is a one-off in error: its retries are used up, and it runs again only on **Run now** |
 | ⏭ | its latest run was skipped |
 | ❌ | its latest run failed |
 | 🕒 | otherwise: its latest run succeeded, or it has not run yet |
 
-The soonest next run comes first, and a one-off that has already run comes last, reading
-*no next run*. Every time shows in the deployment's timezone, the one a timer's `cron` is read in,
-without naming it: `03:00` for today, `20 Sep 03:00` for another day, `20 Sep 2027 03:00` for
-another year. There is no Refresh button: the list redraws itself whenever a timer changes, and so
-does a timer's screen.
+The soonest next run comes first. A one-off waiting on a
+[retry](../behavior/timers.md#a-one-off-that-fails-is-retried) reads *retry 1 at 10:00* — the
+retry's number and when it is due — and sorts by that time. A one-off that has already run, with no
+retry waiting, comes last, reading *no next run*, or *in error* once its retries are used up. Every
+time shows in the deployment's timezone, the one a timer's `cron` is read in, without naming it:
+`03:00` for today, `20 Sep 03:00` for another day, `20 Sep 2027 03:00` for another year. There is no
+Refresh button: the list redraws itself whenever a timer changes, and so does a timer's screen.
 
 Tap a row for that timer's screen:
 
 - the title and repository, the schedule — the `cron` expression, or the one-off's time — and the
-  next run;
+  next run, *retry 2 at 11:20* while a one-off waits on a retry;
+- *⛔ In error. Its retries are used up: it runs again only on Run now.* for a one-off in error;
 - *⏳ Running since*, and where, while a run is in flight — or *⏳ Queued until 03:30 — waiting for
   an environment slot* while a scheduled run waits for a slot at a full node;
 - **Last success** and **Last failure**, kept apart, each with when it started, where it ran, and the
@@ -423,11 +427,12 @@ Tap a row for that timer's screen:
 - the prompt, cut short past 800 characters.
 
 **Run now** starts one extra run straight away, without asking first; the screen stays as it is and
-then follows the run as it starts and ends. A timer with a run already in flight refuses it, with the
-reason above the screen. **Delete** asks first, naming the timer and its repository, with
-**Yes, delete** and **« Back**. **Yes, delete** lands you on the list, which the timer leaves a moment
-later. **« Back** on a timer's screen returns to the list. A timer deleted elsewhere while its screen
-or its delete dialog is open takes you back to the list.
+then follows the run as it starts and ends. On a one-off being retried, a Run now that succeeds ends
+the retries: a waiting retry is cancelled, and a one-off in error leaves it. A timer with a run
+already in flight refuses it, with the reason above the screen. **Delete** asks first, naming the
+timer and its repository, with **Yes, delete** and **« Back**. **Yes, delete** lands you on the
+list, which the timer leaves a moment later. **« Back** on a timer's screen returns to the list. A
+timer deleted elsewhere while its screen or its delete dialog is open takes you back to the list.
 
 There is no way to create a timer here: use [`kc timer create`](../reference/cli/kc-timer-create.md)
 in one of the project's environments, or the automation adapter's
@@ -628,9 +633,12 @@ kinds:
   **Approve** and **Deny**.
 - **A timer run that was skipped or failed** — *⏭ Timer skipped:* or *❌ Timer failed:*, the timer's
   title and repository and why, and each environment the run looked at and could not use, up to five
-  ([what it reads like](../behavior/timers.md#how-you-hear-about-a-skip-a-failure-or-a-forced-stop)).
-  The timer's own screen is under [**Timers**](#timers) on **Home**. A run that succeeded sends
-  nothing.
+  ([what it reads
+  like](../behavior/timers.md#how-you-hear-about-a-skip-a-failure-or-a-forced-stop)). The timer's
+  own screen is under [**Timers**](#timers) on **Home**. A run that succeeded sends nothing, and
+  neither does a one-off's run with a [retry](../behavior/timers.md#a-one-off-that-fails-is-retried)
+  still to come: a one-off being retried alerts once, when its retries are used up, closing with
+  *Its retries are used up: it runs again only on Run now.*
 - **An environment a timer run stopped under you** — an environment a scheduled run started on an
   [overflow slot](../behavior/timers.md#an-environment-on-an-overflow-slot-is-always-stopped) is
   always stopped when its run ends, and when that ended sessions besides the run's own, the bot

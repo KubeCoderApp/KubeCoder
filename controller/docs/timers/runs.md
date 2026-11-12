@@ -35,11 +35,13 @@ environment a lost run started, and a pick made before that could take it.
 ## D268 — a run takes an environment or is skipped
 
 A run takes its project's first **available** environment, else starts a stopped one, else is
-skipped. It is never retried: the operator prefers a skip to a retry. A timer's skip consumes its
-occurrence and says why in `lastFailure`, and the timer's next occurrence is its next chance. Only a
-scheduled run may wait, and only for a slot, bounded by `timers.queueMinutes` (D284, below); a run
-now and a prompt run never wait. An environment the run started is stopped again afterwards, under
-a guard. The run works in the environment's own checkout, the working tree its sessions share,
+skipped. The run itself is never retried: the operator prefers a skip to a retry. A timer's skip
+consumes its occurrence and says why in `lastFailure`, and a cron timer's next occurrence is its
+next chance. A one-off has no next occurrence, so its timer runs it again an hour later, up to three
+times ([D304](schedule.md#d304--a-one-offs-failed-run-is-retried-then-held-in-the-error-state)).
+Only a scheduled run may wait, and only for a slot, bounded by `timers.queueMinutes` (D284, below);
+a run now and a prompt run never wait. An environment the run started is stopped again afterwards,
+under a guard. The run works in the environment's own checkout, the working tree its sessions share,
 which is why "available" means nothing is using it, as the environment's own worker judges use
 ([D269](../../../worker/docs/sessions/working.md)).
 

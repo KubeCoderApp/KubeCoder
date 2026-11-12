@@ -354,23 +354,24 @@ changing. Plan-writers assemble a slice's required reading from here.
   beside it in `system/timer-logs/` and read through the timer (D281), the unreadable file
   that refuses writes, the create rule shared with repo and rename validation and held at the read,
   the deployment zone `cron` is read in and how a cron crosses a DST change as Vixie cron does
-  (D272), the fields an older file reads without, and the commit observer that feeds the fleet
-  stream.
+  (D272), the fields an older file reads without and the stored-only `runningScheduled`, and the
+  commit observer that feeds the fleet stream.
 - [timers/schedule.md](timers/schedule.md) — the timer loop: the minute tick behind the boot upgrade
   roll, the pass that consumes the latest due occurrence (at most one missed), the overlap consume
   that records nothing, run now and its in-lock `409`, one-off retirement a week after the last run,
-  the timers' boot pass over runs a restart lost, each guarded apart, as the first of the prompt
+  a one-off's failed run retried hourly three times and then held in the error state (D304), the
+  timers' boot pass over runs a restart lost, each guarded apart, as the first of the prompt
   runner's passes, and what shutdown cancels.
 - [timers/runs.md](timers/runs.md) — one run, the `PromptRunner` timers and prompt runs share: an
-  owner's request, label and progress reports, the boot-pass gate, an environment or a skip (D268),
-  a scheduled run's start above the cap on an overflow lease (D283) and its first-in, first-out wait
-  for a slot (D284), the pick over the environments no client manages (D297) in visible-name order
-  and the live session read rather than the cache, per-run claims, starting a stopped env with the
-  start's own admission check as the capacity probe, the in-process headless turn and its reason
-  mapping and result clamp, the conversation id and whole log read before the session ends, the stop
-  at the run's end — guarded for an env the run started, forced and recorded for one on a lease —
-  the end as a timer's record, and a run that raises: settled from how far it got, ending
-  `controller-error`.
+  owner's request, label and progress reports, the boot-pass gate, an environment or a skip, never
+  retried by the runner (D268), a scheduled run's start above the cap on an overflow lease (D283)
+  and its first-in, first-out wait for a slot (D284), the pick over the environments no client
+  manages (D297) in visible-name order and the live session read rather than the cache, per-run
+  claims, starting a stopped env with the start's own admission check as the capacity probe, the
+  in-process headless turn and its reason mapping and result clamp, the conversation id and whole
+  log read before the session ends, the stop at the run's end — guarded for an env the run started,
+  forced and recorded for one on a lease — the end as a timer's record, and a run that raises:
+  settled from how far it got, ending `controller-error`.
 - [timers/prompt-runs.md](timers/prompt-runs.md) — a timer's run on demand with no timer
   (`POST /prompt-runs`), which never takes an overflow slot or waits: the shared validation and
   random run id, the in-flight file in

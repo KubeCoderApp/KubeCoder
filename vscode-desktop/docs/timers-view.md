@@ -55,9 +55,17 @@ rule](../../bot/docs/runtime/timers.md#times-icons-and-order)): `03:00`, `20 Sep
 a locale's abbreviations differ across ICU versions. A zone the host's time-zone data does not carry
 reads as UTC, as `kc timer list` does.
 
+A one-off's retries read in the bot's words
+([D304](../../controller/docs/timers/schedule.md#d304--a-one-offs-failed-run-is-retried-then-held-in-the-error-state)).
+A pending retry is the next run as `retry 2 at 04:00`, its number and its time read from
+`failedRuns` and `retryAt`. A one-off in the error state has no next run and reads `in error` in its
+place; a queued run now of it still reads `Queued until …`. A retry in flight reads `no next run`
+under the spinner, as any run in flight with no next occurrence does.
+
 | Icon | When |
 | --- | --- |
 | `sync~spin`, `charts.blue` | a run is in flight — the blue the environment rows' in-motion statuses wear |
+| `circle-slash`, `charts.red` | a one-off is in the error state: its retries are used up |
 | `warning`, `charts.yellow` | the last failure is a skip and started after the last success |
 | `error`, `charts.red` | the last failure is a failure and started after the last success |
 | `clock`, `icon.foreground` | otherwise: a success is the latest run, or the timer never ran |
@@ -65,13 +73,14 @@ reads as UTC, as `kc timer list` does.
 The two records are compared as instants, since their offsets need not agree.
 
 The hover says what the row does not, in the bot detail's order: the title and repository, the
-schedule, the next run, the run in flight and where — or, while it waits for a slot, the same
-`Queued until …` line in its place — then the last success and the last failure kept
-apart, the failure in the bot's words for its reason and with **every** environment the run judged,
-uncapped — a hover has no length ceiling. An environment is named by the label this window holds for
-it, else its env-id. The extension updates itself on its own clock, so it can meet a controller
-recording a reason newer than its words: that one reads as its slug. The hover is built out of wire
-text and so is not flagged `supportThemeIcons`
+schedule, the next run, `In error. Its retries are used up: it runs again only on Run Now.` for a
+one-off in the error state, the run in flight and where — or, while it waits for a slot, the same
+`Queued until …` line in its place — then the last success and the last failure kept apart, the
+failure in the bot's words for its reason and with **every** environment the run judged, uncapped —
+a hover has no length ceiling. An environment is named by the label this window holds for it, else
+its env-id. The extension updates itself on its own clock, so it can meet a controller recording a
+reason newer than its words: that one reads as its slug. The hover is built out of wire text and so
+is not flagged `supportThemeIcons`
 ([environment-rows.md](environment-rows.md#the-hover-is-not-an-icon-bearing-string)).
 
 ## The verbs
@@ -93,6 +102,7 @@ in every other window.
 `lib/controller.ts`'s `runTimer` and `deleteTimer` percent-encode the timer id into the path, since
 it is opaque rather than drawn from a safe alphabet, unlike an env-id or a session name.
 
-A skip or a failure is not announced here (D231): its row's icon and hover show it, and the bot is
-where it is announced ([D271](../../bot/docs/runtime/timers.md)). Nor is the forced stop of an
-environment on a timer overflow slot: nothing on the row shows it, and the bot alone announces it.
+A skip or a failure is not announced here (D231), nor is a one-off's entry into the error state: its
+row's icon and hover show it, and the bot is where it is announced
+([D271](../../bot/docs/runtime/timers.md)). Nor is the forced stop of an environment on a timer
+overflow slot: nothing on the row shows it, and the bot alone announces it.

@@ -231,29 +231,34 @@ once.
 
 ### Timers
 
-The middle section lists every project's [timers](../behavior/timers.md) — prompts KubeCoder runs
-on a schedule — by title and then repository, so a row stays where it is as its timer runs. A row is
+The middle section lists every project's [timers](../behavior/timers.md) — prompts KubeCoder runs on
+a schedule — by title and then repository, so a row stays where it is as its timer runs. A row is
 the timer's title, with its repository and next run beside it: `03:00` for today, `20 Sep 03:00` for
 another day, `20 Sep 2027 03:00` for another year, or *no next run* for a one-off that has already
-run. Times show in the deployment's timezone, the one a timer's `cron` is read in, without naming
-it; a zone this machine's VS Code does not know reads as UTC. While a scheduled run waits for an
-environment slot at a full node, the next run gives way to *Queued until 03:30 — waiting for an
+run. A one-off waiting on a [retry](../behavior/timers.md#a-one-off-that-fails-is-retried) shows
+*retry 1 at 10:00*, the retry's number and when it is due, and one whose retries are used up shows
+*in error*. Times show in the deployment's timezone, the one a timer's `cron` is read in, without
+naming it; a zone this machine's VS Code does not know reads as UTC. While a scheduled run waits for
+an environment slot at a full node, the next run gives way to *Queued until 03:30 — waiting for an
 environment slot*, under the spinning icon.
 
 | Icon | Means |
 | --- | --- |
 | spinning, blue | a run is in flight |
+| slashed circle, red | a one-off is in error: its retries are used up, and it runs again only on Run Now |
 | warning, yellow | its latest run was skipped |
 | error, red | its latest run failed |
 | clock | otherwise: its latest run succeeded, or it has not run yet |
 
-Hovering a row shows the rest: the schedule, the next run, the run in flight and where it is running
+Hovering a row shows the rest: the schedule, the next run, *In error. Its retries are used up: it
+runs again only on Run Now.* for a one-off in error, the run in flight and where it is running
 — or the *Queued until* line while it waits — then the last success and the last failure, kept
 apart, each with when it started and where it ran. The failure also says skipped or failed and why,
 and names every environment the run looked at and could not use, with the reason.
 
 - **Run Now** (the play button) starts one extra run of the timer straight away. It is absent while
-  a run is in flight.
+  a run is in flight. On a one-off being retried, a Run Now that succeeds ends the retries: a
+  waiting retry is cancelled, and a one-off in error leaves it.
 - **Delete**, in the row's right-click menu, asks first, naming the timer and its repository.
 
 A timer deleted elsewhere since its row was drawn says so rather than being acted on, and a refusal

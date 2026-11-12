@@ -66,8 +66,8 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 - [timers-view.md](timers-view.md) — the third view, between the environments and capacity: every
   project's timers off the store's timer map with nothing fetched, the day watch that redraws the
   view when a timer's zone changes day, the stable title order, the row's times in the timer's own
-  zone and its four icons, the uncapped hover, and Run Now and Delete with the store re-read on
-  every press.
+  zone and its five icons, a one-off's retries and error state, the uncapped hover, and Run Now and
+  Delete with the store re-read on every press.
 - [capacity-view.md](capacity-view.md) — the last view: the four things that ask for a read and
   the one timer that serves them, the tick under a quiet fleet and the floor under a busy one, the
   four rows and the two figures that may exceed their apparent ceiling, and the count row's two

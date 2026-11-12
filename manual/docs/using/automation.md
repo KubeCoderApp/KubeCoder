@@ -479,19 +479,26 @@ due.
 | Tool | Does |
 | --- | --- |
 | `list_timers` | every project's timers, or one `repo`'s — a headline per timer, below |
-| `get_timer` | one timer whole: its schedule and the `timezone` its `cron` is read in, the prompt, the model and reasoning effort, the next run, the run in flight, and the last success and last failure |
+| `get_timer` | one timer whole: its schedule and the `timezone` its `cron` is read in, the prompt, the model and reasoning effort, the next run, the run in flight, the last success and last failure, and a one-off's retries |
 | `get_timer_log` | the condensed activity log of the run behind the timer's last success or last failure: `record` is `success` or `failure`, and without it the timer's last run — answers `{record, started_at, ended_at, text}` |
 | `create_timer` | create a timer for a `repo`: a `title`, a `prompt`, exactly one of `at` and `cron`, and optionally a `model` and a `reasoning_effort` — answers `{timer_id, next_run_at}` |
 | `delete_timer` | delete a timer; unlike `delete_environment`, an id that names no timer is a `not-found` error |
-| `run_timer` | start one extra run now, leaving the schedule where it was — answers `{}`, and a `conflict` error while the timer has a run in flight |
+| `run_timer` | start one extra run now, leaving the schedule where it was, except that a run that succeeds ends a one-off's retries — answers `{}`, and a `conflict` error while the timer has a run in flight |
 
-A `list_timers` row is `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome}`.
+A `list_timers` row is
+`{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome, failed_runs, retry_at, in_error}`.
 `schedule` reads `cron <expression>`, or `at <time>` for a one-off; `next_run_at` is null on a timer
-with no scheduled run left: a one-off that has run, or a `cron` whose every time [the clock
-skips](../behavior/timers.md#when-the-clock-changes). `last_run_at` and `last_outcome` —
-`succeeded`, `skipped` or `failed` — come from whichever of the last success and the last failure is
-more recent, and are null on a timer that has never run. Why a run was skipped or failed, where it
-ran and what Claude answered are `get_timer`'s.
+with no scheduled run left: a one-off that has run and has no retry waiting, or a `cron` whose every
+time [the clock skips](../behavior/timers.md#when-the-clock-changes). `last_run_at` and
+`last_outcome` — `succeeded`, `skipped` or `failed` — come from whichever of the last success and
+the last failure is more recent, and are null on a timer that has never run. `failed_runs`,
+`retry_at` and `in_error` are a one-off's
+[retries](../behavior/timers.md#a-one-off-that-fails-is-retried): while a retry is waiting,
+`retry_at` is when it is due — `next_run_at` is that time too — and `failed_runs` is which retry it
+is, `1` for the first. `in_error` is true once the retries are used up, and the one-off then runs
+only by `run_timer`; a `run_timer` run that succeeds clears all three. Until a scheduled run fails,
+and again once a run succeeds, they are null, null and false, as on every repeating timer. Why a run
+was skipped or failed, where it ran and what Claude answered are `get_timer`'s.
 
 `at` needs its UTC offset: one without is refused before anything is sent. Every other rule on a
 timer's fields is KubeCoder's own ([what a timer is](../behavior/timers.md#what-a-timer-is)), and a

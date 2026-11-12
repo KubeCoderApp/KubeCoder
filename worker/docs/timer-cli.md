@@ -33,12 +33,16 @@ A `fleetAdmin` environment holds that adapter too, and its preamble says which t
   the wire, so the controller's `422` is the one validation. An unreadable prompt exits 1 before
   anything is dialed. The answer prints as `timer <id> created: <title>`, then `schedule:` and
   `next run:` lines.
-- **`list`** prints `ID`, `Schedule`, `Next`, `Last success`, `Last failure` and `Title`. The id leads
-  because `delete` takes it; the title trails as the unmeasured free-text column
+- **`list`** prints `ID`, `Schedule`, `Next`, `Last success`, `Last failure` and `Title`. The id
+  leads because `delete` takes it; the title trails as the unmeasured free-text column
   ([cli-output.md](cli-output.md)). The last failure reads `<time> <outcome> (<reason>)`, an absent
-  instant reads `-`, and an empty project prints `no timers`. `--output=json` is a bare, indented
-  array of the controller's documents **verbatim** (`Timer.Raw`), prompt included, and `[]` when
-  empty ([cli-output-flag.md](cli-output-flag.md)).
+  instant reads `-`, and an empty project prints `no timers`. Next reads a one-off's retries in the
+  bot's and the desktop's words (`next`): `retry <n> at <time>` while a retry is pending, `n` its
+  `failedRuns` and the time its `retryAt`, and `in error` once its retries are used up. A retry in
+  flight reads `-`, as any timer with no next run does. The `Timer` subset decodes `failedRuns` as a
+  plain `int`, a wire `null` reading `0`, which `next` reads only beside a set `retryAt`.
+  `--output=json` is a bare, indented array of the controller's documents **verbatim**
+  (`Timer.Raw`), prompt included, and `[]` when empty ([cli-output-flag.md](cli-output-flag.md)).
 - **`delete <timer-id>`** takes exactly one positional and path-escapes it, so it can only ever name
   one path segment.
 
