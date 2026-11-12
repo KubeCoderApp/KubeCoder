@@ -686,6 +686,8 @@ func TestExitMapping(t *testing.T) {
 		// TS-05-04: a socket transport failure keeps 125 AND its distinguishing stderr line, so it is
 		// never mistaken for a remote command that happened to exit 125.
 		{name: "transport error -> 125 + distinguisher", ret: fmt.Errorf("EOF"), wantCode: exitTransport, wantErr: "could not reach the esp-idf tool"},
+		// A connection lost under a running command is the same class under its own line.
+		{name: "connection lost -> 125 + its own line", ret: &ConnectionLost{Err: fmt.Errorf("EOF")}, wantCode: exitTransport, wantErr: "the connection to the esp-idf tool container was lost"},
 		// The daemon REFUSING the request is cexec's own setup class…
 		{name: "daemon refusal -> 255", ret: &execsock.Failure{Reason: execsock.FailSetup, Message: "exec request carries no command"}, wantCode: exitSetup, wantErr: "carries no command"},
 		// …while a command that could not START keeps the remote-command-failure class it had when
@@ -706,11 +708,74 @@ func TestExitMapping(t *testing.T) {
 			if c.ret == nil && errb.Len() != 0 {
 				t.Errorf("stderr = %q, want nothing said about a command that simply ran", errb.String())
 			}
-			if c.wantCode != exitTransport && strings.Contains(errb.String(), "could not reach") {
-				t.Errorf("stderr = %q, must NOT inject the transport line for a non-transport result", errb.String())
+			if c.wantCode != exitTransport && (strings.Contains(errb.String(), "could not reach") || strings.Contains(errb.String(), "was lost")) {
+				t.Errorf("stderr = %q, must NOT inject a transport line for a non-transport result", errb.String())
 			}
 		})
 	}
+}
+
+// Slice 253 R1: the two transport failures are told apart by the socket's own phase. A connection
+// lost after the command started says the loss was abrupt and needs looking into, and sends the
+// reader to `kc env describe` with no restart advice. A tool never reached names `kc env describe`
+// ahead of the restart. Both are cexec's own lines, carry the transport's error and exit 125, and
+// neither names a cause.
+func TestTransportFailureLinesAreToldApart(t *testing.T) {
+	run := func(t *testing.T, ret error) string {
+		t.Helper()
+		rec := &recordedExec{ret: ret}
+		d, _, errb := baseDeps(rec)
+		if code := Run(d, []string{"esp-idf", "cmd"}); code != exitTransport {
+			t.Fatalf("Run = %d, want %d", code, exitTransport)
+		}
+		got := errb.String()
+		if !strings.HasPrefix(got, "cexec: ") || strings.Count(got, "\n") != 1 {
+			t.Errorf("stderr = %q, want exactly one line of cexec's own", got)
+		}
+		if !strings.Contains(got, "esp-idf") || !strings.Contains(got, "read unix @->exec.sock: connection reset by peer") {
+			t.Errorf("stderr = %q, want it to name the tool and carry the transport's own error", got)
+		}
+		for _, cause := range []string{"OOM", "memory", "killed", "crash"} {
+			if strings.Contains(got, cause) {
+				t.Errorf("stderr = %q, must not name a cause (%q): the socket carries none", got, cause)
+			}
+		}
+		return got
+	}
+	transportErr := fmt.Errorf("read unix @->exec.sock: connection reset by peer")
+
+	t.Run("lost after the command started", func(t *testing.T) {
+		got := run(t, &ConnectionLost{Err: transportErr})
+		for _, want := range []string{"was lost while the command was running", "abrupt", "needs looking into", "`kc env describe`"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("stderr = %q, want it to contain %q", got, want)
+			}
+		}
+		for _, unwanted := range []string{"kc env restart", "could not reach"} {
+			if strings.Contains(got, unwanted) {
+				t.Errorf("stderr = %q, must not contain %q", got, unwanted)
+			}
+		}
+	})
+
+	t.Run("never reached", func(t *testing.T) {
+		got := run(t, transportErr)
+		if !strings.Contains(got, "could not reach the esp-idf tool") || strings.Contains(got, "was lost") {
+			t.Errorf("stderr = %q, want the never-reached line and not the lost one", got)
+		}
+		describe, restart := strings.Index(got, "`kc env describe`"), strings.Index(got, "`kc env restart`")
+		if describe < 0 || restart < 0 || describe > restart {
+			t.Errorf("stderr = %q, want `kc env describe` named ahead of `kc env restart`", got)
+		}
+	})
+
+	// A wrapped marker is still the lost case: the split reads the error chain, not its outer type.
+	t.Run("lost, wrapped", func(t *testing.T) {
+		got := run(t, fmt.Errorf("exec: %w", &ConnectionLost{Err: transportErr}))
+		if !strings.Contains(got, "was lost while the command was running") {
+			t.Errorf("stderr = %q, want the lost line", got)
+		}
+	})
 }
 
 // R1/R2: an activation channel cexec cannot read says nothing about the name it was given, so every

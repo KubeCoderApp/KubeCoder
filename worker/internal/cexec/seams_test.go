@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -207,12 +208,130 @@ func TestRunUnservedSocketIsATransportFailure(t *testing.T) {
 	if took := time.Since(began); took < 2*window {
 		t.Errorf("Run failed after %s, want no sooner than two %s retry windows, the probe's and the command's", took, window)
 	}
-	if !strings.Contains(errb.String(), "could not reach the") || !strings.Contains(errb.String(), "kc env restart") {
+	if !strings.Contains(errb.String(), "could not reach the") || !strings.Contains(errb.String(), "kc env describe") {
 		t.Errorf("stderr = %q, want the transport distinguisher line, framed as an environment fault", errb.String())
+	}
+	if strings.Contains(errb.String(), "was lost") {
+		t.Errorf("stderr = %q, a tool never reached must not read as a connection lost under a running command", errb.String())
 	}
 	if !strings.Contains(errb.String(), "connect: no such file or directory") {
 		t.Errorf("stderr = %q, want the dial's own error in the transport line", errb.String())
 	}
+}
+
+// daemonArgv0 is the invocation name TestMain serves the exec daemon under.
+const daemonArgv0 = "cexecd"
+
+// daemonProcess starts a real exec daemon as a process of its own, this test binary under the
+// daemon's invocation name, and returns its socket and a kill. The kill is SIGKILL: the daemon ends
+// with no reply sent, which is what a client sees when a tool container's foreground process is
+// killed under it.
+func daemonProcess(t *testing.T) (socket string, kill func()) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("Executable: %v", err)
+	}
+	socket = filepath.Join(t.TempDir(), "exec.sock")
+	cmd := &exec.Cmd{Path: exe, Args: []string{daemonArgv0, socket}}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting the exec daemon process: %v", err)
+	}
+	var once sync.Once
+	kill = func() {
+		once.Do(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+	}
+	t.Cleanup(kill)
+
+	// The dial retry window is sized for a sidecar, not for a race-built test binary starting under a
+	// loaded suite, so the fixture hands back a socket that already answers.
+	deadline := time.Now().Add(terminalBound)
+	for {
+		c, err := net.Dial("unix", socket)
+		if err == nil {
+			_ = c.Close()
+			return socket, kill
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the exec daemon process did not serve %s within %s: %v", socket, terminalBound, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// runningCommandGroup waits for the command under test to write its pid to pidFile and returns the
+// process group it runs in. The group is the command's own, the daemon having started it as a
+// group leader, and the returned kill takes the whole group.
+func runningCommandGroup(t *testing.T, pidFile string) (killGroup func()) {
+	t.Helper()
+	deadline := time.Now().Add(terminalBound)
+	for {
+		raw, _ := os.ReadFile(pidFile)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && strings.HasSuffix(string(raw), "\n") {
+			pgid, err := unix.Getpgid(pid)
+			if err != nil {
+				t.Fatalf("Getpgid(%d): %v", pid, err)
+			}
+			if pgid == unix.Getpgrp() {
+				t.Fatalf("the command under test runs in go test's own process group %d", pgid)
+			}
+			killGroup = func() { _ = unix.Kill(-pgid, unix.SIGKILL) }
+			t.Cleanup(killGroup)
+			return killGroup
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the command under test did not write its pid to %s within %s", pidFile, terminalBound)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// assertConnectionLostLine holds stderr to the lost-connection line: cexec's own, naming the loss as
+// abrupt and `kc env describe` as where to look, with no restart advice and no never-reached wording.
+func assertConnectionLostLine(t *testing.T, stderr string) {
+	t.Helper()
+	for _, want := range []string{"cexec: the connection to the tool tool container was lost while the command was running", "abrupt", "needs looking into", "`kc env describe`"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	for _, unwanted := range []string{"kc env restart", "could not reach"} {
+		if strings.Contains(stderr, unwanted) {
+			t.Errorf("stderr = %q, must not contain %q", stderr, unwanted)
+		}
+	}
+}
+
+// Slice 253 R1, on the real transport: the daemon is killed under a running command, the way a tool
+// container's foreground process goes when the container is killed, and cexec reads that off the
+// socket alone as a connection lost after the command started. 125, its own line, no restart advice.
+func TestRunDaemonKilledUnderARunningCommandIsAConnectionLost(t *testing.T) {
+	socket, killDaemon := daemonProcess(t)
+	tr := &pipedTransport{}
+	d, errb := realDeps(t, socket, tr.exec(t))
+	pidFile := filepath.Join(t.TempDir(), "command.pid")
+
+	code := make(chan int, 1)
+	go func() { code <- Run(d, []string{"tool", "sh", "-c", "echo $$ > " + pidFile + "; exec sleep 300"}) }()
+	killCommand := runningCommandGroup(t, pidFile)
+
+	killDaemon()
+	// The command outlives a daemon that died without killing it and holds the caller's streams
+	// open; in a pod the container's kill takes both.
+	killCommand()
+
+	select {
+	case got := <-code:
+		if got != exitTransport {
+			t.Fatalf("Run = %d, want %d (stderr %q)", got, exitTransport, errb.String())
+		}
+	case <-time.After(terminalBound):
+		t.Fatalf("Run did not return within %s of the daemon being killed", terminalBound)
+	}
+	assertConnectionLostLine(t, errb.String())
 }
 
 // daemonAfter starts a real exec daemon on path once delay has passed, the way a sidecar's daemon

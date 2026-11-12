@@ -256,6 +256,32 @@ func terminalDeps(t *testing.T) (Deps, *strings.Builder) {
 	return d, errb
 }
 
+// Slice 253 R1 on the terminal transport: the daemon killed under a running interactive command is
+// the same connection lost, read off the same socket. 125, the lost line, and the local terminal
+// handed back as it was found.
+func TestAttachTerminalDaemonKilledUnderARunningCommandIsAConnectionLost(t *testing.T) {
+	local := redirectTerminal(t)
+	before := local.termios(t)
+	socket, killDaemon := daemonProcess(t)
+	d, errb := realDeps(t, socket, attachExec)
+	d.Term = detectTerm
+	pidFile := filepath.Join(t.TempDir(), "command.pid")
+
+	run := runOnTerminal(t, local, d, "echo $$ > "+pidFile+"; exec sleep 300")
+	killCommand := runningCommandGroup(t, pidFile)
+
+	killDaemon()
+	killCommand()
+
+	if code := run.wait(t); code != exitTransport {
+		t.Fatalf("Run = %d, want %d (stderr %q)", code, exitTransport, errb.String())
+	}
+	assertConnectionLostLine(t, errb.String())
+	if after := local.termios(t); after != before {
+		t.Errorf("the local terminal was left as %+v, want it restored to %+v", after, before)
+	}
+}
+
 // The interactive command's own dial rides out the wait too: a sidecar that binds only once the
 // probe's window is spent still gets the session, after the probe's warning.
 func TestAttachTerminalRidesOutASidecarThePreflightGaveUpOn(t *testing.T) {

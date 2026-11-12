@@ -2,20 +2,30 @@ package cexec
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 )
 
-// TestMain lets this test binary stand in for the worker binary as the box's init, which the real
-// daemon under the transport tests re-execs for a boxed request.
+// TestMain lets this test binary stand in for the worker binary twice: as the box's init, which the
+// real daemon under the transport tests re-execs for a boxed request, and as the exec daemon itself,
+// which daemonProcess starts as a process a test can kill.
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == sandbox.InitName {
+	switch filepath.Base(os.Args[0]) {
+	case sandbox.InitName:
 		os.Exit(sandbox.RunInit(os.Args[1:], os.Stderr))
+	case daemonArgv0:
+		if err := execsock.RunDaemon(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }

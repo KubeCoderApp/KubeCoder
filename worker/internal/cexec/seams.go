@@ -147,7 +147,18 @@ func runOverSocket(plan ExecPlan, stdin, stdout, stderr *os.File) (execsock.Stat
 		return execsock.Status{}, err
 	}
 	defer func() { _ = sess.Close() }()
-	return sess.Wait()
+	return waitStarted(sess)
+}
+
+// waitStarted waits for a started command's final status. A session exists only once the daemon has
+// answered `started`, so a failure here is a connection lost under a running command, and is marked
+// as one.
+func waitStarted(sess *execsock.Session) (execsock.Status, error) {
+	st, err := sess.Wait()
+	if err != nil {
+		return execsock.Status{}, &ConnectionLost{Err: err}
+	}
+	return st, nil
 }
 
 // terminalDrainBound caps the wait for the output copy once the command has exited. Everything the
@@ -243,7 +254,7 @@ func attachTerminal(plan ExecPlan) (execsock.Status, error) {
 		_, _ = io.Copy(os.Stdout, master)
 	}()
 
-	st, waitErr := sess.Wait()
+	st, waitErr := waitStarted(sess)
 	// The child is gone, so the copy above drains what the pty still holds and then ends once the last
 	// slave closes. Waiting for it is what keeps a command's last line from being lost; the bound is
 	// what keeps a descendant that outlived the command from parking cexec for as long as it lives. A

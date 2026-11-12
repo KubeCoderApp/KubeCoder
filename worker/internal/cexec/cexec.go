@@ -58,7 +58,8 @@ import (
 //     surfaced as an ordinary remote command failure; applying it natively must not re-class it as
 //     cexec's own setup family.
 //   - exitTransport (125): the socket transport failed. Distinguished from a remote non-zero by a
-//     cexec-injected stderr line, not the code alone.
+//     cexec-injected stderr line, not the code alone. There are two such lines: one for a tool that
+//     was never reached, one for a connection lost after the command started.
 //   - exitSetup (255): cexec's own setup / usage error (bad args, the A3 mutual-exclusion violations,
 //     a tool this environment does not have, an activation channel that cannot be read, a declared
 //     activation wrapper the preflight cannot resolve, or a request the daemon refuses).
@@ -160,10 +161,18 @@ type Deps struct {
 	// Exec runs the resolved ExecPlan over the target's exec socket: it passes the caller's own
 	// stdio descriptors (or, for a terminal, takes the pty master back and owns local raw mode,
 	// SIGWINCH and the copy), and returns the command's final status. A *execsock.Failure means the
-	// daemon refused the request or could not start the command; any other error is a socket
-	// transport failure.
+	// daemon refused the request or could not start the command; a *ConnectionLost means the socket
+	// failed after the daemon answered that the command had started; any other error is a socket
+	// transport failure before that answer.
 	Exec func(plan ExecPlan) (execsock.Status, error)
 }
+
+// ConnectionLost is the Exec seam's error for a socket that failed after the daemon answered that
+// the command had started. It wraps the error the read of the final status returned.
+type ConnectionLost struct{ Err error }
+
+func (e *ConnectionLost) Error() string { return e.Err.Error() }
+func (e *ConnectionLost) Unwrap() error { return e.Err }
 
 // Run is the cexec entrypoint: it parses the grammar, resolves the target's activation, builds the
 // exec plan, runs it via the seam, and maps the result to a process exit code. It NEVER calls
@@ -792,9 +801,11 @@ func preflight(ctx context.Context, d Deps, plan ExecPlan, act toolActivation) (
 // reply carries a reason: a request the daemon REFUSED is cexec's own setup class (255), while a
 // command that failed to START — a working directory that does not exist in the target, an
 // unresolvable login shell — keeps the remote-command-failure class it had when the cwd travelled as
-// a `cd '<t>' && …` clause. Anything else is the socket transport, and gets the distinguishing
-// stderr line that separates a 125 from a remote 125 — R1's other environmental arm: the name
-// resolved, so the tool exists and the environment is what failed.
+// a `cd '<t>' && …` clause. Anything else is the socket transport, and gets a distinguishing
+// stderr line that separates a 125 from a remote 125: the name resolved, so the tool exists and
+// the environment is what failed. Which line is the socket's own phase: a connection lost after
+// the command started, or a tool never reached. Neither names a cause: the socket carries none,
+// and cexec asks nothing outside the pod for one (D192).
 //
 // The start-failure line names the container and the working directory cexec asked for: the kernel
 // reports a failed chdir as an errno on the EXECUTABLE (`fork/exec /usr/bin/sh: no such file or
@@ -810,7 +821,12 @@ func mapExit(d Deps, plan ExecPlan, st execsock.Status, err error) int {
 			fmt.Fprintf(d.Err, "cexec: could not start the command in %s (working directory %s): %s\n", plan.Container, plan.Dir, refused.Message)
 			return exitStart
 		}
-		fmt.Fprintf(d.Err, "cexec: could not reach the %s tool (%v); the tool should be available, so this is a fault in the environment — run `kc env restart`\n", plan.Container, err)
+		var lost *ConnectionLost
+		if errors.As(err, &lost) {
+			fmt.Fprintf(d.Err, "cexec: the connection to the %s tool container was lost while the command was running (%v); the loss was abrupt and the command reported no exit status, which is abnormal and needs looking into — run `kc env describe`, which reports a tool container that restarted and why\n", plan.Container, lost.Err)
+			return exitTransport
+		}
+		fmt.Fprintf(d.Err, "cexec: could not reach the %s tool (%v); the tool should be available, so this is a fault in the environment — run `kc env describe`, which reports a tool container that restarted and why, and `kc env restart` if it reports nothing about this tool\n", plan.Container, err)
 		return exitTransport
 	}
 	if st.Signaled {
