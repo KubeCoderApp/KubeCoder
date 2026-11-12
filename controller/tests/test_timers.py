@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1062,12 +1063,31 @@ def test_a_one_offs_failed_or_skipped_scheduled_run_is_retried_hourly_then_held_
 
 
 def test_a_failure_and_the_retry_it_leads_to_ride_one_frame(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # One write: no frame shows a one-off's failure without whether a retry follows it.
     _seed(metadata_store, cron=None, at=NOW)
     context = _context(config, settings, metadata_store)
     service = context.timers
+    hub = context.fleet_stream_hub
+    publish = hub.publish_timers
+    sets: list[Sequence[Timer]] = []
+
+    def record(timers: Sequence[Timer]) -> None:
+        sets.append(timers)
+        publish(timers)
+
+    monkeypatch.setattr(hub, "publish_timers", record)
+
+    def fail(ended: datetime) -> None:
+        # The stream coalesces per timer id, so two writes read there as one frame: only the sets
+        # the hub is handed tell one write from two.
+        sets.clear()
+        service.finish("0a1b2c3d", _ended(ended), None)
+        assert len(sets) == 1
 
     async def scenario() -> None:
         stream = await context.fleet_stream_hub.open("bot")
@@ -1077,7 +1097,7 @@ def test_a_failure_and_the_retry_it_leads_to_ride_one_frame(
         assert _frame(await anext(stream))[1]["running"] is not None
         for failed in (1, 2, 3):
             ended = NOW + (failed - 1) * RETRY_DELAY
-            service.finish("0a1b2c3d", _ended(ended), None)
+            fail(ended)
             frame = _frame(await anext(stream))[1]
             retry = (ended + RETRY_DELAY).isoformat().replace("+00:00", "Z")
             assert frame["lastFailure"]["endedAt"] == ended.isoformat().replace("+00:00", "Z")
@@ -1089,7 +1109,7 @@ def test_a_failure_and_the_retry_it_leads_to_ride_one_frame(
             assert frame["nextRunAt"] == retry
             service.run_pass(ended + RETRY_DELAY)
             assert _frame(await anext(stream))[1]["retryAt"] is None
-        service.finish("0a1b2c3d", _ended(NOW + 3 * RETRY_DELAY), None)
+        fail(NOW + 3 * RETRY_DELAY)
         frame = _frame(await anext(stream))[1]
         assert frame["lastFailure"] is not None
         assert (frame["failedRuns"], frame["retryAt"], frame["inError"]) == (4, None, True)
