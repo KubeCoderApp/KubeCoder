@@ -4,7 +4,7 @@
 # kc status
 
 ```text
-status checks whether this environment is healthy: the worker daemon is reached with one loopback probe of its /healthz, and the controller is reached and authenticated via this env's self-read. Both checks always run and print; exit 0 when both pass, non-zero when either fails. The report also names the environment's mode (normal or recovery) and its outstanding errors and warnings.
+status checks whether this environment is healthy: the worker daemon is reached with one loopback probe of its /healthz, and the controller is reached and authenticated via this env's self-read. Both checks always run and print; exit 0 when both pass, non-zero when either fails. The report also names the environment's mode (normal or recovery) and its outstanding errors and warnings. The environment line of a running environment says where pod-start setup stands: "running, setting up" with the step that is running, until the last step has ended; then "running", or "running, setup failed" when a step failed; and "running, setup not reported yet" before the worker's first report.
 
 Usage:
   kc status [flags]

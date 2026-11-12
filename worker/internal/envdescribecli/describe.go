@@ -114,8 +114,13 @@ type describeView struct {
 	// Status and Mode are two independent facts: a recovery env (D205) derives `running` like any
 	// other, and the mode is the only thing that says its pod is the constant floor — which is why
 	// the sections below it are empty.
-	Mode         string           `json:"mode"`
-	Status       string           `json:"status"`
+	Mode   string `json:"mode"`
+	Status string `json:"status"`
+	// Setup is where pod-start setup stands (running, done, failed or not-reported), a fact beside
+	// Status rather than a value of it: the env is `running` throughout. StatusText is the human
+	// rundown's status line, which carries both.
+	Setup        string           `json:"setup"`
+	StatusText   string           `json:"-"`
 	MemoryLimit  string           `json:"memoryLimit"`
 	DNSName      string           `json:"dnsName"`
 	Issues       []issueView      `json:"issues"`
@@ -313,6 +318,8 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		Name:        name,
 		Mode:        env.Mode,
 		Status:      env.Status,
+		Setup:       string(env.SetupState()),
+		StatusText:  env.StatusText(),
 		MemoryLimit: d.MemoryLimit,
 		DNSName:     d.DNSName,
 		Issues:      issues,
@@ -405,7 +412,7 @@ func renderHuman(out io.Writer, v describeView) {
 		name = v.EnvId
 	}
 	fmt.Fprintf(out, "environment:  %s (%s)\n", name, v.EnvId)
-	fmt.Fprintf(out, "status:       %s\n", v.Status)
+	fmt.Fprintf(out, "status:       %s\n", v.StatusText)
 	fmt.Fprintf(out, "mode:         %s\n", v.Mode)
 	fmt.Fprintf(out, "memory limit: %s\n", orNone(v.MemoryLimit))
 	fmt.Fprintf(out, "dns name:     %s\n", orNone(v.DNSName))

@@ -688,12 +688,14 @@ func newEnvDescribeCmd() *cobra.Command {
 			"carries), the service and application ports, each service's memory limit and the last " +
 			"termination of its container, the env DNS name, the memory limit, the image " +
 			"builder where this pod carries one, capabilities (github / fleet-admin / capacity-exempt / " +
-			"code-tunnel / samba / sshd), status, the environment's mode (normal or recovery), its outstanding errors and " +
+			"code-tunnel / samba / sshd), status, where pod-start setup stands, the environment's mode " +
+			"(normal or recovery), its outstanding errors and " +
 			"warnings, and the repos its .kubecoder/config.yaml declares (each one's URL, in-pod " +
 			"checkout directory, whether it is shared, and its ref; the primary repo first). Everything " +
 			"the pod was composed with is read from the pod's own mounted env file, which the controller " +
 			"writes only just before creating the pod, so a config.yaml edit still waiting on a restart " +
-			"is never reported as live; what the controller alone knows — status, mode, name, issues, " +
+			"is never reported as live; what the controller alone knows — status, the setup state, mode, " +
+			"name, issues, " +
 			"the code-tunnel and sshd states, and each service's readiness and last termination — is " +
 			"self-read with this " +
 			"env's self-action token. The repo list and the capacity exemption are self-read too, and they " +
@@ -705,8 +707,14 @@ func newEnvDescribeCmd() *cobra.Command {
 			"image volume mounted at .local, that the controller finds on an older image than its tag " +
 			"resolves to in the registry now gets " +
 			"one line there too, suggesting kc env restart; the registry is asked as describe runs, and " +
-			"when it does not answer nothing is printed. --output=json emits kc's own projected describe " +
-			"view, the repos as repos: [{url, dir, shared, ref}], and carries neither warning.",
+			"when it does not answer nothing is printed. A running environment is usable while its " +
+			"pod-start setup still runs, so the status line of a running environment says where setup " +
+			"stands: \"running, setting up\" with the step that is running, until the last step has " +
+			"ended, whether or not an earlier one failed; then \"running\", or \"running, setup failed\" " +
+			"when a step failed; and \"running, setup not reported yet\" before the worker's first " +
+			"report. --output=json emits kc's own projected describe " +
+			"view, the repos as repos: [{url, dir, shared, ref}], and carries neither warning. Its status " +
+			"stays running, and its setup field is running, done, failed or not-reported.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !checkOutputValue(cmd, output) {
@@ -855,7 +863,10 @@ func newTopStatusCmd() *cobra.Command {
 		Long: "status checks whether this environment is healthy: the worker daemon is reached with one loopback " +
 			"probe of its /healthz, and the controller is reached and authenticated via this env's self-read. Both " +
 			"checks always run and print; exit 0 when both pass, non-zero when either fails. The report also names " +
-			"the environment's mode (normal or recovery) and its outstanding errors and warnings.",
+			"the environment's mode (normal or recovery) and its outstanding errors and warnings. The environment " +
+			"line of a running environment says where pod-start setup stands: \"running, setting up\" with the " +
+			"step that is running, until the last step has ended; then \"running\", or \"running, setup failed\" " +
+			"when a step failed; and \"running, setup not reported yet\" before the worker's first report.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(statusRun(statusDeps()))

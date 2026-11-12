@@ -7,8 +7,8 @@
 // The two checks are (a) ONE loopback probe of the daemon's unauthenticated GET /healthz on the
 // surface-③ control port (127.0.0.1:{ControlPort}, no token) and (b) the authenticated env self-read
 // GET /environments/{envId} (D184) with the per-env self-action token — success proves the
-// controller reachable AND the token accepted, and yields this env's name, phase, mode (D205) and
-// issue channel (D165) to display, so an in-pod agent learns from the report alone that its
+// controller reachable AND the token accepted, and yields this env's name, phase (with the setup state
+// beside a running one), mode (D205) and issue channel (D165) to display, so an in-pod agent learns from the report alone that its
 // environment is in recovery mode and what the controller refused. BOTH
 // checks always run and always print: a failing first check never suppresses the second, and the
 // two outcomes "controller unreachable" and "controller reachable but not authenticated" are
@@ -72,7 +72,7 @@ func Run(d Deps) int {
 	switch res.Status {
 	case controllerclient.EnvReadOK:
 		fmt.Fprintln(d.Out, "controller:     ok (reachable, authenticated)")
-		fmt.Fprintf(d.Out, "environment:    %s (%s)\n", displayName(res.Env, d.EnvId), res.Env.Status)
+		fmt.Fprintf(d.Out, "environment:    %s (%s)\n", displayName(res.Env, d.EnvId), res.Env.StatusText())
 		fmt.Fprintf(d.Out, "mode:           %s\n", res.Env.Mode)
 		printIssues(d.Out, res.Env.Issues)
 	case controllerclient.EnvReadUnauthenticated:

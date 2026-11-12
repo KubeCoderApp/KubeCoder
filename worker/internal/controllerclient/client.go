@@ -327,9 +327,9 @@ type DeclaredRepo struct {
 
 // Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
 // type). It is a TOLERANT subset: only the fields the `kc` introspection commands render. `kc status`
-// reads Name + Status + Mode + Issues; `kc env describe` additionally reads the two live capability
-// leaves, the service states and the declared repos. Adding fields leaves the name+status decode
-// `kc status` depends on unchanged.
+// reads Name + Status + Mode + Issues and the setup state; `kc env describe` additionally reads the
+// two live capability leaves, the service states and the declared repos. Adding fields leaves the
+// name+status decode `kc status` depends on unchanged.
 //
 // Repos and the capacity exemption are re-derived from the env's on-disk config.yaml, and they are
 // what `kc env describe` reports as the file declares now rather than as the pod was composed from.
@@ -343,6 +343,12 @@ type Environment struct {
 	// to the env-id.
 	Name   *string `json:"name"`
 	Status string  `json:"status"`
+	// Setup is the advisory setup sequence as the worker last reported it; nil for the wire's
+	// null, an env the controller holds no worker status for.
+	Setup *SetupStatus `json:"setup"`
+	// SetupRunning is whether that sequence is still running. It is false too when the controller
+	// holds no worker status, so false with a nil Setup is "not reported yet", never "ended".
+	SetupRunning bool `json:"setupRunning"`
 	// Mode is the env's declared mode (D205), "normal" or "recovery". A recovery env's pod is the
 	// constant floor, which is why an in-pod agent sees no services, no ports and `github: none`
 	// whatever this env's config.yaml says; the Issues entry the controller derives from the mode

@@ -335,3 +335,89 @@ func TestPreconditionNamesEachMissingPiece(t *testing.T) {
 		t.Errorf("the message must never print the token value; got %q", msg)
 	}
 }
+
+// environmentLine returns the report's `environment:` line, without its label.
+func environmentLine(t *testing.T, report string) string {
+	t.Helper()
+	for _, line := range strings.Split(report, "\n") {
+		if rest, ok := strings.CutPrefix(line, "environment:"); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	t.Fatalf("report has no environment line; got:\n%s", report)
+	return ""
+}
+
+// The environment line carries the setup state beside a running status (KC-190): "setting up" with
+// the running step for as long as the self-read's setupRunning is true, a step that already failed
+// included; plain `(running)` only once setup has ended with no failure; and an env the worker has
+// not reported for never reads as plain `(running)`. A status other than `running` prints as it did.
+func TestEnvironmentLineCarriesTheSetupState(t *testing.T) {
+	step := func(name, status string) controllerclient.SetupStep {
+		return controllerclient.SetupStep{Name: name, Status: status}
+	}
+	blob := func(steps ...controllerclient.SetupStep) *controllerclient.SetupStatus {
+		return &controllerclient.SetupStatus{Steps: steps}
+	}
+	cases := []struct {
+		name string
+		env  controllerclient.Environment
+		want string
+	}{
+		{
+			name: "a step is running",
+			env: controllerclient.Environment{Status: "running", SetupRunning: true,
+				Setup: blob(step("project-setup-KubeCoder", "running"))},
+			want: "KubeCoder (running, setting up: project-setup-KubeCoder)",
+		},
+		{
+			name: "between two steps",
+			env: controllerclient.Environment{Status: "running", SetupRunning: true,
+				Setup: blob(step("apt-install", "succeeded"))},
+			want: "KubeCoder (running, setting up)",
+		},
+		{
+			name: "a failed step while later steps still run",
+			env: controllerclient.Environment{Status: "running", SetupRunning: true,
+				Setup: blob(step("apt-install", "failed"), step("setup-1", "running"))},
+			want: "KubeCoder (running, setting up: setup-1)",
+		},
+		{
+			name: "ended",
+			env: controllerclient.Environment{Status: "running",
+				Setup: blob(step("project-setup-KubeCoder", "succeeded"))},
+			want: "KubeCoder (running)",
+		},
+		{
+			name: "ended with a failed step",
+			env: controllerclient.Environment{Status: "running",
+				Setup: blob(step("apt-install", "failed"), step("setup-1", "succeeded"))},
+			want: "KubeCoder (running, setup failed)",
+		},
+		{
+			name: "not reported yet",
+			env:  controllerclient.Environment{Status: "running"},
+			want: "KubeCoder (running, setup not reported yet)",
+		},
+		{
+			name: "a status other than running",
+			env: controllerclient.Environment{Status: "stopping", SetupRunning: true,
+				Setup: blob(step("setup-1", "running"))},
+			want: "KubeCoder (stopping)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.env.Name = strptr("KubeCoder")
+			tc.env.Mode = "normal"
+			fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{Status: controllerclient.EnvReadOK, Env: tc.env}}
+			d, out, _ := newDeps(probeOK, fc)
+			if code := Run(d); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if got := environmentLine(t, out.String()); got != tc.want {
+				t.Errorf("environment line = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

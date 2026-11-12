@@ -65,7 +65,7 @@ func modeValue(t *testing.T, rundown string) string {
 const sshOpenURL = "https://kubecoder.home/environments/env-abc/ssh/open"
 
 // fullEnv is the self-read half of the join used across the render tests: the display name, status,
-// mode, the readiness of each composed service, the two lifecycle capabilities and the declared repos
+// a setup sequence that has ended, mode, the readiness of each composed service, the two lifecycle capabilities and the declared repos
 // (the primary on a named ref, then a shared extra naming none). It carries no ports, no DNS name, no
 // memory limit and no github / fleet-admin / samba leaf — those are compose-time facts the self-read
 // no longer even decodes.
@@ -73,7 +73,10 @@ func fullEnv() controllerclient.Environment {
 	return controllerclient.Environment{
 		Name:   strptr("my-env"),
 		Status: "running",
-		Mode:   "normal",
+		Setup: &controllerclient.SetupStatus{Steps: []controllerclient.SetupStep{
+			{Name: "project-setup-DesignAssistant", Status: "succeeded"},
+		}},
+		Mode: "normal",
 		Services: []controllerclient.ServiceStatus{
 			{Name: "postgres", State: "ready"},
 			{Name: "minio", State: "ready"},
@@ -1262,5 +1265,87 @@ func TestFailedSelfReadNeverAsksForImageDrift(t *testing.T) {
 	}
 	if fc.driftCalls != 0 {
 		t.Errorf("image drift asked %d time(s) after a failed self-read, want never", fc.driftCalls)
+	}
+}
+
+// statusLine returns the value on the human rundown's `status:` line.
+func statusLine(t *testing.T, rundown string) string {
+	t.Helper()
+	for _, line := range strings.Split(rundown, "\n") {
+		if rest, ok := strings.CutPrefix(line, "status:"); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	t.Fatalf("rundown has no status line; got:\n%s", rundown)
+	return ""
+}
+
+// The setup state rides beside the status (KC-190). The JSON keeps `status: running` and carries
+// the state as `setup`; the human status line says it in words. Setup reads running for as long as
+// the self-read's setupRunning is true, a step that already failed included, and names the running
+// step, or none between two steps. An env the worker has not reported for reads `not-reported`,
+// which is neither `done` in the JSON nor a plain `running` on the line. A status other than
+// `running` prints alone.
+func TestSetupStateRidesBesideTheStatus(t *testing.T) {
+	step := func(name, status string) controllerclient.SetupStep {
+		return controllerclient.SetupStep{Name: name, Status: status}
+	}
+	blob := func(steps ...controllerclient.SetupStep) *controllerclient.SetupStatus {
+		return &controllerclient.SetupStatus{Steps: steps}
+	}
+	cases := []struct {
+		name       string
+		status     string
+		running    bool
+		setup      *controllerclient.SetupStatus
+		wantSetup  string
+		wantStatus string
+	}{
+		{"a step is running", "running", true, blob(step("project-setup-KubeCoder", "running")),
+			"running", "running, setting up: project-setup-KubeCoder"},
+		{"between two steps", "running", true, blob(step("apt-install", "succeeded")),
+			"running", "running, setting up"},
+		{"a failed step while later steps still run", "running", true, blob(step("apt-install", "failed"), step("setup-1", "running")),
+			"running", "running, setting up: setup-1"},
+		{"ended", "running", false, blob(step("setup-1", "succeeded")),
+			"done", "running"},
+		{"ended with a failed step", "running", false, blob(step("apt-install", "failed"), step("setup-1", "succeeded")),
+			"failed", "running, setup failed"},
+		{"not reported yet", "running", false, nil,
+			"not-reported", "running, setup not reported yet"},
+		{"a status other than running", "stopping", true, blob(step("setup-1", "running")),
+			"running", "stopping"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := fullEnv()
+			env.Status, env.SetupRunning, env.Setup = tc.status, tc.running, tc.setup
+
+			d, _, out, _ := depsFor(env, "", nil)
+			if code := Run(d, true); code != 0 {
+				t.Fatalf("json exit = %d, want 0", code)
+			}
+			var view struct {
+				Status *string `json:"status"`
+				Setup  *string `json:"setup"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &view); err != nil {
+				t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out.String())
+			}
+			if view.Status == nil || *view.Status != tc.status {
+				t.Errorf("json status = %v, want %q", view.Status, tc.status)
+			}
+			if view.Setup == nil || *view.Setup != tc.wantSetup {
+				t.Errorf("json setup = %v, want %q", view.Setup, tc.wantSetup)
+			}
+
+			d, _, out, _ = depsFor(env, "", nil)
+			if code := Run(d, false); code != 0 {
+				t.Fatalf("human exit = %d, want 0", code)
+			}
+			if got := statusLine(t, out.String()); got != tc.wantStatus {
+				t.Errorf("status line = %q, want %q", got, tc.wantStatus)
+			}
+		})
 	}
 }
