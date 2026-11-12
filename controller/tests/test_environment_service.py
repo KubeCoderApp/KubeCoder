@@ -1593,6 +1593,161 @@ def test_restart_refuses_an_unreadable_catalog_with_503(tmp_path: Path) -> None:
     assert ("pod", env_id) not in h.core.deleted
 
 
+# --- the manifest check: restart's composition check on a text the caller sends (slice 253) ---
+
+
+def _everything_the_env_holds(h: Harness, env_id: str) -> dict[str, Any]:
+    """What a check must leave alone: every file under the env's folder, its record, and the
+    cluster objects and deletions the fake API server holds."""
+    root = h.meta.env_dir(env_id)
+    return {
+        "files": {
+            str(path.relative_to(root)): path.read_bytes()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        },
+        "meta": h.meta.read(env_id),
+        "deleted": list(h.core.deleted),
+        "pods": sorted(h.core.pods_named),
+        "services": sorted(h.core.services_named),
+        "config_maps": sorted(h.core.config_maps),
+        "secrets": sorted(h.core.secrets),
+    }
+
+
+_VALID_TEXT = "cwd: DesignAssistant\nports: [{name: web, port: 5000, type: http}]\n"
+
+# One file per refusal class restart has: a file that is no YAML, one the manifest model refuses,
+# a name the catalog does not hold, and a fault only composition sees.
+_REFUSED_TEXTS = [
+    "cwd: [unclosed\n",
+    "cwd: DesignAssistant\nports: [{name: web, port: not-a-number}]\n",
+    "cwd: DesignAssistant\nprofile: ghost-profile\n",
+    "cwd: DesignAssistant\nservices: [ghost-service]\n",
+    "cwd: DesignAssistant\nsecrets: {OPENAI_API_KEY: ghost-key}\n",
+    "cwd: DesignAssistant\ntools: [{use: ghost-toolchain}]\n",
+    "cwd: DesignAssistant\ntools:\n"
+    "  - {name: dev, image: 'registry:5000/tool:1', resources: {limits: {memory: 1Gi}}}\n",
+]
+
+
+@pytest.mark.parametrize("text", _REFUSED_TEXTS)
+def test_the_manifest_check_refuses_a_file_exactly_as_restart_does(
+    tmp_path: Path, text: str
+) -> None:
+    h, env_id = _running_env(tmp_path)
+    _on_disk(h, env_id, text)
+    with pytest.raises(ProblemException) as restarted:
+        h.service.restart(env_id)
+
+    with pytest.raises(ProblemException) as checked:
+        h.service.check_manifest(env_id, REPO, text)
+
+    assert checked.value.problem.status == 422
+    assert checked.value.problem == restarted.value.problem
+
+
+def test_the_manifest_check_passes_a_file_restart_accepts(tmp_path: Path) -> None:
+    h, env_id = _running_env(tmp_path)
+
+    h.service.check_manifest(env_id, REPO, _VALID_TEXT)
+
+    _on_disk(h, env_id, _VALID_TEXT)
+    h.service.restart(env_id)
+    assert ("pod", env_id) in h.core.deleted  # restart took the same file
+
+
+@pytest.mark.parametrize("text", [_VALID_TEXT, _REFUSED_TEXTS[1]])
+def test_the_manifest_check_restarts_and_writes_nothing(tmp_path: Path, text: str) -> None:
+    h, env_id = _running_env(tmp_path)
+    before = _everything_the_env_holds(h, env_id)
+
+    try:
+        h.service.check_manifest(env_id, REPO, text)
+    except ProblemException:
+        pass
+
+    assert _everything_the_env_holds(h, env_id) == before
+    assert h.store.get(env_id).status == EnvStatus.running
+
+
+def test_the_manifest_check_judges_the_text_it_is_sent_not_the_envs_checkout(
+    tmp_path: Path,
+) -> None:
+    h, env_id = _running_env(tmp_path)
+
+    _on_disk(h, env_id, _REFUSED_TEXTS[1])
+    h.service.check_manifest(env_id, REPO, _VALID_TEXT)
+
+    _on_disk(h, env_id, _VALID_TEXT)
+    with pytest.raises(ProblemException) as exc:
+        h.service.check_manifest(env_id, REPO, _REFUSED_TEXTS[1])
+    assert "port" in exc.value.problem.detail
+
+
+def test_the_manifest_check_composes_as_the_repo_it_is_given(tmp_path: Path) -> None:
+    # The same text composes as one repo's manifest and not as another's: an extra repo may not
+    # land in the primary repo's checkout directory, and which directory that is comes from the
+    # repo the check is asked for, not from the env's own.
+    h, env_id = _running_env(tmp_path)
+    text = "repos: [{url: 'https://github.com/pvginkel/Specs.git', path: Specs}]\n"
+
+    h.service.check_manifest(env_id, REPO, text)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.check_manifest(env_id, "pvginkel/Specs", text)
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.title == _CONFIG_REFUSED_TITLE
+    assert "'pvginkel/Specs'" in exc.value.problem.detail
+
+
+def test_the_manifest_check_does_not_need_a_running_env(tmp_path: Path) -> None:
+    # Restart's 409 is about the pod it would recreate; the check recreates none.
+    h = _harness(tmp_path, git=WritingGit({"cwd": "DesignAssistant"}))
+    env_id = h.service.create(REPO).env_id
+    h.service.stop(env_id)
+    assert h.store.get(env_id).status == EnvStatus.stopped
+
+    h.service.check_manifest(env_id, REPO, _VALID_TEXT)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.check_manifest(env_id, REPO, _REFUSED_TEXTS[2])
+    assert exc.value.problem.status == 422
+
+
+def test_the_manifest_check_refuses_an_unreadable_catalog_with_503(tmp_path: Path) -> None:
+    h, env_id = _running_env(tmp_path)
+    h.core.secrets.pop(CATALOG_SECRET_NAME)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.check_manifest(env_id, REPO, _VALID_TEXT)
+
+    assert exc.value.problem.status == 503
+    assert exc.value.problem.type == ProblemType.secret_catalog_unavailable
+
+
+def test_the_manifest_check_refuses_an_unknown_env(tmp_path: Path) -> None:
+    h = _harness(tmp_path)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.check_manifest("ghost-abcdef", REPO, _VALID_TEXT)
+
+    assert exc.value.problem.status == 404
+
+
+@pytest.mark.parametrize("repo", ["DesignAssistant", "pvginkel/", "/DesignAssistant", "a/b/c", ""])
+def test_the_manifest_check_refuses_a_repo_that_is_no_owner_and_name(
+    tmp_path: Path, repo: str
+) -> None:
+    h, env_id = _running_env(tmp_path)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.check_manifest(env_id, repo, _VALID_TEXT)
+
+    assert exc.value.problem.status == 422
+    assert "owner/Name" in exc.value.problem.title
+
+
 def test_restart_pre_checks_admission_before_the_stop(tmp_path: Path) -> None:
     # R1 step 3 / card #428. `start` has always re-checked admission, but it ran AFTER the
     # tear-down, so a refusal left the env with no pod. Hoisting the same check ahead of the stop
@@ -3866,6 +4021,17 @@ def test_the_restart_candidate_contacts_no_registry(tmp_path: Path) -> None:
     h.service.restart(env_id)
 
     assert sorted(registry.asked()) == sorted(_FACILITY)
+
+
+def test_the_manifest_check_contacts_no_registry(tmp_path: Path) -> None:
+    registry = FakeRegistry(_digests())
+    h = _registry_harness(tmp_path, registry)
+    env_id = h.service.create(REPO).env_id
+    registry.requests.clear()
+
+    h.service.check_manifest(env_id, REPO, yaml.safe_dump(_FACILITY_MANIFEST))
+
+    assert registry.asked() == []
 
 
 def test_the_recovery_floor_is_composed_by_digest(tmp_path: Path) -> None:

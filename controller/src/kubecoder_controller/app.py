@@ -41,6 +41,7 @@ from kubecoder_contracts import (
     CatalogServiceView,
     CatalogToolchainView,
     CatalogView,
+    CheckManifestRequest,
     ClientEnrollmentStatus,
     ClientEnrollmentTicket,
     ClientItem,
@@ -86,6 +87,7 @@ from kubecoder_contracts import (
 )
 
 from .auth import (
+    SELF_ACTION_CHECK,
     SELF_ACTION_READ,
     SELF_ACTION_RENAME,
     SELF_ACTION_RESTART,
@@ -285,6 +287,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     rename_auth = [Depends(guard(SELF_ACTION_RENAME))]
     read_auth = [Depends(guard(SELF_ACTION_READ))]
     timers_auth = [Depends(guard(SELF_ACTION_TIMERS))]
+    check_auth = [Depends(guard(SELF_ACTION_CHECK))]
 
     # --- health ------------------------------------------------------------------------
 
@@ -493,6 +496,17 @@ def create_app(context: ControllerContext) -> FastAPI:
         # the stop are blocking (disk + k8s), so the whole thing runs off the loop.
         env = await anyio.to_thread.run_sync(context.env_service.restart, env_id)
         return await hold_op(response, env_id, env, wait, wait_ms)
+
+    @app.post("/environments/{env_id}/manifest-check", status_code=204, dependencies=check_auth)
+    async def check_manifest(env_id: str, body: CheckManifestRequest) -> Response:
+        # 253 — restart's composition check on a manifest the caller sends, for the repo it names.
+        # It goes through the seam restart validates with, so the two give one answer, and it
+        # reads nothing off the env's checkout and writes nothing. The catalog read is blocking
+        # (k8s), so it runs off the loop.
+        await anyio.to_thread.run_sync(
+            context.env_service.check_manifest, env_id, body.repo, body.manifest
+        )
+        return Response(status_code=204)
 
     @app.post(
         "/environments/{env_id}/repos/cleanup",

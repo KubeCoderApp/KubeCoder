@@ -76,7 +76,7 @@ func act(d Deps, verb, accepted string, call func(controllerclient.LifecycleClie
 }
 
 // Failure writes a failed answer's message to w, led by verb, and returns its exit code. It is every
-// outcome but LifecycleOK, and the `kc timer` verbs share it.
+// outcome but LifecycleOK, and `kc env check` and the `kc timer` verbs share it.
 func Failure(w io.Writer, verb string, res controllerclient.LifecycleResponse) int {
 	switch res.Status {
 	case controllerclient.LifecycleRefused:

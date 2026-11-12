@@ -1,6 +1,6 @@
 // Package controllerclient is the worker's outbound HTTP client to the controller's inbound REST
 // API (surface ①). It serves the in-pod, operator- and agent-invoked `kc` CLIs — `env restart`, `env
-// stop` and `env rename` (D101), `env describe`, `catalog`, `status` and `timer` — never the long-lived
+// stop` and `env rename` (D101), `env check`, `env describe`, `catalog`, `status` and `timer` — never the long-lived
 // worker server, which still originates no controller call (there is no worker->controller surface
 // on the serve path; D002). It is deliberately SEPARATE from localclient (which is localhost-only and
 // documents itself as the only caller) so the two surfaces — and their two distinct bearer tokens —
@@ -23,7 +23,7 @@ import (
 )
 
 // LifecycleStatus is the wire-status classification the two request-less lifecycle self-actions —
-// `env restart` and `env stop` — and the `kc timer` verbs switch on to map exit codes.
+// `env restart` and `env stop` — and `env check` and the `kc timer` verbs switch on to map exit codes.
 type LifecycleStatus int
 
 const (

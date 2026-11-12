@@ -25,6 +25,7 @@ from kubecoder_contracts import (
     CatalogServiceView,
     CatalogToolchainView,
     CatalogView,
+    CheckManifestRequest,
     CodeTunnelCapability,
     ComposedImage,
     CreateEnvironmentRequest,
@@ -3993,6 +3994,34 @@ def test_rename_environment_request_accepts_empty_string() -> None:
     # trim/blank-clear semantics are the controller's job.
     req = RenameEnvironmentRequest.model_validate({"name": ""})
     assert req.name == ""
+
+
+def test_check_manifest_request_carries_the_repo_and_the_manifest_text() -> None:
+    req = CheckManifestRequest.model_validate(
+        {"repo": "pvginkel/KubeCoder", "manifest": "cwd: KubeCoder\n"}
+    )
+    assert req.repo == "pvginkel/KubeCoder"
+    assert req.manifest == "cwd: KubeCoder\n"
+    assert req.model_dump(by_alias=True) == {
+        "repo": "pvginkel/KubeCoder",
+        "manifest": "cwd: KubeCoder\n",
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"repo": "pvginkel/KubeCoder"},
+        {"manifest": "cwd: KubeCoder\n"},
+        {"repo": "pvginkel/KubeCoder", "manifest": {"cwd": "KubeCoder"}},
+        {"repo": "pvginkel/KubeCoder", "manifest": "cwd: KubeCoder\n", "envId": "x"},
+    ],
+)
+def test_check_manifest_request_requires_both_fields_and_takes_no_other(
+    body: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        CheckManifestRequest.model_validate(body)
 
 
 # --- PortType L4 rework (#49) ----------------------------------------------------------

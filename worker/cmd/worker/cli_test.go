@@ -13,6 +13,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/envcheckcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/kaniko"
@@ -136,7 +137,7 @@ func TestSessionFlagPresence(t *testing.T) {
 	}
 }
 
-// TS-03-04 (was the memberless TS-01-03): env is a non-memberless category listing all four of its
+// TS-03-04 (was the memberless TS-01-03): env is a non-memberless category listing all five of its
 // verbs, still with a non-empty one-line summary, visible in root help.
 func TestEnvCategoryHasItsMembers(t *testing.T) {
 	env := findCmd(t, newRootCmd(), "env")
@@ -144,7 +145,7 @@ func TestEnvCategoryHasItsMembers(t *testing.T) {
 	for _, c := range env.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"describe", "rename", "restart", "stop"} {
+	for _, want := range []string{"check", "describe", "rename", "restart", "stop"} {
 		if !got[want] {
 			t.Errorf("env subcommands = %v, want to include %q", names(env.Commands()), want)
 		}
@@ -692,6 +693,57 @@ func TestEnvLifecycleTakesNoArgumentOrFlag(t *testing.T) {
 	}
 }
 
+// --- slice 253: env check command wiring ---
+
+// `kc env check <file>` calls the envCheck seam once with the path as given and surfaces its code
+// verbatim through exit; the Deps it hands over are the envCheckDeps seam's.
+func TestEnvCheckWiring(t *testing.T) {
+	origCheck, origDeps := envCheck, envCheckDeps
+	t.Cleanup(func() { envCheck, envCheckDeps = origCheck, origDeps })
+
+	var calls int
+	var gotPath, gotEnv string
+	envCheckDeps = func() envcheckcli.Deps { return envcheckcli.Deps{EnvId: "env-abc"} }
+	envCheck = func(d envcheckcli.Deps, path string) int { calls++; gotEnv, gotPath = d.EnvId, path; return 3 }
+
+	code, stdout, stderr := runCLI(t, []string{"env", "check", "../Other/.kubecoder/config.yaml"})
+	if code != 3 {
+		t.Fatalf("env check exit = %d, want 3 (the seam's code)", code)
+	}
+	if calls != 1 || gotPath != "../Other/.kubecoder/config.yaml" || gotEnv != "env-abc" {
+		t.Errorf("envCheck called %d times with (%q, %q), want once with the path verbatim and the seam's Deps", calls, gotEnv, gotPath)
+	}
+	if stdout != "" || stderr != "" {
+		t.Errorf("cobra added output: stdout %q, stderr %q", stdout, stderr)
+	}
+}
+
+// The verb takes exactly one file and no flag: anything else is a cobra usage error (exit 2) raised
+// before the seam, so nothing is read or sent.
+func TestEnvCheckTakesExactlyOneFileAndNoFlag(t *testing.T) {
+	for _, argv := range [][]string{
+		{"env", "check"},
+		{"env", "check", "a.yaml", "b.yaml"},
+		{"env", "check", "--repo", "pvginkel/KubeCoder", "a.yaml"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			origCheck, origDeps := envCheck, envCheckDeps
+			t.Cleanup(func() { envCheck, envCheckDeps = origCheck, origDeps })
+			var calls int
+			envCheckDeps = func() envcheckcli.Deps { calls++; return envcheckcli.Deps{} }
+			envCheck = func(envcheckcli.Deps, string) int { calls++; return 0 }
+
+			code, _, _ := runCLI(t, argv)
+			if code != 2 {
+				t.Fatalf("%v exit = %d, want 2 (a usage error)", argv, code)
+			}
+			if calls != 0 {
+				t.Errorf("%v reached the seam — cobra must reject it first", argv)
+			}
+		})
+	}
+}
+
 // --- TS-07: env rename command wiring ---
 
 // TS-07-01: `kc env rename foo` calls the envRename seam once with the arg "foo" and surfaces
@@ -752,13 +804,13 @@ func TestEnvRenameExtraArgsExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-07-04: `kc env --help` lists all four verbs and exits 0.
+// TS-07-04: `kc env --help` lists all five verbs and exits 0.
 func TestEnvHelpListsEveryVerb(t *testing.T) {
 	code, stdout, _ := runCLI(t, []string{"env", "--help"})
 	if code != 0 {
 		t.Fatalf("env --help exit = %d, want 0", code)
 	}
-	for _, want := range []string{"describe", "rename", "restart", "stop"} {
+	for _, want := range []string{"check", "describe", "rename", "restart", "stop"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("env --help missing %q; got:\n%s", want, stdout)
 		}

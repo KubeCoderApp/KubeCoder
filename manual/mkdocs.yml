@@ -98,6 +98,7 @@ nav:
           - kc catalog: reference/cli/kc-catalog.md
           - kc cexec: reference/cli/kc-cexec.md
           - kc env: reference/cli/kc-env.md
+          - kc env check: reference/cli/kc-env-check.md
           - kc env describe: reference/cli/kc-env-describe.md
           - kc env rename: reference/cli/kc-env-rename.md
           - kc env restart: reference/cli/kc-env-restart.md

@@ -88,13 +88,17 @@ def _format_loc(loc: tuple[int | str, ...]) -> str:
     return rendered or "(document root)"
 
 
-def read_manifest(path: Path) -> Manifest:
-    """Parse the manifest at ``path``. Raises :class:`ManifestNotFound` if it is absent,
-    :class:`ManifestInvalid` if it cannot be parsed/validated."""
+def read_manifest_text(path: Path) -> str:
+    """The manifest file's text. Raises :class:`ManifestNotFound` if it is absent."""
     if not path.is_file():
         raise ManifestNotFound(str(path))
+    return path.read_text(encoding="utf-8")
+
+
+def parse_manifest(text: str) -> Manifest:
+    """Parse a manifest's text. Raises :class:`ManifestInvalid` if it cannot be parsed/validated."""
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ManifestInvalid(f"manifest is not valid YAML: {exc}") from exc
     if raw is None or not isinstance(raw, dict):
@@ -111,6 +115,12 @@ def read_manifest(path: Path) -> Manifest:
             + "; ".join(f"{_format_loc(e['loc'])}: {e['msg']}" for e in errors),
             errors=[{"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in errors],
         ) from exc
+
+
+def read_manifest(path: Path) -> Manifest:
+    """Parse the manifest at ``path``. Raises :class:`ManifestNotFound` if it is absent,
+    :class:`ManifestInvalid` if it cannot be parsed/validated."""
+    return parse_manifest(read_manifest_text(path))
 
 
 def load_manifest_or_none(work_root: Path, repo: str) -> Manifest | None:

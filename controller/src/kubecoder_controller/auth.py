@@ -71,12 +71,14 @@ CONTROL_TOKEN_KEY = "controlToken"
 # from inside their own environment; ``stop`` joins it so a dev can shut their env down without
 # leaving it. ``reset`` is deliberately NOT a member — it refuses any env that is not ``stopped``,
 # and a stopped env has no pod to call from. ``timers`` (slice 227) covers the timers of the env's
-# own project, which the routes resolve from the env's record.
+# own project, which the routes resolve from the env's record. ``check`` (slice 253) is the manifest
+# check: restart's composition check on a manifest the caller sends, which changes nothing.
 SELF_ACTION_RESTART = "restart"
 SELF_ACTION_STOP = "stop"
 SELF_ACTION_RENAME = "rename"
 SELF_ACTION_READ = "read"
 SELF_ACTION_TIMERS = "timers"
+SELF_ACTION_CHECK = "check"
 WHITELIST_SELF_ACTIONS = frozenset(
     {
         SELF_ACTION_RESTART,
@@ -84,6 +86,7 @@ WHITELIST_SELF_ACTIONS = frozenset(
         SELF_ACTION_RENAME,
         SELF_ACTION_READ,
         SELF_ACTION_TIMERS,
+        SELF_ACTION_CHECK,
     }
 )
 

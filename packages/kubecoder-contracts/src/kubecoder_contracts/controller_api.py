@@ -188,6 +188,14 @@ class ClientEnrollmentStatus(CamelModel):
     credential: str | None = None  # `approved` only, on that one response
 
 
+class CheckManifestRequest(CamelModel):
+    """`POST /environments/{envId}/manifest-check` — a manifest to run restart's composition check
+    on, and the repository to check it as."""
+
+    repo: str  # "owner/Name": the repository the manifest is checked as the primary repo of
+    manifest: str  # the `.kubecoder/config.yaml` text, as the file holds it
+
+
 class RenameEnvironmentRequest(CamelModel):
     name: str  # the new display name; empty string is a valid clear (controller trims/validates)
 

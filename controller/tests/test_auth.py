@@ -665,6 +665,74 @@ def test_env_token_cross_env_image_drift_403(
     assert resp.json()["type"] == "forbidden"
 
 
+# --- slice 253: the manifest check is a self-action of its own, `check` -------------------
+
+_CHECK_BODY = {"repo": "pvginkel/DesignAssistant", "manifest": "cwd: DesignAssistant\n"}
+
+
+def test_env_token_own_manifest_check_allowed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `kc env check` sends the pod's self-action token to the route under its own env.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(
+        f"/environments/{ENV_ID}/manifest-check",
+        headers=_bearer(_env_token(ENV_ID)),
+        json=_CHECK_BODY,
+    )
+    assert resp.status_code == 204
+
+
+def test_env_token_cross_env_manifest_check_403(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, OTHER_ENV_ID, _env_token(OTHER_ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(
+        f"/environments/{ENV_ID}/manifest-check",
+        headers=_bearer(_env_token(OTHER_ENV_ID)),
+        json=_CHECK_BODY,
+    )
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "forbidden"
+
+
+@pytest.mark.parametrize(
+    "headers", [{}, _bearer("garbage"), _bearer(_env_token(ENV_ID, "not-the-stored-secret"))]
+)
+def test_manifest_check_without_a_known_bearer_401(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    headers: dict[str, str],
+) -> None:
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(f"/environments/{ENV_ID}/manifest-check", headers=headers, json=_CHECK_BODY)
+    assert resp.status_code == 401
+    assert resp.json()["type"] == "unauthenticated"
+
+
+def test_the_manifest_check_self_action_is_on_the_whitelist() -> None:
+    from kubecoder_controller.auth import SELF_ACTION_CHECK, WHITELIST_SELF_ACTIONS
+
+    assert SELF_ACTION_CHECK == "check"
+    assert WHITELIST_SELF_ACTIONS == {"restart", "stop", "rename", "read", "timers", "check"}
+
+
 # --- slice 164: the pushed state stream rides the same `read` self-action ----------------
 
 

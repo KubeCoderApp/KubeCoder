@@ -13,6 +13,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/envcheckcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
 	"github.com/pvginkel/KubeCoder/worker/internal/kaniko"
@@ -70,6 +71,10 @@ var (
 	envRestart = lifecyclecli.Restart
 	envStop    = lifecyclecli.Stop
 	envRename  = renamecli.Rename
+	// envCheck is the `kc env check` seam (slice 253): restart's composition check on a file, which
+	// restarts nothing.
+	envCheck     = envcheckcli.Check
+	envCheckDeps = envcheckcli.NewDeps
 	// envDescribe is the `kc env describe` seam (slice 089): the read-only per-env rundown that joins
 	// the worker's local instruction fields with the controller self-read, mapped to its *cli decision
 	// function like the other env verbs so registration + flag plumbing is unit-testable with a fake.
@@ -657,15 +662,44 @@ func newEndCmd() *cobra.Command {
 func newEnvCmd() *cobra.Command {
 	env := &cobra.Command{
 		Use:   "env",
-		Short: "Per-env operations (describe / rename / restart / stop)",
-		Long:  "env groups per-environment operations. `describe` prints a full rundown of this environment; `rename` changes its display name; `restart` applies its configuration by recreating its pod; `stop` stops it.",
+		Short: "Per-env operations (check / describe / rename / restart / stop)",
+		Long:  "env groups per-environment operations. `check` says whether a .kubecoder/config.yaml would compose, without restarting anything; `describe` prints a full rundown of this environment; `rename` changes its display name; `restart` applies its configuration by recreating its pod; `stop` stops it.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
 	}
-	env.AddCommand(newEnvDescribeCmd(), newEnvRenameCmd(), newEnvRestartCmd(), newEnvStopCmd())
+	env.AddCommand(newEnvCheckCmd(), newEnvDescribeCmd(), newEnvRenameCmd(), newEnvRestartCmd(), newEnvStopCmd())
 	return env
+}
+
+// newEnvCheckCmd builds `kc env check <config.yaml>`: the composition check `kc env restart` runs
+// before it stops anything, run on a file and nothing else. The controller owns the check; the verb
+// sends the file's text with this env's self-action token and the repository the file belongs to.
+// cobra.ExactArgs(1) makes a zero/extra-arg invocation a usage error (exit 2) raised BEFORE any
+// config load, file read or network call. It surfaces envcheckcli.Check's own integer code
+// (0/1/3/4/5) verbatim through the `exit` seam.
+func newEnvCheckCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "check <config.yaml>",
+		Short: "Check that a .kubecoder/config.yaml composes, as kc env restart would, without restarting anything",
+		Long: "check says whether a .kubecoder/config.yaml would compose, without restarting or changing any " +
+			"environment. It sends the file to the controller with this env's self-action token, and the " +
+			"controller runs the composition check kc env restart runs before it stops anything. A file " +
+			"that composes passes, exit 0. A file that does not is refused with the reason restart would " +
+			"give, the full composition error, exit 3. The file need not be this environment's own: it is " +
+			"checked as the configuration of the repository it belongs to, the git checkout it sits in, " +
+			"which that checkout's origin remote names as owner/Name. A clone of any repository can so be " +
+			"checked before an environment restarts on it. A file in no git checkout, or in one whose " +
+			"origin remote names no owner/Name repository, is refused with a message that says so, exit 1, " +
+			"and nothing is sent. A restart can still be refused after a file passes: it also needs the " +
+			"environment to be running and its node to have room, which check does not look at.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(envCheck(envCheckDeps(), args[0]))
+			return nil
+		},
+	}
 }
 
 // newEnvDescribeCmd builds `kc env describe`: the read-only per-env rundown that JOINS the pod's own

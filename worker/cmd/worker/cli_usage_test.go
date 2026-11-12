@@ -7,6 +7,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/envcheckcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/lifecyclecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
@@ -40,6 +41,7 @@ func stubAllSeams(t *testing.T) *int {
 	origConnect, origAttach := connectSession, attachSession
 	origCexec := cexecRun
 	origRestart, origStop, origRename := envRestart, envStop, envRename
+	origCheck := envCheck
 	origRun, origList, origInfo := projectRun, projectList, projectInfo
 	origHeadless, origSend := createHeadlessSession, sendSession
 	origInterrupt, origStatus, origEnd := interruptSession, statusSession, endSession
@@ -49,6 +51,7 @@ func stubAllSeams(t *testing.T) *int {
 		connectSession, attachSession = origConnect, origAttach
 		cexecRun = origCexec
 		envRestart, envStop, envRename = origRestart, origStop, origRename
+		envCheck = origCheck
 		projectRun, projectList, projectInfo = origRun, origList, origInfo
 		createHeadlessSession, sendSession = origHeadless, origSend
 		interruptSession, statusSession, endSession = origInterrupt, origStatus, origEnd
@@ -64,6 +67,7 @@ func stubAllSeams(t *testing.T) *int {
 	envRestart = func(lifecyclecli.Deps) int { return bump() }
 	envStop = func(lifecyclecli.Deps) int { return bump() }
 	envRename = func(renamecli.Deps, string) int { return bump() }
+	envCheck = func(envcheckcli.Deps, string) int { return bump() }
 	projectRun = func(projectcli.Deps, string, []string, bool) int { return bump() }
 	projectList = func(projectcli.Deps, bool) int { return bump() }
 	projectInfo = func(projectcli.Deps) int { return bump() }
@@ -146,6 +150,10 @@ func TestUsageRejectionsPrintDiagnostic(t *testing.T) {
 			[]string{"unknown command", "now"}, "kc env stop"},
 		{"env rename without a name", []string{"env", "rename"},
 			[]string{"accepts 1 arg(s), received 0"}, "kc env rename"},
+		{"env check without a file", []string{"env", "check"},
+			[]string{"accepts 1 arg(s), received 0"}, "kc env check"},
+		{"env check bogus flag", []string{"env", "check", "--repo", "a/b", "config.yaml"},
+			[]string{"unknown flag", "--repo"}, "kc env check"},
 
 		// --- timer: the flag rules cobra enforces before create's RunE, and the positional rules ---
 		{"timer create without a title", []string{"timer", "create", "--cron", "* * * * *", "--prompt-file", "-"},
@@ -317,6 +325,7 @@ func TestSuccessPathsPrintNothingExtra(t *testing.T) {
 		{[]string{"env", "restart"}, 0},
 		{[]string{"env", "stop"}, 0},
 		{[]string{"env", "rename", "newname"}, 0},
+		{[]string{"env", "check", "config.yaml"}, 0},
 		{[]string{"timer", "create", "--title", "t", "--cron", "0 3 * * *", "--prompt-file", "-"}, 0},
 		{[]string{"timer", "list", "--output", "json"}, 0},
 		{[]string{"timer", "delete", "3f9a1c2e"}, 0},

@@ -74,7 +74,8 @@ from .manifest_reader import (
     ManifestNotFound,
     ensure_manifest,
     manifest_path,
-    read_manifest,
+    parse_manifest,
+    read_manifest_text,
     repo_checkout_dir,
     repo_dir_name,
 )
@@ -354,7 +355,7 @@ class EnvironmentService:
             raise self._not_found(env_id)
         if env.status != EnvStatus.running:
             raise self._conflict(env_id, "environment is not running")
-        self._compose_candidate(env_id, env.repo)
+        self._compose_candidate(env_id, env.repo, self._restart_candidate_text(env_id, env.repo))
         self._capacity.check_admission(env=env)
         self.stop(env_id)
         try:
@@ -370,17 +371,22 @@ class EnvironmentService:
             self._record_start_refused(env_id, cause)
             raise
 
-    def _compose_candidate(self, env_id: str, repo: str) -> None:
-        """Restart's validation seam: re-read the on-disk manifest and compose a candidate purely to
-        find out whether it *can* be composed. The result is thrown away — bring-up composes the pod
-        it actually applies — so the tokens handed in are throwaways rather than the env's real ones
-        (a Secret read this seam has no other use for), and the display name is passed only to keep
-        the candidate honest. For the same reason it resolves no image digests (D274): the
-        candidate carries every reference as written, and no registry is contacted."""
-        work_root = self._storage.work_dir(env_id)
-        primary = repo_checkout_dir(work_root, repo)
+    def check_manifest(self, env_id: str, repo: str, text: str) -> None:
+        """Would restart refuse this manifest? ``text`` is a ``.kubecoder/config.yaml``'s content
+        and ``repo`` the repository it is checked as the primary of. It goes through
+        :meth:`_compose_candidate`, the seam restart hands its own on-disk text to, and returns
+        when that composes. Nothing is read off the env's checkout and nothing is written; the env
+        named is the one the candidate is composed as, in whatever state it is."""
+        if self._meta.read(env_id) is None:
+            raise self._not_found(env_id)
+        require_repo_format(repo)
+        self._compose_candidate(env_id, repo, text)
+
+    def _restart_candidate_text(self, env_id: str, repo: str) -> str:
+        """The running env's on-disk manifest text, re-read fresh for restart's validation."""
+        primary = repo_checkout_dir(self._storage.work_dir(env_id), repo)
         try:
-            manifest = read_manifest(manifest_path(primary))
+            return read_manifest_text(manifest_path(primary))
         except ManifestNotFound as exc:
             # No ``detail=str(exc)``, unlike the invalid arm: ManifestNotFound's message is the
             # controller's absolute on-disk path, which means nothing to the dev reading it from
@@ -394,6 +400,17 @@ class EnvironmentService:
                     "present in the primary repo checkout; restore it and restart again"
                 ),
             ) from exc
+
+    def _compose_candidate(self, env_id: str, repo: str, text: str) -> None:
+        """The validation seam restart and the manifest check share: parse a manifest's text and
+        compose a candidate purely to find out whether it *can* be composed. The result is thrown
+        away — bring-up composes the pod it actually applies — so the tokens handed in are
+        throwaways rather than the env's real ones (a Secret read this seam has no other use for),
+        and the display name is passed only to keep the candidate honest. For the same reason it
+        resolves no image digests (D274): the candidate carries every reference as written, and no
+        registry is contacted."""
+        try:
+            manifest = parse_manifest(text)
         except ManifestInvalid as exc:
             raise ProblemException(
                 422,

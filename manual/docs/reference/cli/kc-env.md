@@ -4,13 +4,14 @@
 # kc env
 
 ```text
-env groups per-environment operations. `describe` prints a full rundown of this environment; `rename` changes its display name; `restart` applies its configuration by recreating its pod; `stop` stops it.
+env groups per-environment operations. `check` says whether a .kubecoder/config.yaml would compose, without restarting anything; `describe` prints a full rundown of this environment; `rename` changes its display name; `restart` applies its configuration by recreating its pod; `stop` stops it.
 
 Usage:
   kc env [flags]
   kc env [command]
 
 Available Commands:
+  check       Check that a .kubecoder/config.yaml composes, as kc env restart would, without restarting anything
   describe    Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, memory limit, and declared repos; --output=json emits the projected view
   rename      Rename this env's display name via the controller (clears it on a blank name)
   restart     Apply this env's configuration by recreating its pod (refusing, untouched, if it does not compose)

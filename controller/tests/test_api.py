@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 import pytest
+import yaml
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -2591,6 +2592,108 @@ def test_restart_deleted_manifest_is_422_through_the_route(
     assert ".kubecoder/config.yaml" in body["title"]
     assert ".kubecoder/config.yaml" in body["detail"]
     assert ("pod", "pvginkel-da-abc") not in core.deleted  # the pod is still there to fix from
+
+
+# --- the manifest check route (slice 253) -------------------------------------------------
+
+_CHECK = "/environments/pvginkel-da-abc/manifest-check"
+_CHECK_REPO = "pvginkel/DesignAssistant"
+
+
+def test_manifest_check_answers_204_and_touches_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+
+    resp = client.post(
+        _CHECK,
+        headers=AUTH,
+        json={"repo": _CHECK_REPO, "manifest": yaml.safe_dump(SAMPLE_MANIFEST)},
+    )
+
+    assert resp.status_code == 204
+    assert resp.content == b""
+    assert core.deleted == []  # no restart rode along
+    assert client.get("/environments/pvginkel-da-abc", headers=AUTH).json()["status"] == "running"
+
+
+def test_manifest_check_refusal_is_restarts_422_through_the_route(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The same text, once on the env's disk for restart and once in the check's body: one problem
+    # document.
+    refused = yaml.safe_dump({**SAMPLE_MANIFEST, "tools": [{"use": "ghost-toolchain"}]})
+    client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    (
+        metadata_store.env_dir("pvginkel-da-abc")
+        / "work"
+        / "DesignAssistant"
+        / ".kubecoder"
+        / "config.yaml"
+    ).write_text(refused, encoding="utf-8")
+    restarted = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
+
+    resp = client.post(_CHECK, headers=AUTH, json={"repo": _CHECK_REPO, "manifest": refused})
+
+    assert resp.status_code == 422
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "validation-error"
+    assert "ghost-toolchain" in resp.json()["detail"]
+    assert resp.json() == restarted.json()
+    assert core.deleted == []
+
+
+def test_manifest_check_unreadable_catalog_is_503_through_the_route(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    core.secrets.pop(CATALOG_SECRET_NAME)
+
+    resp = client.post(
+        _CHECK,
+        headers=AUTH,
+        json={"repo": _CHECK_REPO, "manifest": yaml.safe_dump(SAMPLE_MANIFEST)},
+    )
+
+    assert resp.status_code == 503
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "secret-catalog-unavailable"
+
+
+def test_manifest_check_404_when_unknown(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, _ = _client_ctx(config, settings, metadata_store)
+    resp = client.post(
+        "/environments/ghost/manifest-check",
+        headers=AUTH,
+        json={"repo": _CHECK_REPO, "manifest": "cwd: DesignAssistant\n"},
+    )
+    assert resp.status_code == 404
+    assert resp.json()["type"] == "not-found"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"repo": _CHECK_REPO},
+        {"manifest": "cwd: DesignAssistant\n"},
+        {"repo": _CHECK_REPO, "manifest": {"cwd": "DesignAssistant"}},
+        {"repo": _CHECK_REPO, "manifest": "cwd: DesignAssistant\n", "restart": True},
+        {"repo": "DesignAssistant", "manifest": "cwd: DesignAssistant\n"},
+    ],
+)
+def test_manifest_check_refuses_a_malformed_request_with_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, body: Any
+) -> None:
+    client, _ = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+
+    resp = client.post(_CHECK, headers=AUTH, json=body)
+
+    assert resp.status_code == 422
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "validation-error"
 
 
 def test_the_read_path_never_resolves_the_catalog(
