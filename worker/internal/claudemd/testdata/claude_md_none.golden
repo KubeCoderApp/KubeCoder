@@ -99,7 +99,10 @@ These commands wrap this environment:
 In the Bash tool, `grep` is Claude Code's bundled ugrep: it silently skips gitignored files,
 refuses bounded-context regexes such as `.{0,300}X.{0,300}`, and matches every line on an empty
 pattern file (`-f`), so a check fed a list that may be empty uses `command grep`. `command grep`
-runs the image's own grep, and `type grep` shows which one you have.
+runs the image's own grep, and `type grep` shows which one you have. `timeout(1)` execs a binary,
+so `timeout N command grep …` fails with exit 127, which reads as no matches under `2>/dev/null`.
+Under timeout, plain `grep` already runs the image's own grep, because timeout looks it up on PATH
+and never sees the shell function.
 
 For anything past this — configuring the environment, `config.yaml` / `project.yaml`,
 sync and lifecycle — read the operator manual at https://kubecoder.example/help/ rather than

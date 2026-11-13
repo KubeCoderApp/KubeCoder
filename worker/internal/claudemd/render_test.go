@@ -114,6 +114,18 @@ func TestToolingSection(t *testing.T) {
 				t.Errorf("Tooling block missing %q (ctx %+v)", want, ctx)
 			}
 		}
+		// `command grep` and the hang clause's `timeout(1)`, followed together, exit 127 — a
+		// false negative under `2>/dev/null` (KC-217) — so the grep paragraph names the form
+		// that works under timeout.
+		for _, want := range []string{
+			"`timeout N command grep …` fails with exit 127",
+			"reads as no matches under `2>/dev/null`",
+			"Under timeout, plain `grep` already runs the image's own grep",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("grep-under-timeout clause missing %q (ctx %+v)", want, ctx)
+			}
+		}
 	}
 }
 
@@ -141,7 +153,7 @@ func TestManualPointerReplacesSkillPointer(t *testing.T) {
 		}
 	}
 	// The omission is byte-clean: no trailing blank lines left where the paragraph was.
-	if !strings.HasSuffix(unstamped, "and `type grep` shows which one you have.\n") {
+	if !strings.HasSuffix(unstamped, "and never sees the shell function.\n") {
 		t.Errorf("## Tooling does not end cleanly with the pointer omitted:\n%q", unstamped)
 	}
 
