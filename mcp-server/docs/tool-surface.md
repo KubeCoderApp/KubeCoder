@@ -39,8 +39,8 @@ Two things carry the human-readable half:
 - **`Annotated[T, Field(description=...)]` describes an argument.** Descriptions shared across tools
   are module-level aliases rather than repeated literals: `Env`, `Project`, and the session family's
   `SessionId` / `ExpectConversationId` / the `Start*` launch arguments, the env family's
-  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`, the file family's `FilePath` /
-  `Offset`, and the timer family's `TimerId`. `tools/project.py`, `tools/session.py` and
+  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput` / `IncludeImageDrift`, the file
+  family's `FilePath` / `Offset`, and the timer family's `TimerId`. `tools/project.py`, `tools/session.py` and
   `tools/file.py` import `Env` from `tools/environment.py`, so the env identifier is described once
   for every tool that takes it. The long-polls' `wait_ms` descriptions share a closing sentence,
   `waits.py`'s `WAIT_SIZING`: size the wait as though the call holds the caller's turn, because a
@@ -103,13 +103,17 @@ result*, never the get or the list row: returning the `get` result is "a lazy es
 caller asked for an operation and wants to know how it went. Every tool's description states its
 reply shape, because the description is all a caller reads before it calls.
 
-- **Gets.** `get_environment` returns ①'s `Environment` whole, with one extension behind a flag:
-  every setup step's `outputTail` comes back **blanked** unless `include_setup_output` is set. The
-  blanking is a `model_copy`, so the declared shape is still exactly ①'s. Step names and statuses
-  stay, since they are the failed-step signal; only the captured output goes, at up to 4 KB per
-  step. Blanking rather than dropping is forced by the field being a non-optional `str`, which is
-  why the description says a blank tail means *suppressed*. `get_session` returns the whole status
-  snapshot, bridged ([session tools](session-tools.md)). `get_timer` returns ①'s `Timer` whole.
+- **Gets.** `get_environment` returns ①'s `Environment` whole, with two extensions behind flags.
+  Every setup step's `outputTail` comes back **blanked** unless `include_setup_output` is set. The
+  blanking is a `model_copy` of ①'s model. Step names and statuses stay, since they are the
+  failed-step signal; only the captured output goes, at up to 4 KB per step. Blanking rather than
+  dropping is forced by the field being a non-optional `str`, which is why the description says a
+  blank tail means *suppressed*. The reply is `EnvironmentDetail`, ①'s `Environment` plus one
+  member, `imageDrift`: ①'s `GET /environments/{envId}/image-drift` answer verbatim when
+  `include_image_drift` is set, read on the default client after any wait, and `null` otherwise.
+  It is opt-in because ① asks the registry on every such call, under the bring-up's 5 s budget. It
+  lets a driver check that a restart picked up the image a tag points at now (KC-225).
+  `get_session` returns the whole status snapshot, bridged ([session tools](session-tools.md)). `get_timer` returns ①'s `Timer` whole.
   `get_timer_log` returns `{record, started_at, ended_at, text}`: which record's run, that record's
   two times, and the run's whole condensed log, its lines joined by newlines as `get_session_log`
   joins them, null when the run left none. `record` defaults to the later of the two records.

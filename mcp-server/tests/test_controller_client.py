@@ -144,6 +144,24 @@ def test_get_environment_gets_path() -> None:
     assert seen["url"] == "http://controller:8080/environments/e-1"
 
 
+def test_get_image_drift_gets_the_sub_route_and_parses_both_lists() -> None:  # KC-225
+    seen: dict = {}
+    row = {"kind": "container", "name": "python", "image": "registry:5000/tool:latest"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"stale": [row], "unchecked": []})
+
+    drift = asyncio.run(make_client(handler).get_image_drift("e-1"))
+    assert seen["method"] == "GET"
+    assert seen["url"] == "http://controller:8080/environments/e-1/image-drift"
+    assert [(image.kind, image.name, image.image) for image in drift.stale] == [
+        ("container", "python", "registry:5000/tool:latest")
+    ]
+    assert drift.unchecked == []
+
+
 def test_rename_sends_body_returns_env() -> None:
     seen: dict = {}
 

@@ -3,9 +3,9 @@
 list / get / create / delete / stop / kill / start / reset / rename / restart / repos-cleanup,
 each an MCP tool over the surface-① environment endpoints. Every tool carries the explicit ``env``
 identifier the ① route needs (CT-20 — there is no implicit "current env"). Replies follow D265
-(``docs/tool-surface.md``): ``get_environment`` returns the contracts ``Environment``,
-``list_environments`` headline rows, and every operation its own result. Reach envs **only** via
-surface ① (CT-19) — the client never dials the worker.
+(``docs/tool-surface.md``): ``get_environment`` returns the contracts ``Environment`` with the
+image drift beside it on request, ``list_environments`` headline rows, and every operation its own
+result. Reach envs **only** via surface ① (CT-19) — the client never dials the worker.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from kubecoder_contracts import (
     EnvStatus,
     EnvWait,
     EnvWaitOutcome,
+    ImageDrift,
     IssueSeverity,
     SetupStepStatus,
 )
@@ -93,6 +94,21 @@ IncludeSetupOutput = Annotated[
         "output when you need to read one. `list_environments` never carries a tail."
     ),
 ]
+IncludeImageDrift = Annotated[
+    bool,
+    Field(
+        description="Carry `imageDrift` in the reply: `{stale, unchecked}`, each a list of "
+        "`{kind, name, image}`, naming what in the pod runs the image (`kind` `container` or "
+        "`image-volume`, `name` its name there) and the image's repository and tag. `stale` holds "
+        "the images whose tag now resolves to another image than the one the running pod was "
+        "composed with; `unchecked` those whose tag the registry did not answer for, which is no "
+        "verdict either way. Both empty after a restart means the restart picked up every image "
+        "its tag points at now. An environment with no pod answers both empty, and an image the "
+        "pod was not composed with at a digest is in neither. Each call asks the registry about "
+        "every image, which takes up to about 5 seconds when it is slow and leaves every image "
+        "`unchecked` when it does not answer. Off by default, and off `imageDrift` is null."
+    ),
+]
 
 
 # --- reply shapes (D265) ------------------------------------------------------------------
@@ -108,6 +124,13 @@ class SetupHeadline(BaseModel):
 class IssueHeadline(BaseModel):
     severity: IssueSeverity
     title: str
+
+
+class EnvironmentDetail(Environment):
+    """``get_environment``'s reply: ①'s ``Environment`` whole, plus ①'s image-drift answer when the
+    caller asked for it and ``None`` when it did not."""
+
+    image_drift: ImageDrift | None
 
 
 class EnvironmentRow(BaseModel):
@@ -180,8 +203,7 @@ _WAIT_REACHED = {EnvWait.ready: WaitEnded.reached_ready, EnvWait.settled: WaitEn
 
 def _without_setup_output(env: Environment) -> Environment:
     """``env`` with every setup step's ``output_tail`` blanked, names and statuses untouched — they
-    are the failed-step signal. A copy of the same contracts ``Environment``, so the declared reply
-    shape is what ① answers."""
+    are the failed-step signal. A copy of the same contracts ``Environment``."""
     if env.setup is None:
         return env
     steps = [step.model_copy(update={"output_tail": ""}) for step in env.setup.steps]
@@ -308,16 +330,22 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
         wait: Wait = EnvWait.none,
         wait_ms: WaitMs = WAIT_MS_DEFAULT,
         include_setup_output: IncludeSetupOutput = False,
-    ) -> Environment:
+        include_image_drift: IncludeImageDrift = False,
+    ) -> EnvironmentDetail:
         """Get one environment's full current state (status, capabilities, ports, storage, …). With
         a `wait` the call is held until the environment reaches that level — the way to join an
         environment someone else brought up. Setup steps come back with their names and statuses but
         an EMPTY output tail unless `include_setup_output` is set, so reading a step's output is a
-        deliberate second call."""
+        deliberate second call. `imageDrift` is null unless `include_image_drift` is set; set, it
+        says which of the running pod's images are older than their tag, read after any wait."""
         environment = await call_controller(
             client_for(wait).get_environment(env, wait, clamp_wait_ms(wait_ms))
         )
-        return environment if include_setup_output else _without_setup_output(environment)
+        drift = (
+            await call_controller(controller.get_image_drift(env)) if include_image_drift else None
+        )
+        shown = environment if include_setup_output else _without_setup_output(environment)
+        return EnvironmentDetail(**dict(shown), image_drift=drift)
 
     @mcp.tool()
     async def create_environment(

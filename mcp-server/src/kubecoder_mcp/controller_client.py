@@ -36,6 +36,7 @@ from kubecoder_contracts import (
     FileListing,
     HeadlessCreateRequest,
     HeadlessSendRequest,
+    ImageDrift,
     ListResponse,
     MessageEvent,
     Problem,
@@ -239,6 +240,12 @@ class ControllerClient:
         params = self._wait_params(wait, wait_ms)
         resp = await self._request("GET", f"/environments/{env_id}", params=params or None)
         return Environment.model_validate(resp.json())
+
+    async def get_image_drift(self, env_id: str) -> ImageDrift:
+        """The env's live pod's digest-composed images whose tag has moved on, and those whose tag
+        the registry did not answer for. ① asks the registry on every call, under a 5s budget."""
+        resp = await self._request("GET", f"/environments/{env_id}/image-drift")
+        return ImageDrift.model_validate(resp.json())
 
     async def create_environment(
         self,

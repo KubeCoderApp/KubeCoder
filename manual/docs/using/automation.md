@@ -253,6 +253,19 @@ is visible without its output — and its `outputTail` comes back **empty**, so 
 output that was held back, not a command that printed nothing. The four operations carry the output
 of a step that failed, in `failed_setup_steps`, and of no other.
 
+**The image check comes only when you ask for it, too.** Pass `include_image_drift: true` to
+`get_environment` and the reply's `imageDrift` says which of the running pod's images are older than
+their tag. `stale` lists the images whose tag now points at another image than the one the pod was
+started with; `unchecked` lists those the registry did not answer for, which is no verdict either
+way. Each entry is `{kind, name, image}`: `kind` is `container` or `image-volume`, `name` is that
+container's or volume's name in the pod, and `image` is the repository and tag. After a
+`restart_environment` with a wait, both lists empty means the new pod runs the image each tag points
+at now, which is how a driver checks that a restart picked up a new image. An environment with no
+pod answers both empty, and an image the controller could not pin to a digest when it started the
+pod is in neither list. Each such call asks the registry about every image, which can take about
+five seconds, and leaves every image in `unchecked` when the registry does not answer. Without the
+flag, `imageDrift` is `null` and the registry is not asked.
+
 **Projects** — `.kubecoder/project.yaml`'s entry points, run remotely:
 
 | Tool | Does |

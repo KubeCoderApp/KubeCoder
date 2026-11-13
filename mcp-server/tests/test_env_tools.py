@@ -875,6 +875,122 @@ def test_get_environment_with_no_setup_status_is_unchanged() -> None:
     assert result.structuredContent["setup"] is None
 
 
+# --- the image-drift opt-in (KC-225) ---------------------------------------------------------
+
+DRIFT_BLOB = {
+    "stale": [{"kind": "container", "name": "python", "image": "registry:5000/tool:latest"}],
+    "unchecked": [{"kind": "image-volume", "name": "home-local", "image": "registry:5000/l:1"}],
+}
+
+
+def _drift_router(paths: list[str], drift: httpx.Response | None = None) -> object:
+    """① as the two reads see it: the env at `/environments/{id}`, the drift at its sub-route."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/image-drift"):
+            return drift or httpx.Response(200, json=DRIFT_BLOB)
+        return httpx.Response(200, json=env_json())
+
+    return handler
+
+
+def test_get_environment_asks_no_drift_by_default() -> None:
+    # The registry costs up to the bring-up's 5s budget per call, so the default get never asks ①
+    # for it: one read, and a null `imageDrift` the declared schema says is always there.
+    paths: list[str] = []
+    context = make_context(_drift_router(paths))
+
+    result = call_tool(context, "get_environment", {"env": "e-1"})
+
+    assert result.isError is False
+    assert paths == ["/environments/e-1"]
+    assert result.structuredContent["imageDrift"] is None
+    assert result.structuredContent["envId"] == "e-1"
+    schema = _tool_output_schema(context, "get_environment")
+    assert "imageDrift" in schema["required"]
+    assert schema["$defs"]["ImageDrift"]["properties"].keys() == {"stale", "unchecked"}
+
+
+def test_get_environment_carries_the_drift_when_asked() -> None:
+    # ①'s answer verbatim beside the environment, read after it.
+    paths: list[str] = []
+    context = make_context(_drift_router(paths))
+
+    result = call_tool(context, "get_environment", {"env": "e-1", "include_image_drift": True})
+
+    assert result.isError is False
+    assert paths == ["/environments/e-1", "/environments/e-1/image-drift"]
+    assert result.structuredContent["imageDrift"] == DRIFT_BLOB
+    assert result.structuredContent["envId"] == "e-1"
+
+
+def test_the_drift_after_a_wait_rides_the_default_client() -> None:
+    # The drift read never waits, so it rides the 15s client even when the env read held a wait on
+    # the long one — and it comes after the wait, so it reads the pod the wait reached.
+    default_paths: list[str] = []
+    wait_paths: list[str] = []
+
+    def held(request: httpx.Request) -> httpx.Response:
+        wait_paths.append(request.url.path)
+        return _held("answered")
+
+    context = make_context(_drift_router(default_paths), env_wait_handler=held)
+
+    result = call_tool(
+        context,
+        "get_environment",
+        {"env": "e-1", "wait": "settled", "include_image_drift": True},
+    )
+
+    assert result.isError is False
+    assert wait_paths == ["/environments/e-1"]
+    assert default_paths == ["/environments/e-1/image-drift"]
+    assert result.structuredContent["imageDrift"] == DRIFT_BLOB
+
+
+def test_a_refused_drift_read_is_the_tool_error() -> None:
+    # ①'s refusal of the second read surfaces as the tool's own, as the first read's would.
+    problem = httpx.Response(
+        503,
+        json={"type": "environment-unreadable", "title": "Environment unreadable", "status": 503},
+        headers={"content-type": "application/problem+json"},
+    )
+    context = make_context(_drift_router([], drift=problem))
+
+    result = call_tool(context, "get_environment", {"env": "e-1", "include_image_drift": True})
+
+    assert "environment-unreadable" in tool_error_text(result)
+
+
+def test_get_environment_keeps_the_setup_blanking_beside_the_drift() -> None:
+    # The two opt-ins are independent: the drift does not bring the setup tails with it.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/image-drift"):
+            return httpx.Response(200, json=DRIFT_BLOB)
+        return httpx.Response(200, json=env_json(setup=SETUP_BLOB))
+
+    context = make_context(handler)
+
+    result = call_tool(context, "get_environment", {"env": "e-1", "include_image_drift": True})
+
+    tails = [step["outputTail"] for step in result.structuredContent["setup"]["steps"]]
+    assert tails == ["", ""]
+    assert result.structuredContent["imageDrift"] == DRIFT_BLOB
+
+
+def test_only_get_environment_offers_the_image_drift_opt_in() -> None:
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+
+    for tool in EXPECTED_ENV_TOOLS:
+        properties = _tool_input_schema(context, tool)["properties"]
+        assert ("include_image_drift" in properties) is (tool == "get_environment"), tool
+
+    flag = _tool_input_schema(context, "get_environment")["properties"]["include_image_drift"]
+    assert flag["default"] is False
+    assert "registry" in flag["description"]
+
+
 def test_list_environments_rows_are_headlines() -> None:
     # The fleet list is the reply a long pass makes most often: each row is the headline and
     # nothing else — no pod, logs link, step list, output or issue detail, all `get_environment`'s.

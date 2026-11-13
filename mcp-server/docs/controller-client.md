@@ -12,9 +12,10 @@ client they wrap — see [timeouts](http-timeouts.md).
 ## Wire models pass through verbatim
 
 Every method returns the shared `kubecoder_contracts` model unchanged — `Environment`,
-`EnvironmentListResponse`, `RepoCleanupResult`, `ProjectCommandResult`, `SessionListResponse`, … A
-list route's envelope is returned as the envelope, never unwrapped to its items: the client does no
-remodelling on the way in, and shaping a reply is the tool's job ([tool surface](tool-surface.md)).
+`EnvironmentListResponse`, `ImageDrift`, `RepoCleanupResult`, `ProjectCommandResult`,
+`SessionListResponse`, … A list route's envelope is returned as the envelope, never unwrapped to
+its items: the client does no remodelling on the way in, and shaping a reply is the tool's job
+([tool surface](tool-surface.md)).
 Create, start, reset and restart return `EnvOpReply` — ①'s `Environment` beside the
 `KubeCoder-Wait` value a held call answers with, `None` on a call that did not wait. A held reply
 without the header raises; nothing reads a default in its place. The file routes answer outside a
@@ -74,7 +75,7 @@ It must ride the dedicated streaming client. [Timeouts](http-timeouts.md) explai
 
 The bot has a file of the same name and shape. They are deliberately **separate**: the adapter must
 not import `kubecoder_bot` ([adapter shape](adapter-shape.md)), and its client carries nine session
-methods, two project methods, five file methods and five timer-family methods (list, get, create,
-the run log's read and `run_prompt`) the bot has no use for.
+methods, two project methods, five file methods, five timer-family methods (list, get, create,
+the run log's read and `run_prompt`) and the image-drift read the bot has no use for.
 When ① changes in a way both consumers see, both files change; that duplication is the price of two
 independently evolving north clients, and it is smaller than a shared package neither owns.
