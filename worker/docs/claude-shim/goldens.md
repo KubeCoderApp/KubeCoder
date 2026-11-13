@@ -182,8 +182,8 @@ connectors on, and carry their inventory under synthetic names: `claude.ai conne
 connector's display name and `mcp__claude_ai_connector_<NN>__tool_<NNNN>` for each tool name it
 contributes, as `provenance.json`'s `syntheticValues.connector` records. `goldens_redaction_test.go`
 checks the committed bytes again, apart from the script: a connector prefix there may continue only
-as one of those synthetic names, and a blanked payload may hold nothing but zeros, its `type` fields
-aside.
+as one of those synthetic names, and a blanked payload may hold nothing but zeros, each `type`
+holding a string aside.
 
 ## What the captures turned out to hold
 

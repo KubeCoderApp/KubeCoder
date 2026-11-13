@@ -32,14 +32,15 @@ var connectorSynthetics = []struct {
 	{"claude.ai ", regexp.MustCompile(`^connector [0-9]{2}([^A-Za-z0-9]|$)`)},
 }
 
-// liveValues returns every value under node other than its type's zero, `type` fields aside: what a
-// blanked payload must no longer hold.
+// liveValues returns every value under node other than its type's zero, each `type` holding a string
+// aside: what a blanked payload must no longer hold. A tool schema's property named `type` holds an
+// object, which is payload like any other.
 func liveValues(node any) []any {
 	var live []any
 	switch node := node.(type) {
 	case map[string]any:
 		for key, value := range node {
-			if key != "type" {
+			if _, names := value.(string); key != "type" || !names {
 				live = append(live, liveValues(value)...)
 			}
 		}
@@ -159,6 +160,8 @@ func TestAccountContentCatchesWhatARedactionMisses(t *testing.T) {
 			`{"type":"attachment","attachment":{"type":"session_context","context":{"orgId":12345}}}`, true},
 		{"a flag in a prompt_snapshot",
 			`{"type":"attachment","attachment":{"type":"prompt_snapshot","tools":[{"strict":true}]}}`, true},
+		{"a tool schema's property named type in a prompt_snapshot",
+			`{"type":"attachment","attachment":{"type":"prompt_snapshot","tools":[{"input_schema":{"type":"","properties":{"type":{"description":"What kind of feedback this is.","type":"string"}}}}]}}`, true},
 		{"prose rendered from an instructions attachment",
 			`{"type":"attachment","attachment":{"type":"instructions","files":[]},"rendered":[{"content":"policy"}]}`, true},
 		{"the messages a request snapshot records",
