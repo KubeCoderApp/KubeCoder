@@ -13,8 +13,10 @@ import (
 // binary each one came from in goldens/provenance.json — per capture, so the record says which
 // binary each golden answers for. The shim emits their bodies rather than authored ones, so the
 // worker's readers see the real binary's shapes. The turn-accounting streams other than
-// headless_task, which the shim scripts as `!task`, are the exception it does not script: they are
-// evidence about where a turn's terminal result falls, read through Golden below. The PreToolUse
+// headless_task, which the shim scripts as `!task`, are the exception it does not script, and so are
+// the captures of a message written into a running turn and the transcript beside one: they are
+// evidence about where a turn's terminal result falls and how the binary takes such a message in,
+// read through Golden below. The PreToolUse
 // payloads are not emitted either — the shim runs no tool — and are what the write-scope hook's
 // tests decide over (internal/sandbox).
 // capture.sh and provenance.json are the record, not inputs, and are not embedded.
@@ -25,7 +27,9 @@ import (
 //go:embed goldens/headless_wakeup.jsonl
 //go:embed goldens/headless_nudge_taskstop.jsonl goldens/headless_nudge_waiting.jsonl
 //go:embed goldens/headless_subagents_resumed.jsonl
+//go:embed goldens/headless_message_absorbed.jsonl goldens/headless_message_late.jsonl
 //go:embed goldens/transcript_headless.jsonl goldens/transcript_interactive.jsonl
+//go:embed goldens/transcript_message_absorbed.jsonl
 //go:embed goldens/status_interactive.json
 //go:embed goldens/hook_session_start_startup.json goldens/hook_session_start_resume.json
 //go:embed goldens/hook_user_prompt_submit.json goldens/hook_stop.json
@@ -37,27 +41,30 @@ var goldenFS embed.FS
 // agreement tests parse the raw capture and the shim's own output with the same parser and compare
 // what each derives — the import direction stays one-way, from them to here.
 const (
-	GoldenHeadlessSuccess          = "headless_success.jsonl"
-	GoldenHeadlessError            = "headless_error.jsonl"
-	GoldenHeadlessTask             = "headless_task.jsonl"
-	GoldenHeadlessTaskMidTurn      = "headless_task_midturn.jsonl"
-	GoldenHeadlessSubagents        = "headless_subagents.jsonl"
-	GoldenHeadlessTaskMoved        = "headless_task_moved.jsonl"
-	GoldenHeadlessTaskAbsorbed     = "headless_task_absorbed.jsonl"
-	GoldenHeadlessWakeup           = "headless_wakeup.jsonl"
-	GoldenHeadlessNudgeTaskStop    = "headless_nudge_taskstop.jsonl"
-	GoldenHeadlessNudgeWaiting     = "headless_nudge_waiting.jsonl"
-	GoldenHeadlessSubagentsResumed = "headless_subagents_resumed.jsonl"
-	GoldenTranscriptHeadless       = "transcript_headless.jsonl"
-	GoldenTranscriptInteractive    = "transcript_interactive.jsonl"
-	GoldenStatusInteractive        = "status_interactive.json"
-	GoldenHookSessionStartStartup  = "hook_session_start_startup.json"
-	GoldenHookSessionStartResume   = "hook_session_start_resume.json"
-	GoldenHookUserPromptSubmit     = "hook_user_prompt_submit.json"
-	GoldenHookStop                 = "hook_stop.json"
-	GoldenHookPreToolUseWrite      = "hook_pre_tool_use_write.json"
-	GoldenHookPreToolUseEdit       = "hook_pre_tool_use_edit.json"
-	GoldenHookPreToolUseNotebook   = "hook_pre_tool_use_notebook_edit.json"
+	GoldenHeadlessSuccess           = "headless_success.jsonl"
+	GoldenHeadlessError             = "headless_error.jsonl"
+	GoldenHeadlessTask              = "headless_task.jsonl"
+	GoldenHeadlessTaskMidTurn       = "headless_task_midturn.jsonl"
+	GoldenHeadlessSubagents         = "headless_subagents.jsonl"
+	GoldenHeadlessTaskMoved         = "headless_task_moved.jsonl"
+	GoldenHeadlessTaskAbsorbed      = "headless_task_absorbed.jsonl"
+	GoldenHeadlessWakeup            = "headless_wakeup.jsonl"
+	GoldenHeadlessNudgeTaskStop     = "headless_nudge_taskstop.jsonl"
+	GoldenHeadlessNudgeWaiting      = "headless_nudge_waiting.jsonl"
+	GoldenHeadlessSubagentsResumed  = "headless_subagents_resumed.jsonl"
+	GoldenHeadlessMessageAbsorbed   = "headless_message_absorbed.jsonl"
+	GoldenHeadlessMessageLate       = "headless_message_late.jsonl"
+	GoldenTranscriptHeadless        = "transcript_headless.jsonl"
+	GoldenTranscriptInteractive     = "transcript_interactive.jsonl"
+	GoldenTranscriptMessageAbsorbed = "transcript_message_absorbed.jsonl"
+	GoldenStatusInteractive         = "status_interactive.json"
+	GoldenHookSessionStartStartup   = "hook_session_start_startup.json"
+	GoldenHookSessionStartResume    = "hook_session_start_resume.json"
+	GoldenHookUserPromptSubmit      = "hook_user_prompt_submit.json"
+	GoldenHookStop                  = "hook_stop.json"
+	GoldenHookPreToolUseWrite       = "hook_pre_tool_use_write.json"
+	GoldenHookPreToolUseEdit        = "hook_pre_tool_use_edit.json"
+	GoldenHookPreToolUseNotebook    = "hook_pre_tool_use_notebook_edit.json"
 )
 
 // Golden returns one capture's bytes, by file name.

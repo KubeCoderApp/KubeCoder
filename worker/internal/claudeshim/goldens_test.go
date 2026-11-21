@@ -499,3 +499,105 @@ func sessionToolCalls(t *testing.T, name string) (map[string]toolCall, map[strin
 	}
 	return calls, results
 }
+
+// The captures of a marked message record how the binary took it in: into the running turn as its
+// user's own, or, once no tool result was left in the turn, in a turn of its own. Stdout says nothing
+// about a written message, so the absorbed capture's transcript is held to its record of it as well.
+// goldens/capture.sh refuses a run that took the message in otherwise; this holds the same of the
+// committed bytes.
+
+// capturedMessage is the marked message capture.sh's drive.py writes into the running turn, and
+// capturedMarker the word it asks the reply to carry.
+const (
+	capturedMessage = "Please also include the word BANANA in your final reply."
+	capturedMarker  = "BANANA"
+)
+
+// onlyToolResults reports whether a user record carries tool results and nothing else.
+func onlyToolResults(record map[string]any) bool {
+	blocks := messageBlocks(record)
+	for _, block := range blocks {
+		if typed, ok := block.(map[string]any); !ok || recordString(typed, "type") != "tool_result" {
+			return false
+		}
+	}
+	return len(blocks) > 0
+}
+
+// TestCapturedMessageStreamsHoldTheirShape asserts each marked-message capture still shows the
+// message taken in the way the scenario that took it exists to record.
+func TestCapturedMessageStreamsHoldTheirShape(t *testing.T) {
+	t.Run("a marked message written during a tool call is taken into the running turn", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessMessageAbsorbed)
+		if len(shape.results) != 1 {
+			t.Errorf("%d results: the CLI ran a turn of its own for the message", len(shape.results))
+		}
+		first := shape.results[0]
+		if len(between(shape.toolUses, "Bash", -1, first)) == 0 {
+			t.Error("no Bash call inside the turn: no tool result for the running turn to take the message in at")
+		}
+		if !strings.Contains(shape.texts[first], capturedMarker) {
+			t.Errorf("the turn's reply %q carries no %s: the model did not act on the message", shape.texts[first], capturedMarker)
+		}
+
+		stream, err := goldenRecords(GoldenHeadlessMessageAbsorbed)
+		if err != nil {
+			t.Fatalf("reading golden %s: %v", GoldenHeadlessMessageAbsorbed, err)
+		}
+		for at, record := range stream {
+			if recordString(record, "type") == "user" && recordString(record, "parent_tool_use_id") == "" && !onlyToolResults(record) {
+				t.Errorf("line %d is a user record that is no tool result: the stream echoed a written message", at)
+			}
+		}
+
+		transcript, err := goldenRecords(GoldenTranscriptMessageAbsorbed)
+		if err != nil {
+			t.Fatalf("reading golden %s: %v", GoldenTranscriptMessageAbsorbed, err)
+		}
+		sessionID := recordString(stream[0], "session_id")
+		var queued, removed bool
+		for _, record := range transcript {
+			if got := recordString(record, "sessionId"); got != "" && got != sessionID {
+				t.Fatalf("a transcript record names session %s, the stream's is %s: the transcript is another run's", got, sessionID)
+			}
+			switch recordString(record, "type") {
+			case "attachment":
+				attachment, _ := record["attachment"].(map[string]any)
+				if recordString(attachment, "type") != "queued_command" || recordString(attachment, "prompt") != capturedMessage {
+					continue
+				}
+				origin, _ := attachment["origin"].(map[string]any)
+				queued = queued || (recordString(origin, "kind") == "human" && recordBool(attachment, "humanTurn"))
+			case "queue-operation":
+				removed = removed || (recordString(record, "operation") == "remove" &&
+					recordString(record, "reason") == "absorbed_mid_turn" && recordString(record, "content") == capturedMessage)
+			}
+		}
+		if !queued {
+			t.Error("no queued_command of the message with origin human and humanTurn true: the binary did not take it in as its user's own")
+		}
+		if !removed {
+			t.Error("the message is never removed from the queue as absorbed_mid_turn: the running turn did not take it in")
+		}
+	})
+
+	t.Run("a marked message too late for the turn gets a turn of its own", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessMessageLate)
+		requireSecondTurn(t, GoldenHeadlessMessageLate, shape)
+		first, second := shape.results[0], shape.results[1]
+		for _, call := range shape.toolUses {
+			if call.at < first {
+				t.Errorf("a %s call inside the turn: its result could have taken the message in", call.label)
+			}
+		}
+		if len(after(before(shape.inits, second), first)) == 0 {
+			t.Error("no system/init between the turn's result and the next: the message got no turn of its own")
+		}
+		if strings.Contains(shape.texts[first], capturedMarker) {
+			t.Errorf("the turn's own reply carries %s: the message joined the running turn", capturedMarker)
+		}
+		if !strings.Contains(shape.texts[second], capturedMarker) {
+			t.Errorf("the message's turn replies %q, without %s: the model did not act on it", shape.texts[second], capturedMarker)
+		}
+	})
+}

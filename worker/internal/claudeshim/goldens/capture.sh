@@ -43,10 +43,13 @@ REFUSAL_SETTINGS='{"crossSessionInbound":"refuse","permissions":{"deny":["ListAg
 # launch refuse or misreport itself. CLAUDECODE and CLAUDE_CODE_CHILD_SESSION are the two that
 # decide it; the rest are stripped so the capture reflects a fresh top-level session rather than
 # this one, and ENABLE_CLAUDEAI_MCP_SERVERS so no remote MCP server is dialled during a turn.
+# KUBECODER_SESSION_NAME is stripped because with it set the managed SessionStart hook re-points the
+# calling session's worker registry entry at the capture's transcript (KC-230).
 nestingUnset=(
   -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT
   -u CLAUDE_CODE_AGENT -u CLAUDE_CODE_EXECPATH -u CLAUDE_CODE_MESSAGING_SOCKET
   -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_PID -u CLAUDE_EFFORT -u ENABLE_CLAUDEAI_MCP_SERVERS
+  -u KUBECODER_SESSION_NAME
 )
 
 log() { printf '== %s\n' "$*" >&2; }
@@ -54,7 +57,7 @@ die() { printf 'capture.sh: %s\n' "$*" >&2; exit 1; }
 
 # One scenario per run of the binary that yields goldens, save `hooks`, which runs it twice.
 SCENARIOS=(success error task task_midturn subagents task_moved task_absorbed wakeup nudge_taskstop
-  nudge_waiting subagents_resumed hooks pre_tool_use interactive)
+  nudge_waiting subagents_resumed message_absorbed message_late hooks pre_tool_use interactive)
 SELECTED=("$@")
 for scenario in "${SELECTED[@]}"; do
   [[ " ${SCENARIOS[*]} " == *" $scenario "* ]] || die "no scenario '$scenario'; one of: ${SCENARIOS[*]}"
@@ -146,13 +149,21 @@ driveClaude() {
 # a delivery turn the CLI owes to have started. Only then does it close stdin. Mode `nudge` also
 # writes the nudge the worker sends a session whose turn ended with tasks still running, as a second
 # envelope, once a result has left tasks running and NUDGE_QUIET seconds have passed with no line.
-# It names each running task by its task_id and description, both from task_started.
+# It names each running task by its task_id and description, both from task_started. Modes `absorb`
+# and `late` write a second envelope too, MESSAGE marked as the user's own: `absorb` MARK_DELAY
+# seconds into the model's first tool call, `late` that far into the first reply text it streams.
+# Each envelope's position in the stream — the number of lines read before it was written — lands in
+# <name>.writes, which assertShape reads.
 cat > "$CAPTURE_ROOT/drive.py" <<'PY'
 import json, os, queue, subprocess, sys, threading, time
 
 raw, name, mode, minResults, prompt = sys.argv[1:6]
 argv, minResults = sys.argv[6:], int(minResults)
 NUDGE_QUIET, LINGER, DEADLINE, EXIT_GRACE = 10, 20, 360, 60
+MARK_DELAY = {"absorb": 3, "late": 1.5}
+# A user message sent into a running turn, its envelope marked origin kind human beside type and
+# message: assertShape holds the transcript to the binary taking it in as its user's own.
+MESSAGE ="Please also include the word BANANA in your final reply."
 NUDGE = ("[KubeCoder worker] Your turn ended while background tasks are still running: %s. This headless "
          "session cannot report your answer until they exit. If you no longer need a task, stop it with "
          "the TaskStop tool. If you are deliberately waiting on it, reply WAITING and end your turn.")
@@ -171,26 +182,43 @@ def pump():  # on a thread, so a line already read into a buffer never reads as 
 
 threading.Thread(target=pump, daemon=True).start()
 
-sent = []
+sent, writes = [], []
+out = open(path(".jsonl"), "w")
+running, results, nudged, recorded = {}, 0, False, 0
+markAt, marked = None, False  # when MESSAGE is due, once its trigger is seen, and whether it went
+begun = last = time.monotonic()
 
-def send(text):  # the shape and key order of capture.sh's envelope()
-    envelope = json.dumps({"type": "user", "message": {"role": "user", "content": text}},
-                          sort_keys=True, separators=(",", ":"))
+def send(text, origin=None):  # the shape and key order of capture.sh's envelope(), plus a mark
+    body = {"type": "user", "message": {"role": "user", "content": text}}
+    if origin:
+        body["origin"] = origin
+    envelope = json.dumps(body, sort_keys=True, separators=(",", ":"))
     sent.append(envelope)
+    writes.append({"line": recorded, "envelope": envelope})
     proc.stdin.write(envelope + "\n")
     proc.stdin.flush()
 
-out = open(path(".jsonl"), "w")
-running, results, nudged = {}, 0, False
-begun = last = time.monotonic()
+def armsMessage(event):  # the line MESSAGE's write is timed from: the main thread's own
+    if event.get("parent_tool_use_id") is not None:
+        return False
+    if mode == "absorb" and event.get("type") == "assistant":
+        return any(isinstance(block, dict) and block.get("type") == "tool_use"
+                   for block in (event.get("message") or {}).get("content") or [])
+    if mode == "late" and event.get("type") == "stream_event":
+        inner = event.get("event") or {}
+        return inner.get("type") == "content_block_delta" and (inner.get("delta") or {}).get("type") == "text_delta"
+    return False
 
 def record(line):
-    global results, last
+    global results, last, recorded, markAt
     out.write(line)
     out.flush()
+    recorded += 1
     last = time.monotonic()
     event = json.loads(line)
     kind, subtype = event.get("type"), event.get("subtype")
+    if markAt is None and armsMessage(event):
+        markAt = last + MARK_DELAY[mode]
     if kind == "result":
         results += 1
     elif kind == "system" and subtype == "task_started":
@@ -203,6 +231,9 @@ while True:
     if time.monotonic() - begun > DEADLINE:
         proc.kill()
         sys.exit("%s: not settled %ds in" % (name, DEADLINE))
+    if markAt is not None and not marked and time.monotonic() >= markAt:
+        marked = True
+        send(MESSAGE, {"kind": "human"})
     try:
         line = lines.get(timeout=1)
     except queue.Empty:
@@ -216,7 +247,8 @@ while True:
     if mode == "nudge" and not nudged and results and running and quiet >= NUDGE_QUIET:
         nudged = True
         send(NUDGE % ", ".join("`%s` (`%s`)" % task for task in running.items()))
-    elif results >= minResults and not running and quiet >= LINGER and (nudged or mode != "nudge"):
+    elif (results >= minResults and not running and quiet >= LINGER and (nudged or mode != "nudge")
+          and (marked or mode not in MARK_DELAY)):
         break
 
 proc.stdin.close()
@@ -230,6 +262,7 @@ except (queue.Empty, subprocess.TimeoutExpired):
 open(path(".status"), "w").write(str(status))
 open(path(".argv"), "w").write("".join(arg + "\n" for arg in argv[1:]))
 open(path(".stdin"), "w").write("\n".join(sent) + "\n")
+json.dump(writes, open(path(".writes"), "w"))
 PY
 
 transcriptOf() {  # <session-id> -> path of the transcript that session wrote
@@ -246,18 +279,21 @@ for line in open(sys.argv[1]):
 PY
 }
 
-# assertShape <mode> <stream> — the ordering guard for a capture whose shape is a model decision.
+# assertShape <mode> <stream> [<transcript>] — the ordering guard for a capture whose shape is a
+# model decision.
 # Each turn-accounting capture records one sequence and holds nothing without it: a run in which the
 # model answered inline, waited for the task when it was told not to, dispatched fewer sub-agents
 # than asked, or answered the nudge the other way would otherwise overwrite the golden with a stream
-# that no longer shows what it exists to show, and report success. goldens_test.go asserts the same
-# of the committed bytes.
+# that no longer shows what it exists to show, and report success. A marked message's capture is
+# also held to the transcript the run wrote, the one record of how the binary took the message in.
+# goldens_test.go asserts the same of the committed bytes.
 assertShape() {
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$@" <<'PY'
 import json, sys
 
 mode, path = sys.argv[1], sys.argv[2]
 events = [json.loads(line) for line in open(path) if line.strip()]
+transcript = [json.loads(line) for line in open(sys.argv[3]) if line.strip()] if len(sys.argv) > 3 else []
 results = [i for i, e in enumerate(events) if e.get("type") == "result"]
 if not results:
     raise SystemExit("%s: the turn emitted no result at all" % path)
@@ -307,6 +343,36 @@ def notifiedAfter(tid, at, status=None):
 def resultAfter(at, why):
     if not [r for r in results if r > at]:
         fail(why)
+
+MARKER = "BANANA"  # the word drive.py's MESSAGE asks the reply to carry
+
+def markedWrite():
+    # Where drive.py wrote its marked envelope — the number of stream lines read before it — and the
+    # message it carried.
+    for write in json.load(open(path[:-len(".jsonl")] + ".writes")):
+        envelope = json.loads(write["envelope"])
+        if envelope.get("origin"):
+            return write["line"], envelope["message"]["content"]
+    fail("drive.py wrote no marked message")
+
+def mainThreadCalls():  # (event index, tool_use_id) of each tool call the session itself made
+    return [(i, block.get("id")) for i, e in enumerate(events)
+            if e.get("type") == "assistant" and e.get("parent_tool_use_id") is None
+            for block in (e.get("message") or {}).get("content") or []
+            if isinstance(block, dict) and block.get("type") == "tool_use"]
+
+def mainThreadResults():  # tool_use_id -> event index of the tool result answering it
+    return {block.get("tool_use_id"): i for i, e in enumerate(events)
+            if e.get("type") == "user" and e.get("parent_tool_use_id") is None
+            for block in (e.get("message") or {}).get("content") or []
+            if isinstance(block, dict) and block.get("type") == "tool_result"}
+
+def replyOf(at):
+    return events[at].get("result") or ""
+
+def carrying(kind, text):  # (index, record) of the transcript's records of one type carrying the message
+    return [(i, r) for i, r in enumerate(transcript)
+            if r.get("type") == kind and text in json.dumps(r, ensure_ascii=False)]
 
 if mode == "task":
     # The completion outlives the turn: the model ended its turn to wait for it, so task_started and
@@ -437,6 +503,56 @@ elif mode == "subagents_resumed":
         if not [r for r in results if resumedAt < r < again[0]]:
             fail("no result between %s's resume and its completion, so the model waited for it" % name)
         resultAfter(again[0], "no result after %s's resumed completion, so the CLI ran no delivery turn for it" % name)
+
+elif mode == "message_absorbed":
+    # A marked message written while the model is inside a tool call: the running turn takes it in
+    # as its user's own, acts on it in its one result, and runs no turn of its own for it. Stdout
+    # carries nothing of the message, so the transcript is what shows how it was taken in.
+    at, text = markedWrite()
+    answered = mainThreadResults()
+    if not [i for i, use in mainThreadCalls() if i < at <= answered.get(use, len(events))]:
+        fail("the message was not written while a tool call ran")
+    if len(results) != 1:
+        fail("%d results, so the CLI ran a turn of its own for the message rather than taking it into the running turn" % len(results))
+    if MARKER not in replyOf(first):
+        fail("the turn's reply carries no %s, so the model did not act on the message" % MARKER)
+    if [i for i, e in enumerate(events) if e.get("type") == "user" and e.get("parent_tool_use_id") is None
+            and not [b for b in (e.get("message") or {}).get("content") or []
+                     if isinstance(b, dict) and b.get("type") == "tool_result"]]:
+        fail("a user line on stdout that is no tool result, so the stream echoed the message")
+    queued = [r["attachment"] for _, r in carrying("attachment", text)
+              if (r.get("attachment") or {}).get("type") == "queued_command"]
+    if not queued:
+        fail("the transcript holds no queued_command attachment for the message, so the running turn did not take it in")
+    if not [a for a in queued if a.get("origin") == {"kind": "human"} and a.get("humanTurn") is True]:
+        fail("the message's queued_command carries no human origin and humanTurn, so the binary did not take it in as its user's own")
+    if not [r for _, r in carrying("queue-operation", text)
+            if r.get("operation") == "remove" and r.get("reason") == "absorbed_mid_turn"]:
+        fail("the transcript never removes the message from the queue as absorbed_mid_turn")
+
+elif mode == "message_late":
+    # A marked message written while the model streams a reply, with no tool result left in the turn
+    # to take it in at: the turn ends on its result, the CLI opens a turn of the message's own on
+    # system/init at once, and that turn's result acts on it.
+    at, text = markedWrite()
+    if at > first:
+        fail("the message was written after the turn's result, so it did not arrive while the turn ran")
+    if [i for i in mainThreadResults().values() if at <= i < first]:
+        fail("a tool result followed the message inside the turn, so the turn could take it in")
+    needSecondTurn()
+    if not [i for i, _ in systemEvents("init") if first < i < results[1]]:
+        fail("no system/init between the turn's result and the next, so the message got no turn of its own")
+    if MARKER in replyOf(first):
+        fail("the turn's own reply carries %s, so the message joined the running turn" % MARKER)
+    if MARKER not in replyOf(results[1]):
+        fail("the message's turn replies without %s, so the model did not act on it" % MARKER)
+    enqueued = [i for i, r in carrying("queue-operation", text) if r.get("operation") == "enqueue"]
+    dequeued = [i for i, r in enumerate(transcript)
+                if r.get("type") == "queue-operation" and r.get("operation") == "dequeue"]
+    if not enqueued or not [i for i in dequeued if i > enqueued[0]]:
+        fail("the transcript never dequeues the message for a turn of its own")
+    if not [r for _, r in carrying("user", text) if r.get("origin") == {"kind": "human"}]:
+        fail("the transcript holds no user record of the message with a human origin")
 
 else:
     raise SystemExit("assertShape: unknown mode %s" % mode)
@@ -574,7 +690,38 @@ if wanted subagents_resumed; then
   assertShape subagents_resumed "$RAW/subagents_resumed.jsonl"
 fi
 
-# ---------------------------------------------------------------- 12. the hooks' stdin JSON
+# ---------------------------------------------------------------- 12. the message taken into the running turn
+# A user message marked as the user's own, written while the model is inside the first of two Bash
+# calls it makes one after the other. The running turn takes it in at that call's result and the
+# model acts on it in the turn's one reply. Stdout says nothing about a written message, so the
+# transcript the run wrote is captured beside the stream: it alone shows the message taken in as the
+# user's own.
+if wanted message_absorbed; then
+  driveClaude message_absorbed absorb 1 \
+    "Run two Bash tool calls one after the other, never in parallel, never combined and neither in the background. The first with exactly: python3 -c 'import time; time.sleep(10)'; echo one. Once it returns, the second with exactly: python3 -c 'import time; time.sleep(10)'; echo two. When both have returned, reply with the word DONE." \
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
+  ABSORBED_SID="$(sessionIdOf "$RAW/message_absorbed.jsonl")"
+  [ -n "$ABSORBED_SID" ] || die "the message_absorbed turn emitted no session_id"
+  cp "$(transcriptOf "$ABSORBED_SID")" "$RAW/message_absorbed.transcript.jsonl"
+  assertShape message_absorbed "$RAW/message_absorbed.jsonl" "$RAW/message_absorbed.transcript.jsonl"
+fi
+
+# ---------------------------------------------------------------- 13. the message too late for the turn
+# The same marked message, written while the model streams a reply it makes no tool call in, so the
+# turn has no tool result left to take it in at. The turn ends on its result, the CLI opens a turn of
+# the message's own on system/init at once, and that turn's result acts on it. The run's transcript
+# is read by assertShape and not kept.
+if wanted message_late; then
+  driveClaude message_late late 2 \
+    "Without using any tool, write a story of about 400 words about a lighthouse keeper, then end your turn." \
+    "${HEADLESS_ARGV[@]}" --model haiku --settings "$REFUSAL_SETTINGS"
+  LATE_SID="$(sessionIdOf "$RAW/message_late.jsonl")"
+  [ -n "$LATE_SID" ] || die "the message_late turn emitted no session_id"
+  cp "$(transcriptOf "$LATE_SID")" "$RAW/message_late.transcript.jsonl"
+  assertShape message_late "$RAW/message_late.jsonl" "$RAW/message_late.transcript.jsonl"
+fi
+
+# ---------------------------------------------------------------- 14. the hooks' stdin JSON
 # A capture hook registered through --settings fires BESIDE the managed registrations rather than
 # replacing them (`hooks` is a list-type key whose scopes merge additively), so one run yields the
 # stdin shape of all three events the worker registers. --settings carries the hook file here
@@ -606,7 +753,7 @@ PY
   mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_resume.json"
 fi
 
-# ---------------------------------------------------------------- 13. the PreToolUse hook's stdin JSON
+# ---------------------------------------------------------------- 15. the PreToolUse hook's stdin JSON
 # The write-scope hook registered as a boxed headless turn carries it (worker/internal/headless/
 # sandbox.go, boxSettings): in the one --settings value, beside the refusal, a PreToolUse group matched
 # on the file tools. Its command here is a capture hook that lets every call through and files each
@@ -642,7 +789,7 @@ PY
   done
 fi
 
-# ---------------------------------------------------------------- 14. the interactive session
+# ---------------------------------------------------------------- 16. the interactive session
 # A throwaway session on a private tmux server: the per-process status file exists only while the
 # process is alive (the binary removes it at exit), so it is copied out while the session idles, and
 # the transcript after one turn has landed. KUBECODER_SESSION_NAME is deliberately NOT exported: it
@@ -680,7 +827,7 @@ if wanted interactive; then
   env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
 fi
 
-# ---------------------------------------------------------------- 15. scrub, write, verify
+# ---------------------------------------------------------------- 17. scrub, write, verify
 log "scrubbing into $GOLDENS_DIR"
 python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" "$HOME" "$CAPTURE_HOME" \
   "${SELECTED[*]}" <<'PY'
@@ -715,6 +862,9 @@ GROUPS = [
     ("14", "pre_tool_use", [("hook_PreToolUse_Write.json", "hook_pre_tool_use_write.json"),
                             ("hook_PreToolUse_Edit.json", "hook_pre_tool_use_edit.json"),
                             ("hook_PreToolUse_NotebookEdit.json", "hook_pre_tool_use_notebook_edit.json")]),
+    ("15", "message_absorbed", [("message_absorbed.jsonl", "headless_message_absorbed.jsonl"),
+                                ("message_absorbed.transcript.jsonl", "transcript_message_absorbed.jsonl")]),
+    ("16", "message_late", [("message_late.jsonl", "headless_message_late.jsonl")]),
 ]
 GROUPS = [(group, files) for group, scenario, files in GROUPS if not selected or scenario in selected]
 
@@ -1007,6 +1157,12 @@ captures = [
      "A moved Bash call still running at the turn's result; after 10 s of silence the worker's nudge is written as a second envelope, the model replies WAITING, and the kept task completes into a delivery turn."),
     ("headless_subagents_resumed.jsonl", "subagents_resumed",
      "Two background Agent sub-agents, each notified and then resumed through SendMessage, one addressed by its agentId and one by its name, the model ending its turn with the resumed agents running; each completes again into a delivery turn. Agent teams enabled, which is what gives the Agent tool its name parameter. Stdin held open until the run settled."),
+    ("headless_message_absorbed.jsonl", "message_absorbed",
+     "A user message marked origin kind human, written as a second envelope 3 s into the first of two sequential Bash calls: the running turn takes it in and acts on it in its one result. Stdout carries nothing of the message. Stdin held open until the run settled."),
+    ("transcript_message_absorbed.jsonl", "message_absorbed",
+     "The transcript that same run wrote: the message enqueued, taken in as a queued_command attachment with origin human and humanTurn true, and removed from the queue as absorbed_mid_turn."),
+    ("headless_message_late.jsonl", "message_late",
+     "The same marked message, written 1.5 s into a reply the model streams with no tool call: the turn ends on its result, a turn of the message's own opens on system/init at once and acts on it in a second result. Stdin held open until the run settled."),
     ("hook_session_start_startup.json", "hooks", "SessionStart hook stdin, source=startup."),
     ("hook_user_prompt_submit.json", "hooks", "UserPromptSubmit hook stdin."),
     ("hook_stop.json", "hooks", "Stop hook stdin."),
