@@ -27,10 +27,11 @@ const IdleTTL = time.Hour
 const reapInterval = time.Minute
 
 // deliveryQuietWindow bounds ONE ambiguous end and nothing else: the stream has gone silent since a
-// `result` with no turn opened after it, no task is still running, and the CLI still owes a
-// completion it never delivered (turnTracker.awaitingDelivery). It is not a turn timeout — a turn
-// with work outstanding is never resolved by it, and a turn that owes nothing resolves on its result.
-// The margin is read off the captures, where the whole delivery turn measures 1.8-8.6 s.
+// `result` with no turn opened after it, no task is still running, and a `result` is still owed — for
+// a completion the CLI never delivered, or for a message the running turn took in, whose charge no
+// result pays (turnTracker.awaitingDelivery). It is not a turn timeout — a turn with work outstanding
+// is never resolved by it, and a turn that owes nothing resolves on its result. The margin is read
+// off the captures, where the whole delivery turn measures 1.8-8.6 s.
 const deliveryQuietWindow = 30 * time.Second
 
 // ErrUnknownSession is returned for an unknown (or non-headless) name; the HTTP layer maps it to 404.

@@ -635,7 +635,8 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
             Field(
                 description="Add the text to a `busy` session's turn in flight, as its user's own "
                 "words, instead of erroring (`session-busy`). That turn's reply then answers it "
-                "too, arriving about 30 s after the session's last output. It still errors "
+                "too; when the running turn takes the text in, the reply arrives about 30 s after "
+                "the session's last output. It still errors "
                 "(`session-busy`) while that turn is ending or being interrupted. An `idle` or "
                 "`error` session starts a turn either way. Default false ⇒ a busy session refuses "
                 "the send."

@@ -200,9 +200,10 @@ func toolResultID(obj map[string]any) string {
 }
 
 // awaitingDelivery reports the one ambiguous end a turn can reach: a `result` has landed and no turn
-// has opened since, nothing is still running, and the CLI still owes a completion it has not
-// delivered. Every other hold has live work behind it — a task still running heartbeats
-// `task_progress` into this stream — so this is the only state the engine's quiet window may resolve.
+// has opened since, nothing is still running, and a `result` is still owed — for a completion the CLI
+// has not delivered, or for a message the running turn took in, which no result pays. Every other
+// hold has live work behind it — a task still running heartbeats `task_progress` into this stream —
+// so this is the only state the engine's quiet window may resolve.
 func (t *turnTracker) awaitingDelivery() bool {
 	return t.betweenTurns && t.owed > 0 && len(t.pending) == 0
 }
