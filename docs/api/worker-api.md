@@ -479,9 +479,10 @@ A send to a `busy` session depends on `midTurn`:
   its text joined to the first's. When `claude` takes a message into the running turn, that
   `result` arrives about 30 s after `claude`'s last one. Once the turn has decided it is over — on
   its terminal `result`, after that wait, or on its process's exit — and while `status` is still
-  `busy`, an opted-in send is `409 session-busy`. A turn that ends on an errored `result` or on its
-  process's exit, a crash or an interrupt, reports that end in its `result` (`isError`, or
-  `interrupted` after an interrupt), and a message accepted and not yet written is not delivered.
+  `busy`, an opted-in send is `409 session-busy`. A turn that ends on a failed spawn of its
+  `claude`, on an errored `result` or on its process's exit, a crash or an interrupt, reports that
+  end in its `result` (`isError`, or `interrupted` after an interrupt), and a message accepted and
+  not yet written is not delivered.
 
 Either send to an `interrupting` session is `409 session-busy`.
 
