@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 from kubecoder_contracts import (
     CreatePromptRunRequest,
     HeadlessCreateRequest,
+    HeadlessSendRequest,
     PromptRunOutcome,
     TimerFailure,
     TimerFailureOutcome,
@@ -146,7 +147,7 @@ def test_a_run_answers_its_id_at_once_and_keeps_its_progress_on_the_share_until_
     assert h.worker.created == [
         (ALPHA, HeadlessCreateRequest(model="opus", reasoning_effort="high"))
     ]
-    assert h.worker.sent == [(ALPHA, "claude-1", "Triage the board.")]
+    assert h.worker.sent == [(ALPHA, "claude-1", HeadlessSendRequest(message="Triage the board."))]
     assert h.worker.ops(ALPHA) == ["list", "create", "send", "status", "log", "stop"]
     assert _in_flight(h) == []
     # V11: asked for with no webhook, the run is fire-and-forget.
