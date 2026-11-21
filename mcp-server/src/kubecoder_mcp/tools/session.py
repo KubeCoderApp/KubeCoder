@@ -361,7 +361,7 @@ def _assert_conversation(env: str, snapshot: StatusSnapshot, expected: str | Non
 
 
 # What a driver does next when one of the drive tools is refused: the shared gate's two answers for
-# an environment that restarts under the session, and the send's no-queue busy signal.
+# an environment that restarts under the session, and the send's busy signal.
 DRIVE_HINTS: Hints = {
     "worker-unreachable": "The environment's pod is away, as it is during a restart: call this "
     "again.",
@@ -370,7 +370,10 @@ DRIVE_HINTS: Hints = {
     "instead of retrying. Otherwise this session went with the old pod: carry its conversation on "
     'with `start_headless_session(resume=<conversation_id>)` and send it "continue".',
     "session-busy": "That session is mid-turn and the environment is fine: collect the turn with "
-    "`get_session_response` before sending again.",
+    "`get_session_response` before sending again. A send without `mid_turn` is refused while any "
+    "turn is in flight, and `mid_turn: true` adds the message to a running turn instead. A send "
+    "with it is refused only while the turn is ending or being interrupted, when it takes no "
+    "more.",
 }
 
 
@@ -620,17 +623,37 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         text: Annotated[
             str,
             Field(
-                description="The prompt text to send to the idle session; flips it busy "
-                "synchronously. Errors (`session-busy`) if the session is already busy."
+                description="The prompt text to send. An `idle` or `error` session starts a turn "
+                "on it, flipping to `busy` synchronously. A `busy` session errors "
+                "(`session-busy`) without `mid_turn`; with it, the text joins the turn in flight, "
+                "and errors (`session-busy`) only while that turn is ending or being interrupted "
+                "— collect that turn, then send again."
             ),
         ],
+        mid_turn: Annotated[
+            bool,
+            Field(
+                description="Add the text to a `busy` session's turn in flight, as its user's own "
+                "words, instead of erroring (`session-busy`). That turn's reply then answers it "
+                "too, arriving about 30 s after the session's last output. It still errors "
+                "(`session-busy`) while that turn is ending or being interrupted. An `idle` or "
+                "`error` session starts a turn either way. Default false ⇒ a busy session refuses "
+                "the send."
+            ),
+        ] = False,
         expect_conversation_id: ExpectConversationId = None,
     ) -> dict[str, str]:
-        """Send a message to an **idle** headless session; returns immediately (`{}`). Flips the
-        session to `busy` synchronously and **errors if it is already busy** (`session-busy` — one
-        message in flight, no queue). Headless-only; errors on an interactive session."""
+        """Send a message to a headless session; returns immediately (`{}`). To an `idle` or
+        `error` session it starts a turn, flipping the session to `busy` synchronously. To a `busy`
+        session it depends on `mid_turn`: without it the send **errors** (`session-busy` — no
+        queue); with it the message joins the turn in flight as its user's own, and that turn's
+        reply from `get_session_response` answers it. An opted-in send errors (`session-busy`) only
+        while the turn it would join is ending or being interrupted: collect that turn, then send
+        again. Headless-only; errors on an interactive session."""
         await _require_headless(controller, env, session_id, expect_conversation_id)
-        await call_controller(controller.send_session_message(env, session_id, text), DRIVE_HINTS)
+        await call_controller(
+            controller.send_session_message(env, session_id, text, mid_turn), DRIVE_HINTS
+        )
         return {}
 
     @mcp.tool()

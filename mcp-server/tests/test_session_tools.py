@@ -1284,7 +1284,42 @@ def test_send_session_message_posts_and_returns_empty() -> None:
     assert json.loads(post["body"]) == {"message": "do it", "midTurn": False}
 
 
-def test_send_to_busy_session_is_distinct_busy_error() -> None:
+def test_send_session_message_carries_the_opt_in_to_the_controller() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="busy")),
+            ("POST", f"/environments/{ENV}/sessions/headless/{NAME}/messages"): httpx.Response(202),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context,
+        "send_session_message",
+        {"env": ENV, "session_id": NAME, "text": "also this", "mid_turn": True},
+    )
+
+    assert result.isError is False
+    assert result.structuredContent == {}
+    post = seen[-1]
+    assert post["path"] == f"/environments/{ENV}/sessions/headless/{NAME}/messages"
+    assert json.loads(post["body"]) == {"message": "also this", "midTurn": True}
+
+
+def test_the_send_opt_in_is_an_optional_boolean_defaulting_off() -> None:
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+
+    schema = _tool_input_schema(context, "send_session_message")
+
+    assert schema["properties"]["mid_turn"]["type"] == "boolean"
+    assert schema["properties"]["mid_turn"]["default"] is False
+    assert "mid_turn" not in schema.get("required", [])
+
+
+def _busy_send(seen: list, mid_turn: bool | None) -> str:
+    """Send to a busy session whose ① send answers ``409 session-busy``; the tool error's text."""
     busy = httpx.Response(
         409,
         json={
@@ -1296,23 +1331,44 @@ def test_send_to_busy_session_is_distinct_busy_error() -> None:
         headers={"content-type": "application/problem+json"},
     )
     handler = _route(
-        [],
+        seen,
         {
             ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="busy")),
             ("POST", f"/environments/{ENV}/sessions/headless/{NAME}/messages"): busy,
         },
     )
     context = make_context(handler)
+    args = {"env": ENV, "session_id": NAME, "text": "x"}
+    if mid_turn is not None:
+        args["mid_turn"] = mid_turn
 
-    result = call_tool(
-        context, "send_session_message", {"env": ENV, "session_id": NAME, "text": "x"}
-    )
+    return tool_error_text(call_tool(context, "send_session_message", args))
 
-    text = tool_error_text(result)
+
+def test_send_to_busy_session_is_distinct_busy_error() -> None:
+    seen: list = []
+
+    text = _busy_send(seen, None)
+
+    assert json.loads(seen[-1]["body"]) == {"message": "x", "midTurn": False}  # the plain send
     assert "session-busy" in text  # distinct from the env-not-running 409 conflict
     # The hint says what to do instead: the turn in flight is collected, not queued behind.
     assert "mid-turn and the environment is fine" in text
     assert "`get_session_response` before sending again" in text
+    assert "`mid_turn: true` adds the message to a running turn instead" in text
+
+
+def test_an_opted_in_send_refused_busy_names_the_turn_ending() -> None:
+    seen: list = []
+
+    text = _busy_send(seen, True)
+
+    assert json.loads(seen[-1]["body"]) == {"message": "x", "midTurn": True}
+    assert "session-busy" in text
+    # The same hint reads for this send: the turn it would join is ending or being interrupted,
+    # so that turn is collected before sending again.
+    assert "`get_session_response` before sending again" in text
+    assert "refused only while the turn is ending or being interrupted" in text
 
 
 # The four drive tools and the arguments each takes beyond the handle.

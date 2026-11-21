@@ -524,13 +524,15 @@ class ControllerClient:
 
     # --- headless drive ----------------------------------------------------------------
 
-    async def send_session_message(self, env_id: str, name: str, text: str) -> None:
-        """Send one turn to an **idle** headless session (surface ①
-        ``POST .../sessions/headless/{name}/messages``). Flips it ``busy`` synchronously (``202``);
-        a send while already ``busy`` is the distinct ``409 session-busy`` — it raises a
+    async def send_session_message(self, env_id: str, name: str, text: str, mid_turn: bool) -> None:
+        """Send a message to a headless session (surface ①
+        ``POST .../sessions/headless/{name}/messages``), ``202``. An ``idle`` or ``error`` session
+        flips ``busy`` synchronously, starting a turn. A ``busy`` one takes the message into its
+        turn in flight only with ``mid_turn``, and then only until that turn is ending or being
+        interrupted. Every other send is the distinct ``409 session-busy`` — it raises a
         :class:`ControllerError` whose ``problem.type`` is ``session-busy`` (NOT conflated with the
         env-not-running ``409 conflict``)."""
-        body = HeadlessSendRequest(message=text).model_dump(by_alias=True)
+        body = HeadlessSendRequest(message=text, mid_turn=mid_turn).model_dump(by_alias=True)
         await self._request(
             "POST", f"/environments/{env_id}/sessions/headless/{name}/messages", json=body
         )
