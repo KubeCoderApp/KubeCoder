@@ -156,7 +156,7 @@ func TestRawStreamFollowsTheTurnLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
@@ -186,7 +186,7 @@ func TestRawStreamBoundedIncomplete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	init := `{"type":"system","subtype":"init","session_id":"s"}`
@@ -424,7 +424,7 @@ func TestRawStreamEndsOnTheWorkersResult(t *testing.T) {
 	}{
 		{"spawn failure", func(t *testing.T, e *Engine, sp *fakeSpawner, name string) {
 			sp.err = os.ErrPermission
-			if err := e.Send(name, "go"); err != nil {
+			if err := e.Send(name, "go", false); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 		}, nil, func(t *testing.T, r contracts.ResultEvent) {
@@ -433,7 +433,7 @@ func TestRawStreamEndsOnTheWorkersResult(t *testing.T) {
 			}
 		}},
 		{"exit", func(t *testing.T, e *Engine, sp *fakeSpawner, name string) {
-			if err := e.Send(name, "go"); err != nil {
+			if err := e.Send(name, "go", false); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			p := sp.next(t)
@@ -445,7 +445,7 @@ func TestRawStreamEndsOnTheWorkersResult(t *testing.T) {
 			}
 		}},
 		{"interrupt", func(t *testing.T, e *Engine, sp *fakeSpawner, name string) {
-			if err := e.Send(name, "go"); err != nil {
+			if err := e.Send(name, "go", false); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			p := sp.next(t)
@@ -512,7 +512,7 @@ func TestRawStreamContextCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	sp.next(t)

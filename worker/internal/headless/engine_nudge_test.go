@@ -58,7 +58,7 @@ func startTurn(t *testing.T, e *Engine, sp *fakeSpawner) (string, *fakeProcess) 
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	return snap.Name, sp.next(t)

@@ -17,14 +17,16 @@ import (
 )
 
 // process is a running `claude` subprocess the engine drives for one turn: a raw-stdout line stream,
-// a further user message into the open stdin (the worker's nudge), a stdin-close (so the idle
-// process exits at the terminal result), and a kill (interrupt/teardown).
+// a further user message into the open stdin (the worker's nudge, or a sender's message taken into
+// the turn), a stdin-close (so the idle process exits at the terminal result), and a kill
+// (interrupt/teardown).
 type process interface {
 	// Lines returns the raw stdout lines (no trailing newline), closed on EOF. The reader DRAINS
 	// every complete buffered line per read (the R-047 fix) rather than one line per readiness event.
 	Lines() <-chan string
-	// WriteMessage writes one more stream-json user message into the open stdin.
-	WriteMessage(message string) error
+	// WriteEnvelope writes one more stream-json user envelope (userEnvelope, humanEnvelope) into the
+	// open stdin.
+	WriteEnvelope(envelope []byte) error
 	// CloseStdin closes stdin so the still-alive process exits after the terminal result.
 	CloseStdin() error
 	// Wait waits for the process to exit.
@@ -226,13 +228,28 @@ func envName(kv string) string {
 	return ""
 }
 
-// userEnvelope is a stream-json user message as a turn writes it to stdin: the send's prompt, or the
-// worker's nudge.
+// userEnvelope is a stream-json user message as a turn writes it to stdin: the prompt that opens the
+// turn, or the worker's nudge.
 func userEnvelope(prompt string) ([]byte, error) {
-	env := map[string]any{
+	return marshalEnvelope(map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": prompt},
-	}
+	})
+}
+
+// humanEnvelope is a sender's message as a turn under way takes it in: userEnvelope's, marked at its
+// top level as its user's own by a field read out of Claude Code's source. It is the envelope the
+// message captures were driven with (provenance.json).
+func humanEnvelope(prompt string) ([]byte, error) {
+	return marshalEnvelope(map[string]any{
+		"type":    "user",
+		"message": map[string]any{"role": "user", "content": prompt},
+		"origin":  map[string]any{"kind": "human"},
+	})
+}
+
+// marshalEnvelope is one stream-json stdin line.
+func marshalEnvelope(env map[string]any) ([]byte, error) {
 	b, err := json.Marshal(env)
 	if err != nil {
 		return nil, err
@@ -294,7 +311,11 @@ func osSpawn(ctx context.Context, argv []string, cwd string, env []string, scope
 		p.Kill()
 	}()
 
-	if err := p.WriteMessage(prompt); err != nil {
+	envelope, err := userEnvelope(prompt)
+	if err == nil {
+		err = p.WriteEnvelope(envelope)
+	}
+	if err != nil {
 		p.Kill()
 		return nil, err
 	}
@@ -304,12 +325,8 @@ func osSpawn(ctx context.Context, argv []string, cwd string, env []string, scope
 func (p *osProcess) Lines() <-chan string { return p.lines }
 func (p *osProcess) CloseStdin() error    { return p.stdin.Close() }
 
-func (p *osProcess) WriteMessage(message string) error {
-	envelope, err := userEnvelope(message)
-	if err != nil {
-		return err
-	}
-	_, err = p.stdin.Write(envelope)
+func (p *osProcess) WriteEnvelope(envelope []byte) error {
+	_, err := p.stdin.Write(envelope)
 	return err
 }
 

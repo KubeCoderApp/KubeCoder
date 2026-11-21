@@ -25,7 +25,7 @@ func TestTurnInFlightFollowsTheTurn(t *testing.T) {
 		t.Fatal("TurnInFlight after create = true")
 	}
 
-	if err := e.Send(snap.Name, "long task"); err != nil {
+	if err := e.Send(snap.Name, "long task", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)

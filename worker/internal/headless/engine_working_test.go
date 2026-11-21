@@ -32,7 +32,7 @@ func TestListViewsWorkingFollowsTheTurn(t *testing.T) {
 		t.Fatal("a freshly created session lists as working")
 	}
 
-	if err := e.Send(snap.Name, "long task"); err != nil {
+	if err := e.Send(snap.Name, "long task", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
@@ -74,14 +74,14 @@ func TestSendAndInterruptPoke(t *testing.T) {
 		t.Fatalf("pokes after create + an idle interrupt = %d, want 1", c.count())
 	}
 
-	if err := e.Send(snap.Name, "long task"); err != nil {
+	if err := e.Send(snap.Name, "long task", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
 	if c.count() != 2 {
 		t.Fatalf("pokes after Send = %d, want 2", c.count())
 	}
-	if err := e.Send(snap.Name, "again"); !IsBusy(err) {
+	if err := e.Send(snap.Name, "again", false); !IsBusy(err) {
 		t.Fatalf("Send to a busy session = %v, want ErrBusy", err)
 	}
 	if c.count() != 2 {

@@ -53,7 +53,7 @@ func sandboxConfig(t *testing.T) *config.Config {
 // resolves the turn so the session takes another send.
 func spawnForTurn(t *testing.T, e *Engine, sp *fakeSpawner, name string) spawnCall {
 	t.Helper()
-	if err := e.Send(name, "go"); err != nil {
+	if err := e.Send(name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)

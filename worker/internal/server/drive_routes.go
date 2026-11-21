@@ -72,7 +72,7 @@ func sendHeadless(rt *runtime.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req contracts.HeadlessSendRequest
 		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: an absent message decodes to ""
-		switch err := rt.Drive.Send(r.PathValue("name"), req.Message); {
+		switch err := rt.Drive.Send(r.PathValue("name"), req.Message, false); {
 		case err == nil:
 			w.WriteHeader(http.StatusAccepted)
 		case headless.IsBusy(err):

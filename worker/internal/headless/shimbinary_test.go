@@ -87,7 +87,7 @@ func shimEngine(t *testing.T) *Engine {
 // sendThroughTheShim sends one prompt and streams the turn to its terminal result.
 func sendThroughTheShim(t *testing.T, e *Engine, name, prompt string) ([]contracts.LogEvent, contracts.ResultEvent) {
 	t.Helper()
-	if err := e.Send(name, prompt); err != nil {
+	if err := e.Send(name, prompt, false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	ch, err := e.StreamResponse(context.Background(), name, nil, 0)

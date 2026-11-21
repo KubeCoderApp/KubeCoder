@@ -2,8 +2,10 @@ package headless
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -38,10 +40,15 @@ type fakeProcess struct {
 	mu        sync.Mutex
 	stdin     bool
 
-	// written receives every message written into stdin after the spawn's own; onWrite, when set,
-	// answers one.
-	written chan string
-	onWrite func(message string)
+	// written receives every message written into stdin after the spawn's own, and envelopes is each
+	// one's envelope as written; onWrite, when set, answers one.
+	written   chan string
+	envelopes []string
+	onWrite   func(message string)
+
+	// onCloseStdin and onKill, when set, run as the engine closes stdin and as it kills the process.
+	onCloseStdin func()
+	onKill       func()
 }
 
 // The line buffer holds the longest committed capture whole, so a test can script a turn without a
@@ -52,12 +59,51 @@ func newFakeProcess() *fakeProcess {
 func (f *fakeProcess) emit(line string)     { f.lines <- line }
 func (f *fakeProcess) closeLines()          { f.closeOnce.Do(func() { close(f.lines) }) }
 func (f *fakeProcess) Lines() <-chan string { return f.lines }
-func (f *fakeProcess) WriteMessage(message string) error {
-	f.written <- message
+func (f *fakeProcess) WriteEnvelope(envelope []byte) error {
+	var decoded struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(envelope, &decoded); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.envelopes = append(f.envelopes, string(envelope))
+	f.mu.Unlock()
+	f.written <- decoded.Message.Content
 	if f.onWrite != nil {
-		f.onWrite(message)
+		f.onWrite(decoded.Message.Content)
 	}
 	return nil
+}
+
+// writtenEnvelopes is every envelope written into stdin after the spawn's own, in order.
+func (f *fakeProcess) writtenEnvelopes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.envelopes)
+}
+
+// hook is the hook f.mu guards at *at.
+func (f *fakeProcess) hook(at *func()) func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return *at
+}
+
+// setHook sets the fake's hook at *at, under the mutex the fake reads it under.
+func (f *fakeProcess) setHook(at *func(), hook func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	*at = hook
+}
+
+// stdinClosed reports whether the engine has closed the process's stdin.
+func (f *fakeProcess) stdinClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stdin
 }
 
 // nextWrite is the next message written into stdin after the spawn's own.
@@ -72,6 +118,9 @@ func (f *fakeProcess) nextWrite(t *testing.T) string {
 	}
 }
 func (f *fakeProcess) CloseStdin() error {
+	if hook := f.hook(&f.onCloseStdin); hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	f.stdin = true
 	f.mu.Unlock()
@@ -80,6 +129,9 @@ func (f *fakeProcess) CloseStdin() error {
 }
 func (f *fakeProcess) Wait() error { return nil }
 func (f *fakeProcess) Kill() {
+	if hook := f.hook(&f.onKill); hook != nil {
+		hook()
+	}
 	f.killOnce.Do(func() { close(f.killed) })
 	f.closeLines()
 }
@@ -220,7 +272,7 @@ func hasSession(e *Engine, name string) bool {
 func runOneTurn(t *testing.T, e *Engine, sp *fakeSpawner, name, sessionID, result string) {
 	t.Helper()
 	lines, _ := shimTurn{opts: argvOptions{resume: sessionID}, prompt: result}.run(t)
-	if err := e.Send(name, result); err != nil {
+	if err := e.Send(name, result, false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
@@ -296,7 +348,7 @@ func TestTurnIDOverwritesTheResumeSeed(t *testing.T) {
 	if s.SessionId == nil || *s.SessionId != "re-minted" {
 		t.Fatalf("sessionId after the turn = %v, want the id the stream reported", s.SessionId)
 	}
-	if err := e.Send(snap.Name, "again"); err != nil {
+	if err := e.Send(snap.Name, "again", false); err != nil {
 		t.Fatalf("second Send: %v", err)
 	}
 	p := sp.next(t)
@@ -318,7 +370,7 @@ func TestTurnIDOverwritesTheResumeSeed(t *testing.T) {
 func TestSendFlipsBusySynchronously(t *testing.T) {
 	e, sp := newTestEngine(t)
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "hi"); err != nil {
+	if err := e.Send(snap.Name, "hi", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	// Synchronously busy the instant Send returns (before the answer).
@@ -336,11 +388,11 @@ func TestSendFlipsBusySynchronously(t *testing.T) {
 func TestSendToBusyErrors(t *testing.T) {
 	e, sp := newTestEngine(t)
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "first"); err != nil {
+	if err := e.Send(snap.Name, "first", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
-	if err := e.Send(snap.Name, "second"); !IsBusy(err) {
+	if err := e.Send(snap.Name, "second", false); !IsBusy(err) {
 		t.Fatalf("second Send err = %v, want ErrBusy (no enqueue)", err)
 	}
 	p.emit(`{"type":"result","result":"ok"}`)
@@ -350,7 +402,7 @@ func TestSendToBusyErrors(t *testing.T) {
 
 func TestSendUnknownSession(t *testing.T) {
 	e, _ := newTestEngine(t)
-	if err := e.Send("ghost", "hi"); !IsUnknownSession(err) {
+	if err := e.Send("ghost", "hi", false); !IsUnknownSession(err) {
 		t.Fatalf("Send to unknown = %v, want ErrUnknownSession", err)
 	}
 }
@@ -389,7 +441,7 @@ func TestTerminalTurnCancelsTurnCtx(t *testing.T) {
 func TestInterruptMarksInterrupted(t *testing.T) {
 	e, sp := newTestEngine(t)
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "long task"); err != nil {
+	if err := e.Send(snap.Name, "long task", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
@@ -422,7 +474,7 @@ func TestInterruptBeforeProcAssignmentInterrupts(t *testing.T) {
 	e, sp := newTestEngine(t)
 	sp.hold = make(chan struct{})
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "long task"); err != nil {
+	if err := e.Send(snap.Name, "long task", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t) // published, but runTurn is parked in spawn: s.proc is still nil
@@ -460,7 +512,7 @@ func TestSpawnFailureBecomesError(t *testing.T) {
 	e, sp := newTestEngine(t)
 	sp.err = os.ErrPermission
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
@@ -544,7 +596,7 @@ func TestResponseStreamBoundedIncomplete(t *testing.T) {
 	e.after = func(time.Duration) <-chan time.Time { return fire }
 
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	sp.next(t) // busy, no terminal emitted
@@ -566,7 +618,7 @@ func TestResponseStreamBoundedIncomplete(t *testing.T) {
 func TestResponseStreamContextCancel(t *testing.T) {
 	e, sp := newTestEngine(t)
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	sp.next(t) // busy, no terminal
@@ -618,7 +670,7 @@ func TestGetSessionWakesOnIdle(t *testing.T) {
 	e.after = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
 
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
@@ -716,7 +768,7 @@ func TestEndDuringInFlightTurnDoesNotCorruptReusedLog(t *testing.T) {
 	}
 
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	<-spawnStarted // runTurn is blocked inside e.spawn; the turn is in flight
@@ -815,7 +867,7 @@ func TestReaperSkipsBusySession(t *testing.T) {
 	e.now = clk.now
 
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t) // busy
@@ -842,7 +894,7 @@ func TestKnobsReachSpawnedCommand(t *testing.T) {
 		ReasoningEffort: ptr("high"),
 		Resume:          ptr("prior-id"),
 	})
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
@@ -877,7 +929,7 @@ func TestKnobsReachSpawnedCommand(t *testing.T) {
 // the turn so the session returns to idle and can take another send. It returns the spawned env.
 func spawnEnvForTurn(t *testing.T, e *Engine, sp *fakeSpawner, name string) []string {
 	t.Helper()
-	if err := e.Send(name, "go"); err != nil {
+	if err := e.Send(name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
@@ -924,7 +976,7 @@ func TestPassthroughEnvReachesSpawn(t *testing.T) {
 // the turn so the session returns to idle and can take another send. It returns the spawned argv.
 func spawnArgvForTurn(t *testing.T, e *Engine, sp *fakeSpawner, name string) []string {
 	t.Helper()
-	if err := e.Send(name, "go"); err != nil {
+	if err := e.Send(name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)

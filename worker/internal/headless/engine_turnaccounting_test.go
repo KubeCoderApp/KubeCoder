@@ -32,7 +32,7 @@ func captureLines(t *testing.T, name string) []string {
 // driveCapture runs one turn whose stdout is the given lines and returns the resolved result event.
 func driveCapture(t *testing.T, e *Engine, sp *fakeSpawner, name string, lines []string) (*fakeProcess, *contracts.ResultEvent) {
 	t.Helper()
-	if err := e.Send(name, "go"); err != nil {
+	if err := e.Send(name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
@@ -242,7 +242,7 @@ func driveToQuietWindow(t *testing.T, e *Engine, sp *fakeSpawner, name string, l
 		}
 		return window
 	}
-	if err := e.Send(name, "go"); err != nil {
+	if err := e.Send(name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p = sp.next(t)

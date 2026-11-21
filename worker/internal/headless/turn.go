@@ -45,7 +45,8 @@ type turnTracker struct {
 
 	// nudgeTurn is whether the turn under way is known to be the nudge's own: the first to open after
 	// the nudge was written, on `system`/`init`, with nothing owed but the nudge. A wakeup's turn opens
-	// on `command_lifecycle`, and a turn opening with a delivery owed may be that delivery's.
+	// on `command_lifecycle`, and a turn opening with a delivery or a message owed may be that one's.
+	// A message written into the nudge's turn ends it being the nudge's (message).
 	nudgeTurn bool
 }
 
@@ -241,6 +242,16 @@ func (t *turnTracker) nudge() []namedTask {
 	return named
 }
 
+// message records a sender's message written into the turn's open stdin and charges the turn one
+// more `result` for it. Written while a turn is under way, the CLI takes it into that turn, and no
+// result pays the charge: the quiet window releases it. Written after the turn's last tool result,
+// the CLI runs a turn of its own for it, whose result pays it. The model's answer lands in the result
+// of the turn that takes it in, so from the write on the turn under way is not the nudge's.
+func (t *turnTracker) message() {
+	t.owed++
+	t.nudgeTurn = false
+}
+
 // omitsFromReply reports whether a `result` event's text stays out of the send's reply as part of
 // the worker's own exchange with the session: the result closes the turn known to be the nudge's, or
 // a nudge has been written and the result's whole text is WAITING. Where the stream cannot tell the
@@ -267,8 +278,8 @@ const (
 // stream-json event — and returns whether it is a terminal `result` and what the raw file does with
 // it. The raw file leaves out the main thread's lines of the turn known to be the nudge's, decided
 // by position alone: from the opener at which observe identifies that turn up to the `result` at
-// which observe ends it. That `result` it keeps, tagged, and inside the span it keeps what
-// keptInNudgeTurn names.
+// which observe ends it, or up to a message written into it. That `result` it keeps, tagged, and
+// inside the span it keeps what keptInNudgeTurn names.
 func (t *turnTracker) observeLine(obj map[string]any) (terminal bool, raw rawKeep) {
 	if obj == nil {
 		if t.nudgeTurn {

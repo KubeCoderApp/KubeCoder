@@ -177,8 +177,8 @@ func TestSendHeadless202NoBody(t *testing.T) {
 	if rec.Body.Len() != 0 {
 		t.Errorf("body = %q, want empty (202 no body)", rec.Body.String())
 	}
-	if len(fd.SendCalls) != 1 || fd.SendCalls[0].Name != "claude" || fd.SendCalls[0].Message != "do the thing" {
-		t.Errorf("Send calls = %+v, want [{claude, do the thing}]", fd.SendCalls)
+	if len(fd.SendCalls) != 1 || fd.SendCalls[0] != (internaltest.DriveSend{Name: "claude", Message: "do the thing"}) {
+		t.Errorf("Send calls = %+v, want [{claude, do the thing, the plain send}]", fd.SendCalls)
 	}
 }
 

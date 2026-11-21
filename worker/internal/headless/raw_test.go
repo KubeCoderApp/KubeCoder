@@ -90,7 +90,7 @@ func bufferedSpawn(e *Engine, lines []string) {
 // sendAndResolve sends one turn and waits for its result.
 func sendAndResolve(t *testing.T, e *Engine, name string) {
 	t.Helper()
-	if err := e.Send(name, "go"); err != nil {
+	if err := e.Send(name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	response(t, e, name)
@@ -287,7 +287,7 @@ func TestRawFileSuppressionEndsWithTheSend(t *testing.T) {
 			response(t, e, name)
 
 			next := captureLines(t, claudeshim.GoldenHeadlessSuccess)
-			if err := e.Send(name, "again"); err != nil {
+			if err := e.Send(name, "again", false); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			emitAll(sp.next(t), next)

@@ -299,10 +299,11 @@ func (f *FakeSessions) RestoreAll() error              { return nil }
 func (f *FakeSessions) FlipRunningToWasRunning() error { return nil }
 func (f *FakeSessions) RunMonitor(context.Context)     {}
 
-// DriveSend records one FakeDrive.Send call (the name + delivered message).
+// DriveSend records one FakeDrive.Send call (the name, the delivered message and the mid-turn opt-in).
 type DriveSend struct {
 	Name    string
 	Message string
+	MidTurn bool
 }
 
 // FakeDrive is a scripted runtime.Drive for the server-layer headless-route tests: it drives the HTTP
@@ -362,8 +363,8 @@ func (f *FakeDrive) Create(req contracts.HeadlessCreateRequest) (contracts.Statu
 	return f.CreateSnap, nil
 }
 
-func (f *FakeDrive) Send(name, message string) error {
-	f.SendCalls = append(f.SendCalls, DriveSend{Name: name, Message: message})
+func (f *FakeDrive) Send(name, message string, midTurn bool) error {
+	f.SendCalls = append(f.SendCalls, DriveSend{Name: name, Message: message, MidTurn: midTurn})
 	return f.SendErr
 }
 

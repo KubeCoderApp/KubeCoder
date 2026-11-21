@@ -54,9 +54,10 @@ func (c *Coordinator) Create(req contracts.HeadlessCreateRequest) (contracts.Sta
 	return c.engine.Create(req)
 }
 
-// Send delivers one message to a headless session (headless-only).
-func (c *Coordinator) Send(name, message string) error {
-	return c.engine.Send(name, message)
+// Send delivers one message to a headless session (headless-only); midTurn opts in to a busy
+// session taking it into its turn in flight.
+func (c *Coordinator) Send(name, message string, midTurn bool) error {
+	return c.engine.Send(name, message, midTurn)
 }
 
 // GetLog reads a headless session's condensed log head/tail (headless-only).

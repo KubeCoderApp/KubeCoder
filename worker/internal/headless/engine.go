@@ -33,9 +33,9 @@ const reapInterval = time.Minute
 // The margin is read off the captures, where the whole delivery turn measures 1.8-8.6 s.
 const deliveryQuietWindow = 30 * time.Second
 
-// ErrUnknownSession is returned for an unknown (or non-headless) name; the HTTP layer (Task 03) maps
-// it to 404. ErrBusy is the send-to-busy rejection; Task 03 maps it to 409 session-busy (never an
-// enqueue).
+// ErrUnknownSession is returned for an unknown (or non-headless) name; the HTTP layer maps it to 404.
+// ErrBusy refuses a send to a session with a turn in flight, save an opted-in one that turn still
+// takes in (Send); the HTTP layer maps it to 409 session-busy.
 var (
 	ErrUnknownSession = errors.New("unknown headless session")
 	ErrBusy           = errors.New("session busy")
@@ -132,6 +132,14 @@ type sessionState struct {
 
 	interruptRequested bool
 	lastRequest        time.Time
+
+	// joinable is whether the turn in flight still takes in a message an opted-in send writes into it:
+	// set by the send that starts the turn, cleared by the turn's own decision that it is over
+	// (decideOver). inbox is the messages taken in and not yet written, and arrived wakes the turn to
+	// write them.
+	joinable bool
+	inbox    []string
+	arrived  chan struct{}
 
 	log  *logStore
 	size int64 // on-disk condensed-log byte size == the latest LogEvent offset
@@ -303,11 +311,12 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 	return e.titled(snap), nil
 }
 
-// Send delivers one message to a session. It rejects a busy/interrupting/starting session with
-// ErrBusy (NO enqueue), flips status to busy SYNCHRONOUSLY, resets the buffered result, pokes the
-// controller, and starts the turn goroutine — returning immediately (the send/response split). An
-// unknown name is ErrUnknownSession.
-func (e *Engine) Send(name, message string) error {
+// Send delivers one message to a session. To an idle or errored session it starts a turn: status
+// flips to busy SYNCHRONOUSLY, the buffered result is reset, the controller is poked and the turn
+// goroutine started — returning immediately (the send/response split). midTurn is the sender's
+// opt-in to a busy session taking the message into its turn in flight (joinLocked). Any other send to
+// a session with a turn in flight is ErrBusy, never an enqueue. An unknown name is ErrUnknownSession.
+func (e *Engine) Send(name, message string, midTurn bool) error {
 	e.mu.Lock()
 	s, ok := e.sessions[name]
 	if !ok {
@@ -315,6 +324,10 @@ func (e *Engine) Send(name, message string) error {
 		return ErrUnknownSession
 	}
 	s.lastRequest = e.now()
+	if midTurn && e.joinLocked(s, message) {
+		e.mu.Unlock()
+		return nil
+	}
 	if s.status != contracts.HeadlessStatusIdle && s.status != contracts.HeadlessStatusError {
 		e.mu.Unlock()
 		return ErrBusy
@@ -324,6 +337,10 @@ func (e *Engine) Send(name, message string) error {
 	s.terminal = false
 	s.result = nil
 	s.interruptRequested = false
+	s.joinable = true
+	s.inbox = nil
+	arrived := make(chan struct{}, 1)
+	s.arrived = arrived
 	turnCtx, cancel := context.WithCancel(context.Background())
 	s.turnCancel = cancel
 
@@ -346,8 +363,22 @@ func (e *Engine) Send(name, message string) error {
 	e.mu.Unlock()
 
 	e.statusSignal()
-	go e.runTurn(s, turnCtx, argv, cwd, envOpts, scope, message, turn)
+	go e.runTurn(s, turnCtx, argv, cwd, envOpts, scope, message, turn, arrived)
 	return nil
+}
+
+// joinLocked takes a message into a busy session's turn when the turn has not yet decided it is
+// over, and wakes the turn to write it; it reports whether it did. Caller holds mu.
+func (e *Engine) joinLocked(s *sessionState, message string) bool {
+	if s.status != contracts.HeadlessStatusBusy || !s.joinable {
+		return false
+	}
+	s.inbox = append(s.inbox, message)
+	select {
+	case s.arrived <- struct{}{}:
+	default: // a wake is already pending, and the turn writes the whole inbox on it
+	}
+	return true
 }
 
 // turnMCPConfig is the `--mcp-config` list a turn carries: in a granted environment the `fleetAdmin`
@@ -365,10 +396,11 @@ func (e *Engine) turnMCPConfig(s *sessionState) []string {
 }
 
 // runTurn drives one turn: spawn claude, stream stdout → condense → append to the log and the raw
-// file, detect the terminal result, capture the session id, then close stdin/reap and resolve. Runs
-// off the lock; only the per-line append + the resolution touch mu (short critical sections). turn
-// is the number the turn's message lines carry; a non-nil scope boxes the turn's `claude`.
-func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, envOpts envOptions, scope *sandbox.Scope, message string, turn int) {
+// file, write the messages taken into the turn, detect the terminal result, capture the session id,
+// then close stdin/reap and resolve. Runs off the lock; only the per-line append, the inbox and the
+// resolution touch mu (short critical sections). turn is the number the turn's message lines carry; a
+// non-nil scope boxes the turn's `claude`; arrived is the session's wake for its inbox.
+func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, envOpts envOptions, scope *sandbox.Scope, message string, turn int, arrived <-chan struct{}) {
 	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(envOpts), scope, message)
 	if err != nil {
 		e.finishTurn(s, "spawn failed: "+err.Error(), true)
@@ -386,32 +418,42 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 
 	lines := proc.Lines()
 	for {
+		// The turn is held open only by a result the CLI has not delivered (awaitingDelivery): resolve
+		// it if the stream stays silent through the quiet window rather than parking the session
+		// forever. Tasks the model left running hold it open (nudgeDue): on silence, ask the model once
+		// per task to stop them or say it is waiting on them.
+		quiet := tracker.awaitingDelivery()
+		var window <-chan time.Time
+		switch {
+		case quiet:
+			window = e.after(deliveryQuietWindow)
+		case tracker.nudgeDue():
+			window = e.after(nudgeQuietWindow)
+		}
 		var line string
 		var open bool
-		switch {
-		case tracker.awaitingDelivery():
-			// The turn is held open only by a completion the CLI has not delivered; resolve it if the
-			// stream stays silent through the window rather than parking the session forever.
-			select {
-			case line, open = <-lines:
-			case <-e.after(deliveryQuietWindow):
-				slog.Warn("headless turn resolved on the delivery quiet window", "name", s.name)
-				terminal = true
-			}
-		case tracker.nudgeDue():
-			// Tasks the model left running hold the turn open; on silence, ask it once per task to
-			// stop them or say it is waiting on them.
-			select {
-			case line, open = <-lines:
-			case <-e.after(nudgeQuietWindow):
+		select {
+		case line, open = <-lines:
+		case <-arrived:
+			e.writeMessages(s, proc, tracker, e.takeInbox(s))
+			continue
+		case <-window:
+			if !quiet {
 				e.nudge(s, proc, processor, tracker.nudge())
 				continue
 			}
-		default:
-			line, open = <-lines
+			if !e.decideOver(s, proc, tracker, false) {
+				continue
+			}
+			slog.Warn("headless turn resolved on the delivery quiet window", "name", s.name)
+			terminal = true
 		}
-		if terminal || !open {
-			break // the window fired, or the process reached EOF without a terminal result
+		if terminal {
+			break
+		}
+		if !open {
+			e.decideOver(s, proc, tracker, true) // the process reached EOF without a terminal result
+			break
 		}
 		// A message a line settles is logged ahead of the line's own condensed lines.
 		var logged []string
@@ -428,7 +470,10 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		terminal, keep = tracker.observeLine(obj)
 		e.appendLog(s, rawLine(line, keep), append(logged, processor.processLine(line)...))
 		if terminal {
-			break
+			if e.decideOver(s, proc, tracker, result.isError) {
+				break
+			}
+			terminal = false
 		}
 	}
 
@@ -458,6 +503,51 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 	e.finishTurn(s, result.text(), result.isError)
 }
 
+// decideOver is the turn's decision that it is over, made under mu, so that a message is taken into
+// the turn before it and counted in it, or refused busy after it. Messages taken in and not yet
+// written are charged and written instead, and the turn goes on to collect their answer; it reports
+// whether the turn is over. A final decision (an errored result, EOF) ends the turn whatever it took
+// in, and that end is what its result reports.
+func (e *Engine) decideOver(s *sessionState, proc process, tracker *turnTracker, final bool) bool {
+	e.mu.Lock()
+	inbox := s.inbox
+	s.inbox = nil
+	over := final || len(inbox) == 0
+	if over {
+		s.joinable = false
+	}
+	e.mu.Unlock()
+	if over {
+		return true
+	}
+	e.writeMessages(s, proc, tracker, inbox)
+	return false
+}
+
+// takeInbox returns the messages taken into the turn and not yet written.
+func (e *Engine) takeInbox(s *sessionState) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	inbox := s.inbox
+	s.inbox = nil
+	return inbox
+}
+
+// writeMessages charges the turn for each message taken into it and writes it into the open stdin,
+// marked as its user's own.
+func (e *Engine) writeMessages(s *sessionState, proc process, tracker *turnTracker, messages []string) {
+	for _, message := range messages {
+		tracker.message()
+		envelope, err := humanEnvelope(message)
+		if err == nil {
+			err = proc.WriteEnvelope(envelope)
+		}
+		if err != nil {
+			slog.Error("headless message write failed", "name", s.name, "error", err)
+		}
+	}
+}
+
 // nudge writes the worker's nudge into the turn's open stdin and logs the tasks it names, so a
 // reader of the send's log sees why the model took another turn.
 func (e *Engine) nudge(s *sessionState, proc process, processor *streamProcessor, tasks []namedTask) {
@@ -467,7 +557,11 @@ func (e *Engine) nudge(s *sessionState, proc process, processor *streamProcessor
 	}
 	slog.Info("headless turn nudged", "name", s.name, "tasks", ids)
 	e.appendLog(s, nil, []string{processor.nudgeLine(tasks)})
-	if err := proc.WriteMessage(nudgeMessage(tasks)); err != nil {
+	envelope, err := userEnvelope(nudgeMessage(tasks))
+	if err == nil {
+		err = proc.WriteEnvelope(envelope)
+	}
+	if err != nil {
 		slog.Error("headless nudge write failed", "name", s.name, "error", err)
 	}
 }
@@ -512,6 +606,8 @@ func (e *Engine) finishTurn(s *sessionState, resultText string, isError bool) {
 	}
 	s.turnCancel = nil
 	s.interruptRequested = false
+	s.joinable = false
+	s.inbox = nil
 	s.lastRequest = e.now()
 	if isError {
 		s.status = contracts.HeadlessStatusError

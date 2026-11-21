@@ -258,9 +258,11 @@ type Drive interface {
 	// Create registers a headless session and returns its status snapshot (name assigned, status
 	// starting→idle, sessionId the `resume` id when one was given, else empty until the first turn).
 	Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error)
-	// Send delivers one message to a headless session, flipping it busy synchronously. ErrBusy for an
-	// already-busy session; the unknown-session sentinel for an unknown/non-headless name.
-	Send(name, message string) error
+	// Send delivers one message to a headless session: to an idle or errored one it starts a turn,
+	// flipping it busy synchronously, and with midTurn a busy one takes it into its turn in flight
+	// while that turn has not decided it is over. ErrBusy for any other send to a session with a turn
+	// in flight; the unknown-session sentinel for an unknown/non-headless name.
+	Send(name, message string, midTurn bool) error
 	// StreamResponse returns the response event stream (log and message events → terminal result, or
 	// an incomplete marker at waitMs), replayed from byte offset. The unknown-session sentinel for an
 	// unknown/non-headless name (returned BEFORE any frame, so the server writes a 404).

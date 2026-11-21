@@ -328,7 +328,7 @@ func TestMessageFramesCarryTheirTurn(t *testing.T) {
 func TestMessageFramesReplayByOffset(t *testing.T) {
 	e, sp := newTestEngine(t)
 	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
-	if err := e.Send(snap.Name, "go"); err != nil {
+	if err := e.Send(snap.Name, "go", false); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
