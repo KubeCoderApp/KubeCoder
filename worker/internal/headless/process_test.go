@@ -268,6 +268,8 @@ func assertEnvOnce(t *testing.T, env []string, name, want string) {
 
 // TestOsSpawnRoundTrip exercises the real supervisor against `cat` (a controlled binary): it delivers
 // the stream-json envelope on stdin, streams stdout, and CloseStdin lets the process exit for Wait.
+// The prompt that opens a turn is written unmarked: only a message taken into a turn under way
+// carries humanEnvelope's mark.
 func TestOsSpawnRoundTrip(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh unavailable")
@@ -279,10 +281,14 @@ func TestOsSpawnRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("osSpawn: %v", err)
 	}
+	want, err := userEnvelope("hello-prompt")
+	if err != nil {
+		t.Fatalf("userEnvelope: %v", err)
+	}
 	select {
 	case line := <-proc.Lines():
-		if !strings.Contains(line, "hello-prompt") {
-			t.Fatalf("echoed envelope = %q, want it to contain the prompt", line)
+		if line+"\n" != string(want) {
+			t.Fatalf("echoed envelope = %q, want the unmarked userEnvelope %q", line, want)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no stdout line within 5s")
