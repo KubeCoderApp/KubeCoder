@@ -66,9 +66,9 @@ https redirect link at the route layer, not here (D089,
 The same proxy fronts the worker's **headless** drive surface. Headless-only ops (create / send /
 log / interrupt) live under `/sessions/headless/…`; status, end and list stay unified
 (`GET`/`DELETE /sessions/{name}`, `GET /sessions`) with `mode` riding through the wire models.
-`send` is a 202 passthrough with no body, and the unified status endpoint's wake-on-idle `waitMs` is
-capped worker-side at 10 s — well under the shared client's read timeout, so it stays an ordinary
-buffered call.
+`send` forwards its request model whole, `midTurn` included, and is a 202 passthrough with no body;
+the unified status endpoint's wake-on-idle `waitMs` is capped worker-side at 10 s — well under the
+shared client's read timeout, so it stays an ordinary buffered call.
 
 `GET /sessions/headless/{name}/response` is surface ①'s one *passthrough* stream — as against the
 [pushed environment state](env-state-stream.md), whose frames the controller composes itself: a
@@ -101,10 +101,10 @@ layer maps to `502 worker-unreachable`; a missing pod IP or control token is the
 worker-origin non-2xx is reconstructed as the controller's own problem+json rather than forwarded:
 
 - a worker `404` → `404 not-found`;
-- a worker `409` → **`409 session-busy`**, the headless-send busy signal. The no-queue design needs
-  a "busy, re-poll" marker an ① driver can act on, and it must stay distinguishable from the
-  controller's own env-not-running `409 conflict` — the two share a status code and differ only by
-  problem `type`;
+- a worker `409` → **`409 session-busy`**, the headless-send busy signal. A send the session refuses
+  is never queued, so an ① driver needs a "busy, re-poll" marker it can act on, and it must stay
+  distinguishable from the controller's own env-not-running `409 conflict` — the two share a status
+  code and differ only by problem `type`;
 - everything else, including `500` → `500 internal`.
 
 The headless **create** relays two worker refusals instead of mapping them, because their cause is

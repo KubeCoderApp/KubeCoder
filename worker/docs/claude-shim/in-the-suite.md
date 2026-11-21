@@ -6,6 +6,13 @@ the interactive launch. Between them the engine and the launcher run against a r
 `go test ./...`, with no installed binary required: each consuming package builds
 `cmd/claude-shim` as `claude` itself, lazily behind its own `TestMain`, and removes it afterwards.
 
+One test puts a `claude` of its own on PATH instead. `internal/server/send_midturn_test.go` drives
+an opted-in send over surface ③ into a real engine, which needs a turn still in flight to join, and
+every shim turn ends on its `result` at once ([modes.md](modes.md)); its `claude` is a shell script
+that emits nothing and copies stdin to a file until EOF, so the test reads the envelopes the engine
+wrote. What the real binary does with such a message is the message captures'
+([goldens.md](goldens.md)).
+
 **The accepted risk.** The shim is a reimplementation, so a suite green against it is not evidence
 about the real binary's behaviour. The operator ruled the risk of not exercising a real Claude
 instance accepted but undesirable. Two things carry it: the shapes the shim emits are the real

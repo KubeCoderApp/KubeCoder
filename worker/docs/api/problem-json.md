@@ -21,7 +21,7 @@ problem document is always `{type, title, status}`.
 | `unauthenticated` | 401 | missing, invalid, or no configured control token ([auth.md](auth.md)) |
 | `not-found` | 404 | a `{name}` op on an unknown session name, **and** an unknown project verb or component |
 | `capability-unavailable` | 409 | a tunnel route on an env with no tunnel capability, an sshd route on an env with no sshd block, or a sandboxed headless create on a pod composed without the sandbox AppArmor profile |
-| `session-busy` | 409 | a headless `send` to a session already busy with an in-flight turn |
+| `session-busy` | 409 | a headless `send` the session refuses: a plain one while a turn is in flight, an opted-in one while that turn is ending or being interrupted |
 | `internal` | 500 | see below |
 
 The 404 path uses the unknown-session sentinels — one for an interactive name, one for a headless name

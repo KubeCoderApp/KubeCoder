@@ -104,8 +104,9 @@ real thing, one throwaway instance per test:
   captures of the real binary. The
   headless engine spawns it through the real `osSpawn` and the launch chain above reaches it under
   real tmux, so both modes the worker drives run against a process on every `go test ./...`. Its
-  contract is [claude-shim/contract.md](claude-shim/contract.md); the bindings, and the accepted risk
-  a reimplementation carries, are [claude-shim/in-the-suite.md](claude-shim/in-the-suite.md).
+  contract is [claude-shim/contract.md](claude-shim/contract.md); the bindings, the one test that
+  spawns a `claude` of its own because it needs a turn held open, and the accepted risk a
+  reimplementation carries, are [claude-shim/in-the-suite.md](claude-shim/in-the-suite.md).
 - **git** — the github-auth step's read-before-write config handling runs against a scratch home in
   `t.TempDir()`. Git's global scope is two files and `$XDG_CONFIG_HOME`/`$GIT_CONFIG_GLOBAL` outrank
   `HOME`, so the fixture neutralises those too and asserts every key it reads came from the scratch

@@ -44,7 +44,7 @@ REFUSAL_SETTINGS='{"crossSessionInbound":"refuse","permissions":{"deny":["ListAg
 # decide it; the rest are stripped so the capture reflects a fresh top-level session rather than
 # this one, and ENABLE_CLAUDEAI_MCP_SERVERS so no remote MCP server is dialled during a turn.
 # KUBECODER_SESSION_NAME is stripped because with it set the managed SessionStart hook re-points the
-# calling session's worker registry entry at the capture's transcript (KC-230).
+# calling session's worker registry entry at the capture's transcript.
 nestingUnset=(
   -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT
   -u CLAUDE_CODE_AGENT -u CLAUDE_CODE_EXECPATH -u CLAUDE_CODE_MESSAGING_SOCKET

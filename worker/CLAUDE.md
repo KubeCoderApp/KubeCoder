@@ -41,7 +41,10 @@ managed policy **render** (`renderpolicy`) an init container runs before the dev
 - **Fail-safe over CLI internals.** A fix around Claude Code's CLI or stream-json behaviour takes the
   blunt robust option — over-wait, never drop data — over one keyed on an undocumented flag, a field
   read out of the bundle, or a status text whose meaning varies by code path; a small delay is an
-  accepted cost. Present the precise option as the alternative, not the default.
+  accepted cost. Present the precise option as the alternative, not the default. The one sanctioned
+  exception is the `origin` mark on a message written into a running headless turn, which the
+  feature cannot work without
+  ([`docs/sessions/headless-engine.md`](docs/sessions/headless-engine.md#an-opted-in-message-joins-the-turn-in-flight-d306)).
 
 ## Specs + docs
 
@@ -54,7 +57,8 @@ doc (and, for a decision, the thin `DNNN` index) reflects it.
 Every feature ships with tests — a feature without a test is incomplete. Tests live beside the code as
 `*_test.go`; surface-③ tests drive the built handler through `net/http/httptest`; fakes and the shared
 factory live in `internal/internaltest`; the whole module runs under `-race`, in CI and locally alike.
-The `claude` both the launcher and the headless engine spawn is the shim, built by the suite itself
+The `claude` both the launcher and the headless engine spawn is the shim, built by the suite itself,
+save in the one test that needs a turn held open
 ([`docs/claude-shim/in-the-suite.md`](docs/claude-shim/in-the-suite.md)).
 Patterns and the real-implementation policy: [`docs/testing.md`](docs/testing.md).
 

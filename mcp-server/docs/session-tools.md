@@ -148,6 +148,15 @@ optional conversation assertion too, checked first
 family's hints, the next step for an environment restarting under the session
 ([error-mapping.md](error-mapping.md#hints-the-next-step-where-the-caller-meets-the-error)).
 
+## A send to a busy session
+
+`send_session_message` carries `mid_turn`, default false, onto the ① body as `midTurn`, so every
+send carries the field. Without it a busy session refuses the send (`session-busy`); with it the
+message joins the turn in flight as its user's own, and that turn's reply — the same
+`get_session_response` — answers it. The worker decides both, and when the opted-in send is refused
+too; the adapter only forwards
+([worker-api.md](../../docs/api/worker-api.md#send-a-turn)).
+
 ## Getting the answer back
 
 `get_session_response` is the **sole** delivery path; nothing is pushed

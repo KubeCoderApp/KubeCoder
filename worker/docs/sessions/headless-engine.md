@@ -15,7 +15,7 @@ the response stream is D150 — see [../api/surface-3.md](../api/surface-3.md) a
 [../api/localhost-subpath.md](../api/localhost-subpath.md)); the `kc session` CLI (a later slice-075
 task) dials the localhost sub-path. This doc is the engine; the wire surface is `api/worker-api.md`.
 
-## The session model — queue-less, one message in flight
+## The session model — queue-less, one turn in flight
 
 - **Status** ∈ `idle | busy | interrupting | ended | error`. (The contracts enum also carries
   `starting`, which the worker never assigns — no snapshot ever reports it.) `Create` registers a
@@ -23,23 +23,27 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
   on-disk files, the condensed log and the raw file, and returns a status snapshot; `sessionId` is
   the conversation the session is bound to — the `resume` id when the request carried one, else
   empty until the first turn mints one).
-- **`Send` has no queue.** A `send` to a session that is not `idle`/`error` returns `ErrBusy` (the
-  HTTP layer maps it to **409 `session-busy`**) — never an enqueue. `send` flips status to `busy`
-  **synchronously** before returning, then runs the turn on a goroutine (the send/response split).
+- **`Send` has no queue.** A `send` to an `idle` or `error` session starts a turn: it flips status
+  to `busy` **synchronously** before returning, then runs the turn on a goroutine (the send/response
+  split). A send to a session with a turn in flight returns `ErrBusy` (the HTTP layer maps it to
+  **409 `session-busy`**) — never an enqueue — save one that opts in with `midTurn` while that turn
+  still takes messages in, which joins the turn rather than waiting for another
+  ([below](#an-opted-in-message-joins-the-turn-in-flight-d306)).
 - **A turn** spawns a fresh `claude` (`--resume <id>` whenever the session is bound to a
   conversation), delivers the one stream-json user envelope on stdin (**left open** so the harness
   re-invokes the model when backgrounded sub-agents/Bash finish), streams stdout into the raw file
   and through the condenser into the condensed log, detects the terminal `result`, then closes
-  stdin + reaps. The subprocess does **not** stay warm between sends — continuity is `--resume`. That envelope is the only message a send writes, except
-  for the worker's own system interactions with the session: the **nudge** (below) is a second user
-  message written into the same open stdin.
+  stdin + reaps. The subprocess does **not** stay warm between sends — continuity is `--resume`.
+  Two other kinds of user message are written into the same open stdin: the worker's own system
+  interaction with the session, the **nudge** (below), and each opted-in message the turn takes in.
 - **One conversation id, not a requested/observed pair.** The engine holds a single `sessionID`: the
   create's `resume` id seeds it, and the last id a turn's stream reports overwrites it. So a create
   that resumes is bound from the moment of create and reports that id on its snapshot and on the
   list; a resume the binary could not honour, or a `/clear` that re-mints the conversation,
   self-corrects on the turn that discovers the new id.
-- **`Interrupt`** kills the in-flight turn's process (`interrupting → idle`) and resolves the message
-  as `interrupted` (no queue to clear); it is a no-op on an idle session.
+- **`Interrupt`** kills the in-flight turn's process (`interrupting → idle`) and resolves the turn
+  as `interrupted`; an opted-in message taken in and not yet written goes with it. It is a no-op on an
+  idle session.
 - Every turn resolution increments a **monotonic turn counter** and buffers one **result event**
   (turn + text + `isError` + `interrupted`), retained until the next `send` or `end` so a
   late/reconnecting reader still gets it. Its text is the **whole turn's**: one prompt emits several
@@ -177,6 +181,64 @@ tier ([../setup/claude-launch.md](../setup/claude-launch.md), D235) — but it c
 nothing else, written whole at every pod start and read-only to the dev container, so this payload
 wins both its keys. A managed-settings key the render later adds would defeat it silently.
 
+### An opted-in message joins the turn in flight (D306)
+
+A send that opts in — `Send(name, message, midTurn)` with `midTurn` set, the wire's `midTurn`
+([worker-api.md](../../../docs/api/worker-api.md#send-a-turn)) — to a `busy` session is taken into
+the turn in flight rather than refused, the way claude.ai gets a message into a remote session that
+is working. To an `idle` or `error` session it starts a turn like any send. The opt-in leaves a plain
+send's refusal in place for every caller that counts on it: `kc session send` and the timer runner
+never opt in.
+
+**When the turn takes it.** The send that starts a turn makes the session **joinable**, and the turn's
+own decision that it is over (`decideOver`) clears that under the engine's lock, so a message is
+either taken in before that decision and answered in the turn, or refused `ErrBusy` after it — a 202
+is never a write into a process the worker is ending. A message taken in (`joinLocked`) wakes the
+turn, which writes it at once. The decision is made at each of the turn's three ends: a terminal
+`result`, the quiet window, EOF. At a `result` that is not an error, or at the quiet window, a
+message taken in and not yet written is written instead and the turn goes on to collect its answer;
+an errored `result` or EOF ends the turn whatever it took in, as a failed spawn does, its result
+reports that end, and an unwritten message is not delivered. An `interrupting` session refuses an
+opted-in send, and so does a `busy` one whose turn has decided it is over and not yet resolved.
+Nothing is held for a later turn: a refused message is the sender's to send again.
+
+**How it is written.** Each message goes into the turn's open stdin as a stream-json user envelope
+marked as its user's own at the top level, beside `type` and `message` (`humanEnvelope`):
+
+```json
+{"message":{"content":"…","role":"user"},"origin":{"kind":"human"},"type":"user"}
+```
+
+The opening prompt and the nudge are written unmarked (`userEnvelope`). The mark is a field read out
+of Claude Code's source, the one exception to the worker's rule of taking the blunt option over one
+keyed on such a field ([../../CLAUDE.md](../../CLAUDE.md), *Fail-safe over CLI internals*), because
+the feature has no blunt option: `claude` takes an unmarked message in all the same, but in the
+probes behind this decision (`claude` 2.1.330, Haiku) the model treated it as untrusted and ignored
+it, and acted on the marked one. Other models are unverified. The stream shows no difference between
+the two, so a `claude` that stops honouring the mark would go unnoticed in use; the message captures
+are where it shows ([../claude-shim/goldens.md](../claude-shim/goldens.md)), because `capture.sh`
+refuses a run whose transcript does not record the message taken in as its user's own.
+
+**What the turn owes for it.** Stdout carries nothing of a written message (`--replay-user-messages`
+is never passed), so the stream cannot tell the two ways `claude` takes one. Written while the turn
+is under way, it is taken in at the next tool result and answered in the turn's own `result`. Written
+after the turn's last tool result, the turn ends on its `result`, `claude` opens a turn of the
+message's own on `system`/`init` at once, and that turn's `result` answers it. Each message written
+therefore charges the turn one more `result` (`turnTracker.message`). A turn of the message's own pays
+the charge, and its text joins the reply. A message taken into the running turn leaves it unpaid,
+and the quiet window releases it, so the turn's result arrives about 30 s after `claude`'s last line
+— once per turn, however many messages it took in. Only the transcript tells the two cases apart (a
+`queue-operation` `remove` with reason `absorbed_mid_turn` for the first), and the 30 s is the price
+of not keying on that undocumented record; an under-charge would close stdin under a message's own
+turn and lose its answer.
+
+**Beside the nudge.** A message written into the turn known to be the nudge's ends that turn being the
+nudge's, so what the model says after it is kept in the reply, the message lines and the raw file;
+what that turn emitted before the write stays left out. A turn that opens while a message's charge is
+outstanding owes two results or more, so it is never taken for the nudge's. A `WAITING` result stays
+out of the reply and the message frames after a message as after any nudge, and its raw line is kept,
+untagged.
+
 ## The condensed log, the raw file + the response stream
 
 Turn output is **condensed on disk**, not a ring buffer. The ported `streamProcessor` maps stream-json
@@ -186,8 +248,9 @@ events to human-readable lines with elapsed stamps (`[init] Session started …`
 result keeps the bare `Done (…)`. The ported `turnTracker` tells a genuinely-**terminal** `result`
 from the **background-yield** boundaries one prompt emits — it counts the results a turn still owes,
 the model's own plus one **delivery turn** per completed background task the CLI has to wake the
-model with, and one for each nudge the worker writes (below), so a completion queued mid-turn is never
-reaped with the process. The log
+model with, one for each nudge the worker writes (below), and one for each opted-in message written
+into the turn ([above](#an-opted-in-message-joins-the-turn-in-flight-d306)), so a completion queued
+mid-turn is never reaped with the process. The log
 **accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
 
 Which completions owe a turn is read off `task_started` and `task_updated`, and a resumed
@@ -213,19 +276,19 @@ closes stdin with a delivery queued and loses part of the answer.
 A turn can therefore end owing a delivery the CLI never sends, and nothing else would resolve it:
 stdin is held open by design, so the process does not exit and no EOF rescues the session. `runTurn`
 bounds that **one** ambiguous end — a `result` has landed and no turn has opened since, nothing is
-still running, and a delivery is outstanding — by resolving the turn after `deliveryQuietWindow`
-(30 s) of silence, with the warning `headless turn resolved on the delivery quiet window`. The
-window arms on the last `result` even when bookkeeping trails it: `task_updated`,
-`background_tasks_changed`, `rate_limit_event`, and the `command_lifecycle` with `state: completed`
-that closes a wakeup's turn after its result. Only a turn's own events disarm it — its opener
-(`system`/`init`, or the `command_lifecycle` with `state: started` a wakeup's turn emits ahead of its
-`init`) and the conversation's messages (`assistant`, `user`, `stream_event`) — and it stays disarmed
-until that turn's `result`. An event of any other type counts as bookkeeping, because one that
-disarmed the window would leave a charged delivery holding the turn open for good. It is **not** a
-turn timeout: a turn with work still running is never in that state, because a live task heartbeats
-`task_progress` into the same stream; the wait restarts on every line the process emits; and the next
-turn's opening event disarms the window outright. The margin comes off the captures, where the whole
-delivery turn takes seconds.
+still running, and a `result` is still owed, for a delivery or for a message the running turn took
+in — by resolving the turn after `deliveryQuietWindow` (30 s) of silence, with the warning `headless
+turn resolved on the delivery quiet window`. The window arms on the last `result` even when
+bookkeeping trails it: `task_updated`, `background_tasks_changed`, `rate_limit_event`, and the
+`command_lifecycle` with `state: completed` that closes a wakeup's turn after its result. Only a
+turn's own events disarm it — its opener (`system`/`init`, or the `command_lifecycle` with `state:
+started` a wakeup's turn emits ahead of its `init`) and the conversation's messages (`assistant`,
+`user`, `stream_event`) — and it stays disarmed until that turn's `result`. An event of any other
+type counts as bookkeeping, because one that disarmed the window would leave a charged delivery
+holding the turn open for good. It is **not** a turn timeout: a turn with work still running is
+never in that state, because a live task heartbeats `task_progress` into the same stream; the wait
+restarts on every line the process emits; and the next turn's opening event disarms the window
+outright. The margin comes off the captures, where the whole delivery turn takes seconds.
 
 A task the model leaves running is the other hold, and it gets **one nudge**. When a `result` —
 the model's own or a delivery turn's — leaves running a task no earlier nudge named, and the stream
@@ -372,12 +435,13 @@ Errors are logged-and-continued (a background-loop swallow, per code-style).
 The engine holds the shared payload-less `status-changed` closure (`statusSignal`, wired once from
 `main.go` through `SetStatusSignal`) and fires it wherever it knows the env's session **set** moved,
 a turn started or was interrupted, or a turn resolved: `Create`, `Send` (after the flip to `busy`; a
-refused send pokes nothing), `Interrupt` (only of a `busy` turn), `End` (a no-op `End` for an unknown
-name pokes nothing), `finishTurn`, and **once per `ReapIdle` sweep that actually reaped**. The three
-turn sites are the moves of a view's [`working`](working.md), so a turn pokes at its send and again
-at its resolution. `appendLog` fires nothing — a poke per streamed chunk would be a storm. So a
-headless session reaches the controller on the same terms an interactive one does, and `/status`
-carries it ([../api/notifications.md](../api/notifications.md)).
+refused send, and one the turn in flight takes in, pokes nothing), `Interrupt` (only of a `busy`
+turn), `End` (a no-op `End` for an unknown name pokes nothing), `finishTurn`, and **once per
+`ReapIdle` sweep that actually reaped**. The three turn sites are the moves of a view's
+[`working`](working.md), so a turn pokes at its send and again at its resolution. `appendLog` fires
+nothing — a poke per streamed chunk would be a storm. So a headless session reaches the controller
+on the same terms an interactive one does, and `/status` carries it
+([../api/notifications.md](../api/notifications.md)).
 
 Teardown (`End` and reap) sets a **`detached` generation flag** on the session under the lock
 **before** it deletes the session's two files and releases the name. An in-flight turn goroutine
@@ -437,7 +501,12 @@ The engine is unit-tested by driving it directly (as `test_claude_session.py` dr
 the condenser event→line mapping + elapsed stamps; the turn-tracker's terminal-vs-yield cases, over
 the committed captures of the real binary as well as authored streams; the
 R-047 one-read regression; the status machine (synchronous busy flip, send-to-busy, interrupt→idle,
-turn increment + buffered result); the response stream (unconditional logs → terminal result, offset
+turn increment + buffered result); the opted-in send (`engine_midturn_test.go`: the envelopes against
+the ones the message captures were driven with, a message taken into the running turn at the
+captured position, several waiting one quiet window, a late one answered by a turn of its own, an
+idle or errored session starting a turn, the two busy refusals, a message taken in at the terminal
+`result` or the quiet window counted in the turn, the send racing the turn's end, and the nudge rules
+after a message); the response stream (unconditional logs → terminal result, offset
 reconnect, buffered-result replay, bounded `incomplete`, ctx cancel, offsets == on-disk byte
 positions); the message frames over the captures (one per message, held until settled, the final
 flag, the nudge rule, replay by offset); the raw file over the captures (verbatim, the nudge's turn

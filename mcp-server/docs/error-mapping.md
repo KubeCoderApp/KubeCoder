@@ -34,7 +34,10 @@ meets when the environment under its session restarts:
   the conversation on with `start_headless_session(resume=<conversation_id>)` and send it
   `"continue"`.
 - **`session-busy`** — the session is mid-turn and the environment is fine: collect the turn with
-  `get_session_response` before sending again.
+  `get_session_response` before sending again. It goes on to say what the refusal means for each
+  send: one without `mid_turn` is refused while any turn is in flight, and `mid_turn: true` adds the
+  message to the running turn instead, refused only while that turn is ending or being interrupted.
+  The send is the one drive tool this slug comes from, so the hint names its argument.
 
 Hints are keyed per family because a slug means different things on different routes: `conflict` is
 the shared gate's environment-not-running on the session routes and a hash mismatch on a file

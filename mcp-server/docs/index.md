@@ -30,8 +30,8 @@ doc — read the entry for the area you are changing.
   handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
   interactive start's first-turn seed, the headless start's four launch knobs and the `env_vars`
   refusal beside them, its sandbox and fleet opt-out knobs that only narrow and the worker refusals
-  they can meet, the headless-only guard, and the long-poll that delivers a turn on the
-  surface's shared 15/60-minute wait budget.
+  they can meet, the headless-only guard, the send's opt-in to join a busy turn, and the long-poll
+  that delivers a turn on the surface's shared 15/60-minute wait budget.
 - [session-conversation.md](session-conversation.md) — the second identity beside the handle (D259):
   `conversation_id` on both readers, `resume` carrying a conversation across a pod restart, and the
   opt-in `expect_conversation_id` assertion that refuses a handle now naming a stranger.

@@ -343,7 +343,8 @@ folder must exist at create, or nothing is created.
 Three rules matter:
 
 - **One message in flight, no queue.** A `send` to a session that is still working is **refused**,
-  not queued. Wait for the turn to finish, or interrupt it.
+  not queued. Wait for the turn to finish, or interrupt it. Over the MCP adapter a send can instead
+  [join the turn that is running](../using/automation.md#the-tools).
 - **[`kc session interrupt`](../reference/cli/kc-session-interrupt.md)** kills the turn that is
   running and hands the session back idle. It does nothing to an idle session.
 - **An idle headless session is reaped after an hour.** Its name is released and its log deleted.

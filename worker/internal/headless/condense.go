@@ -1,7 +1,7 @@
 // Package headless is the worker's headless Claude-session engine (slice 075): a second session
 // kind, beside the tmux session.Manager, that drives a `claude` subprocess over stream-json stdin
-// with a queue-less status machine, one message in flight, a replayable on-disk condensed log, an
-// interrupt-as-kill, and a 1h idle reaper. It holds session state across calls (continuity via
+// with a queue-less status machine, a replayable on-disk condensed log, an interrupt-as-kill, and a
+// 1h idle reaper. It holds session state across calls (continuity via
 // `--resume`); the driven process is not required to stay warm and does NOT survive a pod restart
 // (headless state is process-lifetime, never persisted to the durable registry).
 //

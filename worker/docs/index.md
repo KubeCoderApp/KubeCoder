@@ -186,7 +186,8 @@ the root [`docs/`](../../docs/index.md).
   un-nudged, and the exclusion that keeps a background-shell nudge out of the environment's use
   (D200).
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
-  queue-less status machine, the one conversation id a session is bound to, how a turn is counted
+  queue-less status machine and the opted-in message a busy turn takes in, marked as its user's own
+  (D306), the one conversation id a session is bound to, how a turn is counted
   terminal and the single bounded wait behind that, the one nudge a task the model left running
   gets, the whole-turn reply a resolution buffers and the nudge exchange it leaves out, the
   replayable on-disk log with its offset stream, the message line that carries each main-thread
@@ -248,12 +249,12 @@ the root [`docs/`](../../docs/index.md).
 - [claude-shim/modes.md](claude-shim/modes.md) — what each mode then does: the headless turn loop
   ended by EOF and its two-prefix scripting table, the interactive start order and its never-`busy`
   status file, and the command-hook discovery both modes share.
-- [claude-shim/goldens.md](claude-shim/goldens.md) — the twenty-one captures of the real binary, the
-  dev-container-only `capture.sh` that takes them, all or the named scenarios (holding stdin open
-  for the ones a stdin EOF would distort) and the `provenance.json` that records what produced them,
-  the standing chore that catches drift from the real binary, the textual per-group scrub with its
-  synthetic values and the redaction that blanks machine- and account-specific payloads, and what
-  the captures turned out to hold.
+- [claude-shim/goldens.md](claude-shim/goldens.md) — the twenty-four captures of the real binary,
+  the dev-container-only `capture.sh` that takes them, all or the named scenarios (holding stdin
+  open for the ones a stdin EOF would distort) and the `provenance.json` that records what produced
+  them, the standing chore that catches drift from the real binary, the textual per-group scrub with
+  its synthetic values and the redaction that blanks machine- and account-specific payloads, and
+  what the captures turned out to hold.
 - [claude-shim/templating.md](claude-shim/templating.md) — how a capture becomes one run's output:
   what is rewritten (session id, every identifier, the capture root, the unscripted answer) and what
   is replayed exactly as captured.
@@ -262,8 +263,9 @@ the root [`docs/`](../../docs/index.md).
   fixed fields and the five events, and the `start`+`exit` pair a rejected argv still leaves.
 - [claude-shim/in-the-suite.md](claude-shim/in-the-suite.md) — the five bindings the worker's own
   suite runs the shim through (the shared in-process turn script, the binary end-to-end, the spawner
-  contract, the two reader-agreement tests, the interactive launch under real tmux) and the accepted
-  risk a reimplementation carries.
+  contract, the two reader-agreement tests, the interactive launch under real tmux), the one test
+  that spawns a `claude` of its own to hold a turn open, and the accepted risk a reimplementation
+  carries.
 - [claude-shim/image.md](claude-shim/image.md) — the one-file `scratch` image whose root *is* a home
   directory's `.local`, so the binary lands where `images.localHome` must provide `claude`: the two
   build stages, the repo-root context, and why it needs no `ENTRYPOINT`.

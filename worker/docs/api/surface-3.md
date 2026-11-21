@@ -32,7 +32,7 @@ the same fixture. Add a route there, not only here.
 | `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
 | `DELETE /sessions/{name}` | bearer | the **unified** end (kind-aware: headless teardown or tmux stop); idempotent 204 |
 | `POST /sessions/headless` | bearer | create a headless session → 200 status snapshot; **400 `validation-error`** for a `KUBECODER_` env NAME or a sandbox scope it cannot hold, **409 `capability-unavailable`** for a sandboxed create on a pod without the sandbox profile — nothing created either way |
-| `POST /sessions/headless/{name}/messages` | bearer | send a turn → **202 no body**; **409 `session-busy`** if busy; 404 unknown |
+| `POST /sessions/headless/{name}/messages` | bearer | send a turn → **202 no body**; **409 `session-busy`** if busy, save an opted-in (`midTurn`) send the turn in flight takes in; 404 unknown |
 | `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`/`format`); see below |
 | `GET /sessions/headless/{name}/log` | bearer | condensed-log `head`/`tail` (condensed lines only) |
 | `POST /sessions/headless/{name}/interrupt` | bearer | interrupt the in-flight turn → **204 no body** |
@@ -117,9 +117,11 @@ which kind owns it. Route precedence is Go 1.22 most-specific-wins: the literal 
 `claude`,`claude-N`, so there is no real collision.
 
 - **`send` → 202 no body; `interrupt` → 204 no body.** No endpoint returns another endpoint's shape.
-  A `send` to a busy session is a **409 with the dedicated `session-busy` problem type** (not the
-  generic `capability-unavailable`) so the controller ① can pass "busy, re-poll" through distinctly
-  from its own env-not-running 409. An unknown / non-headless name on any headless op is 404.
+  A `send` the session refuses — a plain one while it is busy, an opted-in one while its turn is
+  ending or being interrupted ([worker-api.md](../../../docs/api/worker-api.md#send-a-turn)) — is a
+  **409 with the dedicated `session-busy` problem type** (not the generic `capability-unavailable`)
+  so the controller ① can pass "busy, re-poll" through distinctly from its own env-not-running 409.
+  An unknown / non-headless name on any headless op is 404.
 - **The unified status `waitMs` is capped at 10 s.** `GET /sessions/{name}?waitMs` is a buffered JSON
   endpoint riding the controller's shared 15 s worker client, so a larger `waitMs` is clamped to 10 s
   — it can never long-poll past that read timeout into a spurious 502. The response SSE (a dedicated

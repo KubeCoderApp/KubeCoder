@@ -165,7 +165,7 @@ no second registry/tmux implementation.
   an empty or malformed one included, is also its window's heartbeat: the environment counts as in
   use while one arrived within the reaper's grace window ([../env-use.md](../env-use.md)).
 - **The headless drive ops** — `POST /local/sessions/headless` (create), `POST
-  /local/sessions/headless/{name}/messages` (send → 202; 409 `session-busy` if busy), `GET
+  /local/sessions/headless/{name}/messages` (send → 202; 409 `session-busy` as on surface ③), `GET
   /local/sessions/headless/{name}/response` (the response SSE; the CLI opens it unbounded and
   reconnects with its last `offset`), `GET /local/sessions/headless/{name}/log` (head/tail), `POST
   /local/sessions/headless/{name}/interrupt` (→ 204). These mirror surface ③ one-for-one over the

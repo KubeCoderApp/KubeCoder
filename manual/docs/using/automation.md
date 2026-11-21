@@ -367,8 +367,16 @@ Conventions for writing a session client:
   `--enable-cross-session-messaging`: a session that needs one of those is created in the pod.
 - **The drive tools are headless-only.** `send_session_message`, `get_session_response`,
   `get_session_log` and `interrupt_session` refuse an interactive session outright.
-- **One message in flight, no queue.** `send_session_message` returns immediately, flips the
-  session busy, and **errors** if it is already busy.
+- **A busy session refuses a send, unless the send asks to join its turn.** `send_session_message`
+  returns immediately. To a session that is not working it starts a turn and flips the session busy.
+  To a busy one it **errors** with `session-busy`, and nothing is queued — unless you pass
+  `mid_turn: true`. The message then joins the turn that is running, as your own words to Claude,
+  and that turn's `get_session_response` reply answers it too. When Claude takes the message into
+  the work it is doing, that reply comes about 30 seconds after the session's last output; a message
+  that arrives as Claude is finishing gets a turn of its own, and its answer lands in the same
+  reply. A `mid_turn` send still errors while the turn is ending or being interrupted: collect that
+  turn, then send again. If the turn fails or is interrupted after a `mid_turn` send was accepted,
+  the message may not have reached Claude; the reply's `state` says how the turn ended.
 - **The answer comes by polling — but one poll is usually enough.** `get_session_response` holds
   the connection open until the turn completes, on the same budget the environment waits take: a
   `wait_ms` defaulting to **15 minutes**, capped at **60**, an over-long ask cut to the cap. So the
