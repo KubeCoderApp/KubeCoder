@@ -365,8 +365,10 @@ name that is not a live headless session.
 
 The headless **status machine** is `HeadlessStatus` ∈
 `{ starting, idle, busy, interrupting, ended, error }`: `starting` → `idle` once ready; a send
-flips `idle` → `busy` **synchronously**; a send while `busy` is a `409 session-busy` (never
-enqueued); `interrupting` resolves an in-flight turn back to `idle`; `ended`/`error` are terminal.
+flips `idle` → `busy` **synchronously**; a plain send while `busy` is a `409 session-busy` (never
+enqueued), and one that opts in with `midTurn` joins the turn in flight
+([Send a turn](#send-a-turn)); `interrupting` resolves an in-flight turn back to `idle`;
+`ended`/`error` are terminal.
 `session-busy` is its own problem type, so it stays distinguishable through the controller proxy.
 
 ### Status snapshot shape (both kinds)
@@ -460,10 +462,28 @@ name another way can still send to it.
 ### Send a turn
 `POST /sessions/headless/{name}/messages`:
 ```jsonc
-{ "message": "run the test suite" }
+{ "message": "run the test suite", "midTurn": true }
 ```
-Delivered to the engine as one stream-json user envelope; flips `status` to `busy` **synchronously**
-before returning. `202 Accepted`, **no body**; `409 session-busy` if already busy (**no enqueue**).
+`midTurn` is optional, `false` when absent. A send to an `idle` or `error` session starts a turn
+whatever `midTurn` says: the message is delivered to the engine as one stream-json user envelope,
+and `status` flips to `busy` **synchronously** before returning. `202 Accepted`, **no body**.
+
+A send to a `busy` session depends on `midTurn`:
+
+- **Plain** (`midTurn` absent or `false`): `409 session-busy` (**no enqueue**).
+- **Opted in** (`midTurn: true`): `202`, and the message joins the turn in flight. It is written
+  into the running `claude`'s stdin marked as its user's own, `"origin": {"kind": "human"}` beside
+  the envelope's `type` and `message`. `claude` takes it into the running turn or, when it arrives
+  after the turn's last tool call, answers it with a turn of its own. Either way the turn's one
+  `result`, the one the response stream delivers, carries the answer; a turn of `claude`'s own has
+  its text joined to the first's. When `claude` takes a message into the running turn, that
+  `result` arrives about 30 s after `claude`'s last one. Once the turn has decided it is over — on
+  its terminal `result`, after that wait, or on its process's exit — and while `status` is still
+  `busy`, an opted-in send is `409 session-busy`. A message accepted and not yet written when the
+  turn ends on an errored `result` or on the process's exit is not delivered, and that turn's
+  `result` reports the error.
+
+Either send to an `interrupting` session is `409 session-busy`.
 
 ### Response stream (SSE)
 `GET /sessions/headless/{name}/response?waitMs=N&offset=M&format=F` → an SSE stream
@@ -817,7 +837,7 @@ malformed/empty body reads as `""` — a clear):
 | `400` | `validation-error` — a headless create whose `env` carries a `KUBECODER_`-prefixed NAME, or whose sandbox scope the worker refuses; a headless `response` stream whose `format` is neither `condensed` nor `raw` |
 | `401` | bad/absent per-env control token (every route except the two probes) |
 | `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops); unknown project `{verb}` or component |
-| `409` | capability not enabled (`capability-unavailable`), a boxed headless create on a pod without the sandbox profile among them; headless send to a busy session (`session-busy`) |
+| `409` | capability not enabled (`capability-unavailable`), a boxed headless create on a pod without the sandbox profile among them; a headless send the session refuses ([Send a turn](#send-a-turn); `session-busy`) |
 | `503` | not ready (worker gating setup in progress) — on `/readyz` |
 | `500` | `internal` (incl. a malformed `.kubecoder/project.yaml` on the project route) |
 

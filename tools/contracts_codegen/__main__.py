@@ -491,8 +491,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         sandbox_read_only_cwd=True,
         disable_fleet_admin=True,
     ),
-    # The single required `message` (slice 075): plain ASCII, no `<`/`>`/`&`.
-    "HeadlessSendRequest": HeadlessSendRequest(message="run the test suite"),
+    # The required `message` (slice 075): plain ASCII, no `<`/`>`/`&`; `midTurn` true, its
+    # non-default value.
+    "HeadlessSendRequest": HeadlessSendRequest(message="run the test suite", mid_turn=True),
     # Both required fields non-zero (slice 075): a plain-ASCII condensed line + a non-zero offset.
     "LogEvent": LogEvent(line="assistant produced output", offset=1024),
     # Every field required and non-zero (slice 245): a plain-ASCII message, `final` true, a

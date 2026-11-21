@@ -3559,6 +3559,18 @@ def test_headless_send_request_message_is_required() -> None:
         HeadlessSendRequest.model_validate({})
 
 
+def test_headless_send_request_mid_turn_defaults_off_and_rides_as_mid_turn() -> None:
+    # The opt-in rides as camelCase `midTurn`; absent, it is the plain send.
+    assert HeadlessSendRequest.model_validate({"message": "hi"}).mid_turn is False
+    assert HeadlessSendRequest(message="hi").model_dump(by_alias=True) == {
+        "message": "hi",
+        "midTurn": False,
+    }
+    req = HeadlessSendRequest.model_validate({"message": "hi", "midTurn": True})
+    assert req.mid_turn is True
+    assert HeadlessSendRequest.model_validate(req.model_dump(by_alias=True)) == req
+
+
 def test_log_event_round_trips() -> None:
     # slice 075: the condensed line + its on-disk byte offset (the reconnect cursor) round-trip.
     event = LogEvent(line="assistant produced output", offset=1024)

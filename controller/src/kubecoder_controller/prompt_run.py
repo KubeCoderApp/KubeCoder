@@ -94,6 +94,7 @@ from kubecoder_contracts import (
     EnvWait,
     EnvWaitOutcome,
     HeadlessCreateRequest,
+    HeadlessSendRequest,
     LogEvent,
     MessageEvent,
     ProblemType,
@@ -806,7 +807,7 @@ class PromptRunner:
         """Send ``prompt`` and read the response stream to the turn's result, within the run
         timeout."""
         async with asyncio.timeout(self._run_timeout.total_seconds()):
-            await self._sessions.send(env_id, name, prompt)
+            await self._sessions.send(env_id, name, HeadlessSendRequest(message=prompt))
             offset: int | None = None
             while True:
                 stream = await self._sessions.response(env_id, name, None, offset, None)

@@ -154,11 +154,16 @@
     },
     "HeadlessSendRequest": {
       "additionalProperties": false,
-      "description": "The send-a-turn request body (slice 075) \u2014 worker input.\n\n``message`` is the prompt text, delivered to the engine as one stream-json user envelope.\nThe send flips the session ``busy`` synchronously and returns ``202`` with no body; a send\nwhile already ``busy`` is a ``409 session-busy`` (never enqueued).",
+      "description": "The send-a-turn request body (slice 075) \u2014 worker input.\n\n``message`` is the prompt text, delivered to the engine as one stream-json user envelope. A\nsend to an ``idle`` or ``error`` session flips it ``busy`` synchronously, starting a turn, and\nreturns ``202`` with no body. ``mid_turn`` decides a send to a ``busy`` session: ``False`` \u2014\nthe default, and what an absent field means \u2014 is a ``409 session-busy`` (never enqueued);\n``True`` takes the message into the turn in flight as its user's own, ``202``, until that turn\nhas decided it is over, and is a ``409 session-busy`` after. Either send to an\n``interrupting`` session is a ``409 session-busy``.",
       "properties": {
         "message": {
           "title": "Message",
           "type": "string"
+        },
+        "midTurn": {
+          "default": false,
+          "title": "Midturn",
+          "type": "boolean"
         }
       },
       "required": [
@@ -168,7 +173,7 @@
       "type": "object"
     },
     "HeadlessStatus": {
-      "description": "The queue-less headless engine's status machine (slice 075).\n\n``starting`` \u2192 ``idle`` once the engine is ready; a ``send`` flips ``idle`` \u2192 ``busy``\nsynchronously (a second send while ``busy`` is a 409 ``session-busy``, never enqueued);\n``interrupting`` is the transient teardown of an in-flight turn back to ``idle``;\n``ended`` is a cleanly finished engine and ``error`` a failed one.",
+      "description": "The queue-less headless engine's status machine (slice 075).\n\n``starting`` \u2192 ``idle`` once the engine is ready; a ``send`` flips ``idle`` \u2192 ``busy``\nsynchronously (a second send while ``busy`` is a 409 ``session-busy``, never enqueued, unless\nit sets ``mid_turn`` and joins the turn in flight);\n``interrupting`` is the transient teardown of an in-flight turn back to ``idle``;\n``ended`` is a cleanly finished engine and ``error`` a failed one.",
       "enum": [
         "starting",
         "idle",

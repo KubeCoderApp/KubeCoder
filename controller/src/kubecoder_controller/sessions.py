@@ -40,6 +40,7 @@ import httpx
 from kubecoder_contracts import (
     EnvStatus,
     HeadlessCreateRequest,
+    HeadlessSendRequest,
     Problem,
     ProblemType,
     SessionCwdsResponse,
@@ -180,10 +181,10 @@ class SessionService:
             _CREATE_REFUSALS,
         )
 
-    async def send(self, env_id: str, name: str, message: str) -> None:
+    async def send(self, env_id: str, name: str, request: HeadlessSendRequest) -> None:
         await self._proxy(
             env_id,
-            lambda pod_ip, token: self._worker.send_headless(pod_ip, token, name, message),
+            lambda pod_ip, token: self._worker.send_headless(pod_ip, token, name, request),
         )
 
     async def get_log(

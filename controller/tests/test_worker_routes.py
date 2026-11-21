@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 
+from kubecoder_contracts import HeadlessSendRequest
 from kubecoder_controller.worker_client import WorkerClient
 
 # Canned per-path response bodies, copied verbatim from the shapes ``test_worker_client.py`` drives
@@ -130,7 +131,7 @@ def _record_client_routes() -> set[tuple[str, str]]:
         await client.set_env_name(_POD_IP, _TOKEN, _NAME)
         # 075 headless drive — the buffered ops (the response SSE is streamed separately).
         await client.create_headless(_POD_IP, _TOKEN, None)
-        await client.send_headless(_POD_IP, _TOKEN, _NAME, "hello")
+        await client.send_headless(_POD_IP, _TOKEN, _NAME, HeadlessSendRequest(message="hello"))
         await client.get_session_log(_POD_IP, _TOKEN, _NAME, None, None)
         await client.interrupt_headless(_POD_IP, _TOKEN, _NAME)
         await client.get_session_status(_POD_IP, _TOKEN, _NAME, None)

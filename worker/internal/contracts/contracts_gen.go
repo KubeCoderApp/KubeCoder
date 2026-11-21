@@ -190,13 +190,23 @@ type HeadlessCreateRequest struct {
 // The send-a-turn request body (slice 075) — worker input.
 //
 // “message“ is the prompt text, delivered to the engine as one stream-json user
-// envelope.
-// The send flips the session “busy“ synchronously and returns “202“ with no
-// body; a send
-// while already “busy“ is a “409 session-busy“ (never enqueued).
+// envelope. A
+// send to an “idle“ or “error“ session flips it “busy“ synchronously,
+// starting a turn, and
+// returns “202“ with no body. “mid_turn“ decides a send to a “busy“ session:
+// “False“ —
+// the default, and what an absent field means — is a “409 session-busy“ (never
+// enqueued);
+// “True“ takes the message into the turn in flight as its user's own, “202“,
+// until that turn
+// has decided it is over, and is a “409 session-busy“ after. Either send to an
+// “interrupting“ session is a “409 session-busy“.
 type HeadlessSendRequest struct {
 	// Message corresponds to the JSON schema field "message".
 	Message string `json:"message"`
+
+	// MidTurn corresponds to the JSON schema field "midTurn".
+	MidTurn bool `json:"midTurn,omitempty"`
 }
 
 type HeadlessStatus string

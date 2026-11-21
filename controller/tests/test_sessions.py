@@ -11,6 +11,7 @@ import pytest
 
 from kubecoder_contracts import (
     HeadlessCreateRequest,
+    HeadlessSendRequest,
     HeadlessStatus,
     SessionCwdsResponse,
     SessionListResponse,
@@ -74,7 +75,7 @@ class FakeWorker:
         self.calls: list[tuple[str, str, str, str | None]] = []
         self.start_requests: list[SessionStartRequest | None] = []
         self.create_requests: list[HeadlessCreateRequest | None] = []
-        self.messages: list[str] = []
+        self.send_requests: list[HeadlessSendRequest] = []
         self.log_args: list[tuple[int | None, int | None]] = []
         self.status_wait_ms: list[int | None] = []
 
@@ -122,8 +123,10 @@ class FakeWorker:
             status=HeadlessStatus.idle,
         )
 
-    async def send_headless(self, pod_ip: str, token: str, name: str, message: str) -> None:
-        self.messages.append(message)
+    async def send_headless(
+        self, pod_ip: str, token: str, name: str, request: HeadlessSendRequest
+    ) -> None:
+        self.send_requests.append(request)
         self._do("send", pod_ip, token, name)
 
     async def get_session_log(
@@ -399,10 +402,10 @@ def test_send_forwards_message_and_returns_none(
     worker = FakeWorker()
     svc = _service(config, settings, metadata_store, worker)
 
-    result = asyncio.run(svc.send(ENV_ID, "claude", "do the thing"))
+    result = asyncio.run(svc.send(ENV_ID, "claude", HeadlessSendRequest(message="do the thing")))
 
     assert result is None
-    assert worker.messages == ["do the thing"]
+    assert worker.send_requests == [HeadlessSendRequest(message="do the thing")]
     assert worker.calls == [("send", "10.0.0.7", TOKEN, "claude")]
 
 
@@ -413,7 +416,7 @@ def test_send_busy_session_passes_through_409_session_busy(
     # NOT collapsed to 500, and NOT the env-not-running conflict type.
     svc = _service(config, settings, metadata_store, FakeWorker(http_status=409))
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.send(ENV_ID, "claude", "hi"))
+        asyncio.run(svc.send(ENV_ID, "claude", HeadlessSendRequest(message="hi")))
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "session-busy"
     # The curated operator copy on this branch is unchanged by the §4c leak fix (it is the
@@ -429,7 +432,7 @@ def test_env_not_running_409_is_distinct_conflict_type(
     # so an ① driver tells "busy, re-poll" (session-busy) from "env down" (conflict) by type.
     svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.send(ENV_ID, "claude", "hi"))
+        asyncio.run(svc.send(ENV_ID, "claude", HeadlessSendRequest(message="hi")))
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "conflict"
 
@@ -846,7 +849,7 @@ def test_curated_worker_4xx_logs_below_warning(
 
     with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.sessions"):
         with pytest.raises(ProblemException):
-            asyncio.run(svc.send(ENV_ID, "claude", "hi"))
+            asyncio.run(svc.send(ENV_ID, "claude", HeadlessSendRequest(message="hi")))
 
     levels = [r.levelno for r in caplog.records if r.name == "kubecoder_controller.sessions"]
     assert levels == [logging.DEBUG]

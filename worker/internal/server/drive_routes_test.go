@@ -201,6 +201,42 @@ func TestSendHeadlessBusy409(t *testing.T) {
 	}
 }
 
+// Both doors pass the send's midTurn opt-in on to the drive; an absent one is the plain send.
+func TestSendHeadlessForwardsTheMidTurnOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		midTurn bool
+	}{
+		{"opted in", `{"message":"also this","midTurn":true}`, true},
+		{"plain", `{"message":"also this","midTurn":false}`, false},
+		{"absent", `{"message":"also this"}`, false},
+	} {
+		for _, door := range []struct {
+			name string
+			send func(fd *internaltest.FakeDrive) *httptest.ResponseRecorder
+		}{
+			{"surface 3", func(fd *internaltest.FakeDrive) *httptest.ResponseRecorder {
+				return doBodyToken(t, server.New(readyDrive(fd)), "POST", "/sessions/headless/claude/messages", authToken, tc.body)
+			}},
+			{"localhost", func(fd *internaltest.FakeDrive) *httptest.ResponseRecorder {
+				return doBody(t, localDrive(fd), "POST", "/local/sessions/headless/claude/messages", tc.body)
+			}},
+		} {
+			t.Run(tc.name+"/"+door.name, func(t *testing.T) {
+				fd := &internaltest.FakeDrive{}
+				if rec := door.send(fd); rec.Code != http.StatusAccepted {
+					t.Fatalf("status = %d, want 202", rec.Code)
+				}
+				want := internaltest.DriveSend{Name: "claude", Message: "also this", MidTurn: tc.midTurn}
+				if len(fd.SendCalls) != 1 || fd.SendCalls[0] != want {
+					t.Errorf("Send calls = %+v, want [%+v]", fd.SendCalls, want)
+				}
+			})
+		}
+	}
+}
+
 // A send to an unknown/non-headless name → 404 not-found.
 func TestSendHeadlessUnknown404(t *testing.T) {
 	fd := &internaltest.FakeDrive{SendErr: headless.ErrUnknownSession}

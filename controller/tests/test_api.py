@@ -1904,6 +1904,53 @@ def test_headless_send_route_keeps_its_worker_mapping(
     assert resp.json()["title"] != worker.json()["title"]
 
 
+@pytest.mark.parametrize(
+    ("body", "mid_turn"),
+    [
+        ({"message": "hi", "midTurn": True}, True),
+        ({"message": "hi", "midTurn": False}, False),
+        ({"message": "hi"}, False),
+    ],
+    ids=["opted-in", "plain", "absent"],
+)
+def test_headless_send_route_forwards_the_mid_turn_opt_in(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    body: dict[str, object],
+    mid_turn: bool,
+) -> None:
+    # The send's opt-in reaches the worker's body; an absent one is the plain send.
+    requests: list[httpx.Request] = []
+    client = _headless_worker_client(
+        config, settings, metadata_store, httpx.Response(202), requests
+    )
+
+    resp = client.post(f"{_HEADLESS_ROUTE}/claude/messages", headers=AUTH, json=body)
+
+    assert resp.status_code == 202
+    assert requests[0].url.path == "/sessions/headless/claude/messages"
+    assert json.loads(requests[0].content) == {"message": "hi", "midTurn": mid_turn}
+
+
+def test_headless_send_route_passes_an_opted_in_send_s_409_through(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A worker that refuses an opted-in send (its turn is ending or being interrupted) answers the
+    # same session-busy the plain send's refusal does.
+    requests: list[httpx.Request] = []
+    worker = _worker_problem(409, "session-busy", "session is busy with an in-flight turn")
+    client = _headless_worker_client(config, settings, metadata_store, worker, requests)
+
+    resp = client.post(
+        f"{_HEADLESS_ROUTE}/claude/messages", headers=AUTH, json={"message": "hi", "midTurn": True}
+    )
+
+    assert resp.status_code == 409
+    assert resp.json()["type"] == "session-busy"
+    assert json.loads(requests[0].content)["midTurn"] is True
+
+
 def test_state_stream_pushes_the_snapshot_then_the_next_projection(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

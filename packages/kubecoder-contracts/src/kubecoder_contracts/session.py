@@ -77,7 +77,8 @@ class HeadlessStatus(StrEnum):
     """The queue-less headless engine's status machine (slice 075).
 
     ``starting`` → ``idle`` once the engine is ready; a ``send`` flips ``idle`` → ``busy``
-    synchronously (a second send while ``busy`` is a 409 ``session-busy``, never enqueued);
+    synchronously (a second send while ``busy`` is a 409 ``session-busy``, never enqueued, unless
+    it sets ``mid_turn`` and joins the turn in flight);
     ``interrupting`` is the transient teardown of an in-flight turn back to ``idle``;
     ``ended`` is a cleanly finished engine and ``error`` a failed one.
     """
@@ -344,12 +345,17 @@ class HeadlessCreateRequest(CamelModel):
 class HeadlessSendRequest(CamelModel):
     """The send-a-turn request body (slice 075) — worker input.
 
-    ``message`` is the prompt text, delivered to the engine as one stream-json user envelope.
-    The send flips the session ``busy`` synchronously and returns ``202`` with no body; a send
-    while already ``busy`` is a ``409 session-busy`` (never enqueued).
+    ``message`` is the prompt text, delivered to the engine as one stream-json user envelope. A
+    send to an ``idle`` or ``error`` session flips it ``busy`` synchronously, starting a turn, and
+    returns ``202`` with no body. ``mid_turn`` decides a send to a ``busy`` session: ``False`` —
+    the default, and what an absent field means — is a ``409 session-busy`` (never enqueued);
+    ``True`` takes the message into the turn in flight as its user's own, ``202``, until that turn
+    has decided it is over, and is a ``409 session-busy`` after. Either send to an
+    ``interrupting`` session is a ``409 session-busy``.
     """
 
     message: str
+    mid_turn: bool = False  # → midTurn; a busy session takes the message into its turn in flight
 
 
 class LogEvent(CamelModel):

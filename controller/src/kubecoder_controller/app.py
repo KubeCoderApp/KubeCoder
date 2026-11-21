@@ -771,7 +771,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     async def send_headless_message(env_id: str, name: str, body: HeadlessSendRequest) -> Response:
         # 202 passthrough, no body (CT-25). A worker 409 session-busy surfaces as a distinct ①
         # 409 (session-busy type), not conflated with the env-not-running 409 conflict.
-        await context.session_service.send(env_id, name, body.message)
+        await context.session_service.send(env_id, name, body)
         return Response(status_code=202)
 
     @app.get(

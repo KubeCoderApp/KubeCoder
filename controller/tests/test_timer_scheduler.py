@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     EnvWait,
     EnvWaitOutcome,
     HeadlessCreateRequest,
+    HeadlessSendRequest,
     HeadlessStatus,
     IssueSeverity,
     ProblemType,
@@ -158,7 +159,7 @@ class FakeWorker:
         self.fail_on: set[str] = set()  # ops that answer unreachable
         self.calls: list[tuple[str, str, str | None]] = []  # (op, env id, session name)
         self.created: list[tuple[str, HeadlessCreateRequest | None]] = []
-        self.sent: list[tuple[str, str, str]] = []  # (env id, session name, message)
+        self.sent: list[tuple[str, str, HeadlessSendRequest]] = []  # (env id, session name, body)
         # Session name → the conversation a status read answers, else `<name>-conversation`.
         self.conversations: dict[str, str] = {}
         # Session name → the condensed log a log read answers, else one line naming the session.
@@ -194,9 +195,11 @@ class FakeWorker:
             status=HeadlessStatus.idle,
         )
 
-    async def send_headless(self, pod_ip: str, _token: str, name: str, message: str) -> None:
+    async def send_headless(
+        self, pod_ip: str, _token: str, name: str, request: HeadlessSendRequest
+    ) -> None:
         env_id = self._do("send", pod_ip, name)
-        self.sent.append((env_id, name, message))
+        self.sent.append((env_id, name, request))
 
     async def interrupt_headless(self, pod_ip: str, _token: str, name: str) -> None:
         self._do("interrupt", pod_ip, name)
@@ -546,7 +549,7 @@ def test_a_due_timer_runs_in_the_first_available_environment_and_records_its_res
     assert h.worker.created == [
         (ALPHA, HeadlessCreateRequest(model="opus", reasoning_effort="high"))
     ]
-    assert h.worker.sent == [(ALPHA, "claude-1", "Triage the board.")]
+    assert h.worker.sent == [(ALPHA, "claude-1", HeadlessSendRequest(message="Triage the board."))]
     assert h.streams.opened == [("claude-1", None, None)]  # unbounded: read to the result
     assert h.worker.ops(ALPHA) == ["list", "create", "send", "status", "log", "stop"]
     assert h.worker.ops(BETA) == []

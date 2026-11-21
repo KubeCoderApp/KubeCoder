@@ -1281,7 +1281,7 @@ def test_send_session_message_posts_and_returns_empty() -> None:
     post = seen[-1]
     assert post["method"] == "POST"
     assert post["path"] == f"/environments/{ENV}/sessions/headless/{NAME}/messages"
-    assert json.loads(post["body"]) == {"message": "do it"}
+    assert json.loads(post["body"]) == {"message": "do it", "midTurn": False}
 
 
 def test_send_to_busy_session_is_distinct_busy_error() -> None:

@@ -18,6 +18,7 @@ import httpx
 
 from kubecoder_contracts import (
     HeadlessCreateRequest,
+    HeadlessSendRequest,
     ProjectCommandResult,
     SessionCwdsResponse,
     SessionListResponse,
@@ -144,15 +145,17 @@ class WorkerClient:
         resp = await self._request("POST", pod_ip, "/sessions/headless", token, json_body=body)
         return StatusSnapshot.model_validate(resp.json())
 
-    async def send_headless(self, pod_ip: str, token: str, name: str, message: str) -> None:
-        # 202 with no body; the worker flips the session busy synchronously. A worker 409
-        # session-busy raises through _request's raise_for_status → SessionService maps it to 409.
+    async def send_headless(
+        self, pod_ip: str, token: str, name: str, request: HeadlessSendRequest
+    ) -> None:
+        # 202 with no body. A worker 409 session-busy raises through _request's raise_for_status →
+        # SessionService maps it to 409.
         await self._request(
             "POST",
             pod_ip,
             f"/sessions/headless/{quote(name, safe='')}/messages",
             token,
-            json_body={"message": message},
+            json_body=request.model_dump(by_alias=True),
         )
 
     async def get_session_log(

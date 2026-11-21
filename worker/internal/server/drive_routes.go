@@ -66,13 +66,14 @@ func createHeadless(rt *runtime.Runtime) http.HandlerFunc {
 	}
 }
 
-// sendHeadless delivers one message and returns 202 with NO body; 409 session-busy if already busy,
-// 404 for an unknown/non-headless name.
+// sendHeadless delivers one message and returns 202 with NO body; 404 for an unknown/non-headless
+// name. A busy session answers a plain send 409 session-busy, and takes an opted-in one (midTurn)
+// into its turn in flight until that turn has decided it is over, 409 session-busy after.
 func sendHeadless(rt *runtime.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req contracts.HeadlessSendRequest
 		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: an absent message decodes to ""
-		switch err := rt.Drive.Send(r.PathValue("name"), req.Message, false); {
+		switch err := rt.Drive.Send(r.PathValue("name"), req.Message, req.MidTurn); {
 		case err == nil:
 			w.WriteHeader(http.StatusAccepted)
 		case headless.IsBusy(err):
