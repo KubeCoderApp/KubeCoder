@@ -209,7 +209,9 @@ marked as its user's own at the top level, beside `type` and `message` (`humanEn
 {"message":{"content":"…","role":"user"},"origin":{"kind":"human"},"type":"user"}
 ```
 
-The opening prompt and the nudge are written unmarked (`userEnvelope`). The mark is a field read out
+The condensed log carries a `[received]` line for each message written, its text cut to 80 runes
+(`receivedLine`), which replays as a `log` frame as the `[nudge]` line does. The opening prompt and
+the nudge are written unmarked (`userEnvelope`). The mark is a field read out
 of Claude Code's source, the one exception to the worker's rule of taking the blunt option over one
 keyed on such a field ([../../CLAUDE.md](../../CLAUDE.md), *Fail-safe over CLI internals*), because
 the feature has no blunt option: `claude` takes an unmarked message in all the same, but in the

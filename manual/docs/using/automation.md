@@ -374,7 +374,8 @@ Conventions for writing a session client:
   and that turn's `get_session_response` reply answers it too. When Claude takes the message into
   the work it is doing, that reply comes about 30 seconds after the session's last output; a message
   that arrives as Claude is finishing gets a turn of its own, and its answer lands in the same
-  reply. A `mid_turn` send still errors while the turn is ending or being interrupted: collect that
+  reply. The activity log records each message the turn takes in as a `[received]` line. A
+  `mid_turn` send still errors while the turn is ending or being interrupted: collect that
   turn, then send again. If the turn fails or is interrupted after a `mid_turn` send was accepted,
   the message may not have reached Claude; the reply's `state` says how the turn ended.
 - **The answer comes by polling — but one poll is usually enough.** `get_session_response` holds

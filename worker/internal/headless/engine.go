@@ -436,14 +436,14 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		select {
 		case line, open = <-lines:
 		case <-arrived:
-			e.writeMessages(s, proc, tracker, e.takeInbox(s))
+			e.writeMessages(s, proc, processor, tracker, e.takeInbox(s))
 			continue
 		case <-window:
 			if !quiet {
 				e.nudge(s, proc, processor, tracker.nudge())
 				continue
 			}
-			if !e.decideOver(s, proc, tracker, false) {
+			if !e.decideOver(s, proc, processor, tracker, false) {
 				continue
 			}
 			slog.Warn("headless turn resolved on the delivery quiet window", "name", s.name)
@@ -453,7 +453,7 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 			break
 		}
 		if !open {
-			e.decideOver(s, proc, tracker, true) // the process reached EOF without a terminal result
+			e.decideOver(s, proc, processor, tracker, true) // the process reached EOF without a terminal result
 			break
 		}
 		// A message a line settles is logged ahead of the line's own condensed lines.
@@ -471,7 +471,7 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		terminal, keep = tracker.observeLine(obj)
 		e.appendLog(s, rawLine(line, keep), append(logged, processor.processLine(line)...))
 		if terminal {
-			if e.decideOver(s, proc, tracker, result.isError) {
+			if e.decideOver(s, proc, processor, tracker, result.isError) {
 				break
 			}
 			terminal = false
@@ -509,7 +509,7 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 // written are charged and written instead, and the turn goes on to collect their answer; it reports
 // whether the turn is over. A final decision (an errored result, EOF) ends the turn whatever it took
 // in, and that end is what its result reports.
-func (e *Engine) decideOver(s *sessionState, proc process, tracker *turnTracker, final bool) bool {
+func (e *Engine) decideOver(s *sessionState, proc process, processor *streamProcessor, tracker *turnTracker, final bool) bool {
 	e.mu.Lock()
 	inbox := s.inbox
 	s.inbox = nil
@@ -521,7 +521,7 @@ func (e *Engine) decideOver(s *sessionState, proc process, tracker *turnTracker,
 	if over {
 		return true
 	}
-	e.writeMessages(s, proc, tracker, inbox)
+	e.writeMessages(s, proc, processor, tracker, inbox)
 	return false
 }
 
@@ -534,11 +534,12 @@ func (e *Engine) takeInbox(s *sessionState) []string {
 	return inbox
 }
 
-// writeMessages charges the turn for each message taken into it and writes it into the open stdin,
-// marked as its user's own.
-func (e *Engine) writeMessages(s *sessionState, proc process, tracker *turnTracker, messages []string) {
+// writeMessages charges the turn for each message taken into it, logs it, and writes it into the
+// open stdin, marked as its user's own.
+func (e *Engine) writeMessages(s *sessionState, proc process, processor *streamProcessor, tracker *turnTracker, messages []string) {
 	for _, message := range messages {
 		tracker.message()
+		e.appendLog(s, nil, []string{processor.receivedLine(message)})
 		envelope, err := humanEnvelope(message)
 		if err == nil {
 			err = proc.WriteEnvelope(envelope)

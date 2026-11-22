@@ -175,6 +175,29 @@ func status(t *testing.T, e *Engine, name string) contracts.HeadlessStatus {
 	return *snap.Status
 }
 
+// requireReceivedLine checks that the session's response stream, replayed from the start, carries the
+// message written into the turn as one `[received]` log frame and never as a message frame.
+func requireReceivedLine(t *testing.T, e *Engine, name, message string) {
+	t.Helper()
+	want := "[received] Took a message into the running turn: " + truncate(message, 80)
+	logged := 0
+	for _, ev := range streamFrom(t, e, name, 0) {
+		switch ev.Kind {
+		case EventLog:
+			if strings.HasSuffix(ev.Log.Line, want) {
+				logged++
+			}
+		case EventMessage:
+			if strings.Contains(ev.Message.Text, "[received]") {
+				t.Errorf("the message frame %q carries the received line", ev.Message.Text)
+			}
+		}
+	}
+	if logged != 1 {
+		t.Errorf("%d log frames end on %q, want one", logged, want)
+	}
+}
+
 // The envelopes a turn writes are the ones the captures were driven with: the prompt that opens the
 // turn and the worker's nudge as they are today, a sender's message marked as its user's own.
 func TestEnvelopesAreTheOnesTheCapturesWereDrivenWith(t *testing.T) {
@@ -232,6 +255,7 @@ func TestMessageTakenIntoTheRunningTurn(t *testing.T) {
 	if !strings.Contains(warnings.String(), "headless turn resolved on the delivery quiet window") {
 		t.Error("the turn resolved without the quiet window's warning")
 	}
+	requireReceivedLine(t, e, name, message)
 	p.waitKilled(t)
 }
 
@@ -318,6 +342,7 @@ func TestLateMessageRunsATurnOfItsOwn(t *testing.T) {
 	if strings.Contains(warnings.String(), "quiet window") {
 		t.Error("the turn resolved on the quiet window, not on the message's turn's result")
 	}
+	requireReceivedLine(t, e, name, message)
 	p.waitKilled(t)
 }
 

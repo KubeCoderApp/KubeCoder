@@ -188,6 +188,11 @@ func (p *streamProcessor) nudgeLine(tasks []namedTask) string {
 	return fmt.Sprintf("%s [nudge] Asked the model to stop or keep tasks still running: %s", p.elapsed(), strings.Join(named, ", "))
 }
 
+// receivedLine is the log line for an opted-in message the worker writes into the running turn.
+func (p *streamProcessor) receivedLine(message string) string {
+	return fmt.Sprintf("%s [received] Took a message into the running turn: %s", p.elapsed(), truncate(message, 80))
+}
+
 // toolDescription humanises a tool_use into a short description (port of _tool_description).
 func toolDescription(name string, inp map[string]any) string {
 	switch name {
