@@ -21,6 +21,7 @@ type fakeLauncher struct {
 	mu        sync.Mutex
 	launches  []launchCall
 	launchErr map[string]error // by name: an error => the BLOCKING LaunchSession returns it (non-survival)
+	fallsBack map[string]bool  // by name: the BLOCKING LaunchSession's resume died and its fresh fallback runs
 	spawnErr  map[string]error // by name: an error => SpawnSession returns it (the tmux spawn failed)
 	dies      map[string]bool  // by name: AwaitSurvival reports false (Claude collapsed in the settle window)
 	alive     map[string]bool
@@ -53,6 +54,7 @@ type launchCall struct {
 func newFakeLauncher() *fakeLauncher {
 	return &fakeLauncher{
 		launchErr:      map[string]error{},
+		fallsBack:      map[string]bool{},
 		spawnErr:       map[string]error{},
 		dies:           map[string]bool{},
 		alive:          map[string]bool{},
@@ -61,18 +63,18 @@ func newFakeLauncher() *fakeLauncher {
 	}
 }
 
-func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string, nudge Nudge) error {
+func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string, nudge Nudge) (bool, error) {
 	f.runBeforeLaunch(name)
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.launches = append(f.launches, launchCall{name, sessionID, cwd, nudge, ""})
 	if err := f.launchErr[name]; err != nil {
-		return err
+		return false, err
 	}
 	f.alive[name] = true
 	f.putReport(name)
-	return nil
+	return sessionID != "" && f.fallsBack[name], nil
 }
 
 // SpawnSession models the create path's optimistic spawn: it records the launch and returns as soon

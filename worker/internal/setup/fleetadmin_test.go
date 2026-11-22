@@ -209,7 +209,7 @@ func TestLaunchTmuxCarriesTheRegistrationFromTheConfig(t *testing.T) {
 		})
 		run := &captureRunner{}
 		l := launcherWith(cfg, run, []bool{true})
-		if err := l.LaunchSession("claude", "", cfg.LaunchCwd(), session.NudgeNone); err != nil {
+		if _, err := l.LaunchSession("claude", "", cfg.LaunchCwd(), session.NudgeNone); err != nil {
 			t.Fatalf("LaunchSession: %v", err)
 		}
 		if len(run.calls) != 1 {

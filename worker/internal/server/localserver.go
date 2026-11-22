@@ -82,6 +82,7 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 			SessionId:      body.SessionId,
 			Cwd:            body.Cwd,
 			LastActivityAt: body.LastActivityAt,
+			Source:         body.Source,
 		})
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -177,12 +178,14 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 // startedReport is the JSON body the Claude SessionStart hook POSTs to POST /local/sessions/started.
 // It is a handler-local, worker-internal shape (NOT a kubecoder-contracts wire type) decoded into a
 // runtime.SessionReport for the fold. `name` correlates to the registry slot
-// ($KUBECODER_SESSION_NAME); the rest fold into the entry / report holder.
+// ($KUBECODER_SESSION_NAME); `source` decides whether the report folds at all; the rest fold into the
+// entry / report holder.
 type startedReport struct {
 	Name           string `json:"name"`
 	SessionId      string `json:"sessionId"`
 	Cwd            string `json:"cwd"`
 	LastActivityAt string `json:"lastActivityAt"`
+	Source         string `json:"source"`
 }
 
 // viewerReport is the JSON body a VS Code window POSTs to POST /local/viewers: the tmux client PIDs

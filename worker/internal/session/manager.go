@@ -67,8 +67,9 @@ type launcher interface {
 	// survival-poll + fresh-fallback dance, and returns an error when it does not survive. It BLOCKS
 	// through the poll — the boot restore drives it; the create path does not.
 	// nudge gives the resumed session a restore prompt as its initial turn; it is honoured on the
-	// resume alone (never on a fresh launch, nor on the resume's fresh fallback).
-	LaunchSession(name, sessionID, cwd string, nudge Nudge) error
+	// resume alone (never on a fresh launch, nor on the resume's fresh fallback). fellBack reports
+	// that the resume did not survive and the session now running is the fresh fallback.
+	LaunchSession(name, sessionID, cwd string, nudge Nudge) (fellBack bool, err error)
 	// SpawnSession launches the named session FRESH in the resolved absolute cwd and returns as soon
 	// as tmux has spawned it: everything LaunchSession does before the survival poll, none of the
 	// waiting. An error means the tmux SPAWN itself failed. It is the create path's optimistic half —
@@ -434,9 +435,19 @@ func (m *Manager) OpenExisting(name, windowId, launchId string) (bool, error) {
 // the launch releases it, so the launch's PATH-2c fold sees an empty holder and convergence happens
 // through this method once the entry exists. On the OPTIMISTIC create path this 1b fold is the normal
 // way a row gets its id: Start persists the row before the hook can report, so the id lands here.
+//
+// A report from a claude started INSIDE the session folds nothing and is not held (nestedStart).
 func (m *Manager) ReportStarted(report runtime.SessionReport) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	state := m.read()
+	idx := findIndex(state, report.Name)
+	if idx >= 0 && nestedStart(state.Sessions[idx], report) {
+		slog.Warn("ignored the start of a claude nested in a session", "name", report.Name,
+			"sessionId", state.Sessions[idx].SessionId, "nestedSessionId", report.SessionId, "nestedCwd", report.Cwd)
+		return
+	}
 
 	r := Report{
 		SessionId:      report.SessionId,
@@ -445,8 +456,6 @@ func (m *Manager) ReportStarted(report runtime.SessionReport) {
 	}
 	m.holder.Put(report.Name, r)
 
-	state := m.read()
-	idx := findIndex(state, report.Name)
 	if idx < 0 {
 		return // no entry yet; the launch/restore step folds it when it records the row
 	}
@@ -458,6 +467,25 @@ func (m *Manager) ReportStarted(report runtime.SessionReport) {
 		return
 	}
 	slog.Info("folded session report", "name", report.Name, "sessionId", entry.SessionId)
+}
+
+// reportSourceStartup is the SessionStart hook input's `source` for a claude process starting up, as
+// opposed to resuming, clearing or compacting a conversation inside a process already running.
+const reportSourceStartup = "startup"
+
+// nestedStart reports whether a started-session report comes from a claude started inside the
+// session — a `claude -p` from a Bash tool call, a TUI in a tmux of its own — rather than from the one
+// the worker launched. Every descendant of the session inherits $KUBECODER_SESSION_NAME, so the name
+// alone cannot tell them apart. The process the worker launched reports `startup` only as its first
+// report, against a row that holds no id yet: a fresh launch seeds the row without one, and the resume
+// fallback blanks the stale one (restoreOne). A `startup` against a row that already holds a different
+// id is therefore someone else's.
+//
+// Only a fresh start is caught. A nested `claude --resume`/`--continue`, or `/clear` in a nested TUI,
+// reports `resume` or `clear` — the same as the session's own `/resume` and `/clear`, which must fold —
+// and still re-points the row.
+func nestedStart(entry contracts.SessionEntry, report runtime.SessionReport) bool {
+	return report.Source == reportSourceStartup && entry.SessionId != "" && report.SessionId != entry.SessionId
 }
 
 // emitOpenSignal builds the one Signal both emitters send, reads how many connected subscribers
@@ -855,8 +883,14 @@ func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.Sess
 	// back to the env.cwd default rather than launching in "", keeping resolveCwd the single
 	// resolution point. The row keeps entry.Cwd as recorded; a later report
 	// fold may update it to a mid-session cd (WK-02).
-	if err := m.launcher.LaunchSession(name, entry.SessionId, m.resolveCwd(entry.Cwd), nudge); err != nil {
+	fellBack, err := m.launcher.LaunchSession(name, entry.SessionId, m.resolveCwd(entry.Cwd), nudge)
+	if err != nil {
 		return contracts.SessionEntry{}, err
+	}
+	// The fresh fallback runs a new conversation: the id the resume could not load is stale, and
+	// blanking it is what lets the fallback's own `startup` report fold (nestedStart).
+	if fellBack {
+		entry.SessionId = ""
 	}
 
 	// Survived (LaunchSession already did the resume->fresh-fallback). Keep the slot, force

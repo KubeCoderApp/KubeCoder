@@ -89,6 +89,7 @@ type startedSessionReport struct {
 	SessionId      string `json:"sessionId"`
 	Cwd            string `json:"cwd"`
 	LastActivityAt string `json:"lastActivityAt"`
+	Source         string `json:"source"`
 }
 
 // shimStartLine is the shim's introspection-log `start` record, reduced to the fields these tests
@@ -357,6 +358,9 @@ func TestSpawnSessionLaunchChainAgainstRealTmux(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, report.LastActivityAt); err != nil {
 		t.Errorf("reported lastActivityAt = %q, want an RFC3339 stamp (%v)", report.LastActivityAt, err)
 	}
+	if report.Source != "startup" {
+		t.Errorf("reported source = %q, want startup (a fresh launch)", report.Source)
+	}
 
 	assertAttachShowsAgentTitle(t, srv, "claude-2")
 }
@@ -407,5 +411,8 @@ func TestLaunchTmuxResumeArgvReachesTheRealClaude(t *testing.T) {
 	report := probe.awaitReport(t)
 	if report.SessionId != "8c1f-abc" {
 		t.Errorf("reported sessionId = %q, want the id --resume named", report.SessionId)
+	}
+	if report.Source != "resume" {
+		t.Errorf("reported source = %q, want resume (a --resume launch)", report.Source)
 	}
 }

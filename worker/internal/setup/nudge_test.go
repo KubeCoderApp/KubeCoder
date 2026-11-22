@@ -80,7 +80,7 @@ func TestLaunchSessionResumeFallbackDropsNudge(t *testing.T) {
 			cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 			run := &captureRunner{}
 			l := launcherWith(cfg, run, []bool{false, true})
-			if err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), nudge); err != nil {
+			if _, err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), nudge); err != nil {
 				t.Fatalf("LaunchSession: %v", err)
 			}
 			if len(run.calls) != 2 {

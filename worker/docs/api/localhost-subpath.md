@@ -75,10 +75,12 @@ no second registry/tmux implementation.
   deliverability rule below).
 - `POST /local/sessions/started` — the Claude `SessionStart` hook's **started-session report** (the
   hook's loopback POST; see [../setup/claude-launch.md](../setup/claude-launch.md)). The body is a
-  worker-local, **non-contract** shape `{ name, sessionId, cwd, lastActivityAt }`
+  worker-local, **non-contract** shape `{ name, sessionId, cwd, lastActivityAt, source }`
   (no wire change / no drift-gate impact, D082), decoded **forgivingly** — an empty/absent/malformed
   body folds nothing/zero, never a 4xx (the localhost surface is the trusted in-pod client). The daemon
-  folds the report into the registry under the manager mutex (arrival-order-independent); the response
+  folds the report into the registry under the manager mutex (arrival-order-independent), except a
+  `startup` from a claude nested in the session
+  ([../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md#a-nested-claude)); the response
   is `204 No Content`. Mounted **only** here, so a pod-IP request for this path against the surface-③
   mux is 404 (off-pod exclusion, not co-pod isolation). It is a literal segment distinct from `GET /local/sessions/{name}`;
   the methods differ.

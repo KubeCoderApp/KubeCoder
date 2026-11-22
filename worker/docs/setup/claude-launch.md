@@ -93,8 +93,9 @@ fsync + rename, at 0644) and is deliberately **not** lock-gated: Claude Code hol
 ## The SessionStart hook (D041)
 
 The hook script (`hookScript`, reproduced byte-for-byte) **POSTs a started-session report** — the
-session name (`$KUBECODER_SESSION_NAME`, the name the worker injects at launch), the session id, cwd
-and a timestamp — to the worker's **localhost report endpoint** on every startup/resume. There
+session name (`$KUBECODER_SESSION_NAME`, the name the worker injects at launch), the session id, cwd,
+a timestamp and the hook input's `source` — to the worker's **localhost report endpoint** on every
+startup/resume. There
 are no marker files: the worker is the **sole writer** of the registry, and it folds the report's
 authoritative id + cwd + last-activity into the registry regardless of report arrival order (see
 [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md) and
@@ -109,15 +110,13 @@ would print a `SessionStart:startup hook error`. The same guard is what keeps th
 inert inside a **headless** session: the worker injects the session name into the tmux launch line
 alone, so a headless `claude` runs them without it.
 
-**A `claude` started by hand *inside* a session reports under that session's name.** The launch
-command `export`s `$KUBECODER_SESSION_NAME` before it `exec`s Claude, so every descendant of that
-session — the shell behind a Bash tool call included — inherits it, and the hook a hand-started
-nested `claude` fires is indistinguishable from the real one's. Its report carries the nested
-conversation's own id and cwd under the outer session's name, and the fold overwrites the row with
-them, so a pod restart resumes the wrong conversation. Start such a `claude` as
-`env -u KUBECODER_SESSION_NAME claude …` and the hook no-ops on the guard above, leaving the registry
-alone. A row already taken over is corrected by the next report under that name — the outer session's
-own hook firing again on a resume after a restart.
+**A `claude` started *inside* a session reports under that session's name.** The launch command
+`export`s `$KUBECODER_SESSION_NAME` before it `exec`s Claude, so every descendant of that session —
+the shell behind a Bash tool call included — inherits it, and the hook a nested `claude` fires (a
+`claude -p`, or a TUI in a tmux of its own) posts under the outer session's name. The worker tells
+the two apart by `source`: a nested `claude` that starts fresh reports `startup` against a row that
+already holds another id, and that report is ignored
+([../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md#a-nested-claude)).
 
 Each POST is **best-effort with a bounded ~5s retry** (a few attempts + a short sleep) so a
 not-yet-bound listener or a transient blip is absorbed; on exhaustion the hook logs to stderr and

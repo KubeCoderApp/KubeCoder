@@ -977,7 +977,7 @@ func TestLaunchSessionInjectsName(t *testing.T) { // FM-05 env injection
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: "/tmp/home-xyz"})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{true})
-	if err := l.LaunchSession("claude-2", "", cfg.LaunchCwd(), session.NudgeNone); err != nil {
+	if _, err := l.LaunchSession("claude-2", "", cfg.LaunchCwd(), session.NudgeNone); err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 1 {
@@ -1007,7 +1007,7 @@ func TestLaunchSessionSeedsChosenCwdTrust(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{true})
-	if err := l.LaunchSession("claude", "", chosen, session.NudgeNone); err != nil {
+	if _, err := l.LaunchSession("claude", "", chosen, session.NudgeNone); err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
 	data := readJSON(t, filepath.Join(home, ".claude.json"))
@@ -1058,8 +1058,12 @@ func TestLaunchSessionResumeSurvives(t *testing.T) { // TS-03-01
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{true})
-	if err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), session.NudgeNone); err != nil {
+	fellBack, err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), session.NudgeNone)
+	if err != nil {
 		t.Fatalf("LaunchSession: %v", err)
+	}
+	if fellBack {
+		t.Error("fellBack = true, want false (the resume survived)")
 	}
 	if len(run.calls) != 1 {
 		t.Fatalf("calls = %d, want 1", len(run.calls))
@@ -1073,8 +1077,12 @@ func TestLaunchSessionResumeFallsBackToFresh(t *testing.T) { // TS-03-02
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{false, true})
-	if err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), session.NudgeNone); err != nil {
+	fellBack, err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), session.NudgeNone)
+	if err != nil {
 		t.Fatalf("LaunchSession: %v", err)
+	}
+	if !fellBack {
+		t.Error("fellBack = false, want true (the fresh fallback is what runs)")
 	}
 	if len(run.calls) != 2 {
 		t.Fatalf("calls = %d, want 2", len(run.calls))
@@ -1095,7 +1103,7 @@ func TestLaunchSessionFreshFailureRaises(t *testing.T) { // TS-03-06
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{false})
-	err := l.LaunchSession("claude", "", cfg.LaunchCwd(), session.NudgeNone)
+	_, err := l.LaunchSession("claude", "", cfg.LaunchCwd(), session.NudgeNone)
 	if err == nil || !strings.Contains(err.Error(), "did not survive") {
 		t.Fatalf("err = %v, want 'did not survive'", err)
 	}
@@ -1108,7 +1116,7 @@ func TestLaunchSessionResumeAndFreshFailureRaises(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{false, false})
-	err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), session.NudgeNone)
+	_, err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), session.NudgeNone)
 	if err == nil || !strings.Contains(err.Error(), "did not survive") {
 		t.Fatalf("err = %v, want 'did not survive'", err)
 	}
@@ -1122,7 +1130,7 @@ func TestLaunchSessionSkipsWhenAlreadyRunning(t *testing.T) { // TS-03-03
 	run := &captureRunner{}
 	l := NewLauncher(cfg, run)
 	l.tmuxAlive = func(string) bool { return true }
-	if err := l.LaunchSession("claude", "", cfg.LaunchCwd(), session.NudgeNone); err != nil {
+	if _, err := l.LaunchSession("claude", "", cfg.LaunchCwd(), session.NudgeNone); err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 0 {

@@ -54,6 +54,20 @@ arrival order** (before or after the manager's own launch/restore bookkeeping). 
 absolute cwd lets a row track a mid-session `cd` and self-heal on a registry rebuild (the cwd is folded
 verbatim, never re-joined).
 
+### A nested claude
+
+Every descendant of a session inherits `$KUBECODER_SESSION_NAME`, so a `claude` started inside it — a
+`claude -p` from a Bash tool call, a TUI in a tmux of its own — reports under the session's name. A
+report whose `source` is `startup` against a row that already holds a **different** id is that nested
+claude's: `ReportStarted` logs it and neither folds nor holds it (`nestedStart`, KC-230). The claude the
+worker launched reports `startup` only against a row with no id yet: a fresh launch seeds the row
+without one, and when a restore's resume does not survive, `restoreOne` blanks the stale id before the
+fresh fallback's own `startup` arrives.
+
+Only a fresh nested start is caught. A nested `claude --resume`/`--continue`, or `/clear` in a nested
+TUI, reports `resume` or `clear` — the same as the session's own `/resume` and `/clear`, which must
+keep re-pointing the row — so it still takes the row over, as before.
+
 ## The turn-boundary fold
 
 Every Claude turn boundary folds the two values a turn moves — the derived `title` and
@@ -132,7 +146,8 @@ step's record, not a second log of the write, and it stays.
   which kind owns the name, and merges both kinds into the unified `GET /sessions` list.
 - **Stop** kills the tmux session and removes the entry; idempotent (an unknown name is a no-op → 204).
 - **RestoreAll** restores every entry on boot (the `launch-claude` step): skip-if-alive, resume→
-  fresh-fallback keeping the slot, force `running`, and consume the nudge chosen for the row
+  fresh-fallback keeping the slot (and blanking its stale id — [a nested claude](#a-nested-claude)),
+  force `running`, and consume the nudge chosen for the row
   ([restore-nudge.md](restore-nudge.md)). It **seeds nothing** (D250) — an empty registry restores
   nothing and the step still completes, so the env reaches Ready with no sessions. A session exists
   because something asked for one; the worker never invents the first.

@@ -141,12 +141,15 @@ type StartOutcome struct {
 // started-session report body and passes to Sessions.ReportStarted. It is declared in package
 // runtime (NOT package session) because the Sessions interface lives here and session imports
 // runtime — so the interface parameter cannot be session.Report without a cycle. The Manager
-// translates this into its session-local session.Report for the holder/fold.
+// translates this into its session-local session.Report for the holder/fold. Source is the hook
+// input's `source` (startup, resume, clear or compact): the Manager reads it to tell the claude it
+// launched from one started inside that session, and the holder never stores it.
 type SessionReport struct {
 	Name           string
 	SessionId      string
 	Cwd            string
 	LastActivityAt string
+	Source         string
 }
 
 // Sessions is the registry-backed session-manager surface: the single reusable seam the

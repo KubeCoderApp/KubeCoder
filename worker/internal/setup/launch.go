@@ -167,10 +167,13 @@ func (l *Launcher) AwaitSurvival(name string) bool {
 // telling that model to carry on with a conversation it does not have would be a lie. It takes no
 // initial prompt: a create's first instruction is consumed by that create's spawn, so neither the
 // restore nor the fresh fallback can replay one.
-func (l *Launcher) LaunchSession(name, sessionID, cwd string, nudge session.Nudge) error {
+//
+// fellBack is true only when the fresh fallback is the session left running; a session already
+// alive, a surviving resume and a fresh launch all report false.
+func (l *Launcher) LaunchSession(name, sessionID, cwd string, nudge session.Nudge) (fellBack bool, err error) {
 	if l.tmuxAlive(name) {
 		slog.Info("tmux session already running; leaving it", "session", name)
-		return nil
+		return false, nil
 	}
 
 	launchDir := l.prepareLaunchDir(name, cwd)
@@ -181,10 +184,10 @@ func (l *Launcher) LaunchSession(name, sessionID, cwd string, nudge session.Nudg
 		slog.Info("launching Claude in tmux", "session", name, "mode", "fresh", "cwd", launchDir)
 	}
 	if err := l.launchTmux(name, sessionID, launchDir, nudge, ""); err != nil {
-		return err
+		return false, err
 	}
 	if l.sessionSurvived(name, launchSettleSeconds, launchPollSeconds) {
-		return nil
+		return false, nil
 	}
 
 	// A --resume of a non-resumable session exits immediately and the detached tmux session
@@ -192,14 +195,14 @@ func (l *Launcher) LaunchSession(name, sessionID, cwd string, nudge session.Nudg
 	if sessionID != "" {
 		slog.Warn("resume did not survive; relaunching Claude fresh", "session", name, "id", sessionID)
 		if err := l.launchTmux(name, "", launchDir, session.NudgeNone, ""); err != nil {
-			return err
+			return false, err
 		}
 		if l.sessionSurvived(name, launchSettleSeconds, launchPollSeconds) {
-			return nil
+			return true, nil
 		}
 	}
 
-	return fmt.Errorf("Claude tmux session %q did not survive launch", name)
+	return false, fmt.Errorf("Claude tmux session %q did not survive launch", name)
 }
 
 func withHomeOverride(env []string, home string) []string {
