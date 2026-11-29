@@ -192,6 +192,25 @@ It only warns: the tests run as always and the exit code is theirs, and setup is
 it can be slow or start services. The setup an environment start runs records the same way. The record is kept in the repository's `.git` directory, never in the working tree; a
 component that has never had a passing setup, or has no `setup`, gets no warning.
 
+#### A system package a tool container lacks
+
+[`packages:`](config-yaml.md#packages) installs into the dev container only, so a system package a
+[tool container](config-yaml.md#tools) lacks is installed here, by `setup`, through `kc cexec`:
+
+```yaml
+projects:
+  root:
+    setup:
+      - kc cexec <tool> sudo apt-get update
+      - kc cexec <tool> sudo apt-get install -y <package>
+```
+
+This needs the tool's image to let its user run `apt-get` through `sudo` without a password;
+`kc cexec <tool> sudo -n -l` lists what that user may run. The package lands in the container, not
+in `/work`, so it lasts as long as that container does: pod start runs `setup` on every start, which
+installs it again, and a tool container that restarts on its own comes back without it until the
+environment is restarted ([a tool container restarted](../behavior/lifecycle.md#errors-and-warnings)).
+
 ### `cwd`
 
 Overrides the component's working directory.

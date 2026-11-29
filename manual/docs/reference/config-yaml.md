@@ -481,6 +481,11 @@ and the home directory, and ready for [`kc cexec <name> <command>`](cli/kc-cexec
 repository gets a heavyweight toolchain (a browser stack, a compiler, a document renderer) without
 bloating the dev image.
 
+**A tool container starts as its image, and [`packages:`](#packages) does not reach it.** A system
+package the image lacks is installed by the repository's
+[`project.yaml` setup](project-yaml.md#a-system-package-a-tool-container-lacks), with
+`kc cexec <tool> sudo apt-get`.
+
 You do not give a tool a command to run. KubeCoder replaces the image's own command with the small
 agent that serves `kc cexec` for that container — which is both what keeps the container running and
 what makes it reachable. That is also why the containers `kc cexec` can reach are exactly your
@@ -818,6 +823,10 @@ has picked the change up.
 
 apt packages installed into the dev container at pod start (`apt-get update`, then
 `apt-get install -y <packages>`), **before** `setup:` runs.
+
+They go into the dev container **only**. A [tool container](#tools) never gets them: a system
+package a tool lacks is installed by the repository's
+[`project.yaml` setup](project-yaml.md#a-system-package-a-tool-container-lacks).
 
 - Default: none — no install runs at all.
 - The install is *advisory*: if it fails, the environment still comes up. The failure is reported in

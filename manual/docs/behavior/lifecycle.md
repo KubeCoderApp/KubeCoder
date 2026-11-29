@@ -205,9 +205,10 @@ Seven warnings ask something specific of you:
   Everything else about the environment works as usual.
 - **a tool container restarted** — one of the environment's
   [tool containers](../reference/config-yaml.md#tools) went down and came back on its own. It comes
-  back from its **image**, so anything the environment's
-  [`packages:`](../reference/config-yaml.md#packages) and [`setup:`](../reference/config-yaml.md#setup)
-  commands installed *into that container* went with the old one — while everything else about the
+  back from its **image**, so anything a checkout's
+  [`project.yaml` setup](../reference/project-yaml.md#a-system-package-a-tool-container-lacks) or a
+  [`setup:`](../reference/config-yaml.md#setup) command installed *into that container* went with
+  the old one — while everything else about the
   environment keeps running and reporting itself healthy. Nothing puts it back on its own: setup runs
   once per pod. The warning names each container that restarted and why it stopped, as Kubernetes
   recorded it: *ran out of memory* with the container's memory limit, Kubernetes' own reason and
