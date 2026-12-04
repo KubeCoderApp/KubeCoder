@@ -43,16 +43,9 @@ blocked, and whenever the operator says "let me know" / "notify me". Not for rou
 
 ## Sub-agents
 
-**Dispatching sub-agents is pre-authorized here — do not ask first.** Whether to dispatch
-one is a cost question, not a permission question; never dispatch one to review, verify or
-double-check your own work. Its findings come back in its final message, never as a report
-file (Claude Code refuses a sub-agent's write of one), so ask for a reply sized to what your
-next step needs.
-
-**Exploration and reading are theirs.** Wide searches, caller surveys, log trawls, surveying
-unfamiliar files — a survey wider than your task needs in context — hand to a subagent
-on the smallest model that fits (Haiku for mechanical, Sonnet for comprehension) and
-take back its conclusion.
+**A sub-agent's report is its final message**, never a report file (Claude Code refuses a
+sub-agent's write of one), so ask for a reply sized to what your next step needs. Never dispatch
+one to review, verify or double-check your own work.
 
 ## Waiting on work
 

@@ -225,6 +225,14 @@ func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 			"kubecoder:file-editor", "Multi-turn file edits", "## What you need to know about",
 			"review the diff yourself", "Two jobs are theirs",
 		}},
+		// An instruction to delegate: the preamble reaches every session in the pod, a dispatched
+		// role included, which does its work itself. Delegation prose is the operator's, injected
+		// from the shared home into the top-level sessions it is meant for.
+		{"an instruction to delegate", []string{
+			"Delegating work", "Delegate jobs", "you orchestrate", "Exploration and reading",
+			"Dispatching sub-agents is pre-authorized", "is pre-authorized: do not ask first",
+			"a cost question", "smallest model that fits",
+		}},
 	}
 	for _, ctx := range matrixCases() {
 		out := render(t, ctx)
