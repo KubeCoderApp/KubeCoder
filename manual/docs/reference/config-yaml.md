@@ -299,8 +299,12 @@ names the host it expected. An ordinary entry carries no such restriction: it ma
   tree](../behavior/restart.md#what-it-does-to-your-working-tree-almost-nothing).
 - A restart **never pulls** an existing checkout and **never deletes** one.
 
-Use `shared: true` for big read-only reference repositories that every environment of the project
-wants and none of them writes.
+**What a shared repo is.** One clone, bind-mounted into every environment of the same primary
+repository — never across projects: two projects that both mark one repository `shared: true` each
+get a clone of their own. It exists for a trade-off: give every environment its own clone of a
+repository they all write to and there is a lot of rebasing; share it and several agents write into
+the same clone. Its intended use is a spec repo — a repository tracking the working documents that
+support coding work — though not its only one.
 
 **Seeing what an environment declares.** Inside the environment,
 [`kc env describe`](cli/kc-env-describe.md) ends with a `repos:` block — `repos` in its
