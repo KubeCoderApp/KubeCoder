@@ -67,13 +67,18 @@ dirty-checks there (the dev plugin's `run-loop.md`). What a chart or image chang
 
 ## KubeCoderDeploy: render → extract → load
 
-The manifest's gate renders the chart and asserts on the rendered objects, but it cannot parse the
-controller config: the controller's config models live in this repo, and **no KubeCoder test reads
-the real `values.yaml`** — the repos are checked out independently and the suite has deliberately
-never carried that dependency. Do not add one. A chart edit's own verification is the recipe below,
-which the phase runs on top of `kc project test`. First the render, the way that repo's own gate
-templates a stage — the chart's dependency built, the Application's own name and namespace, the
-stage file, and the four `hook.*` values from KubeCoderDeploy's `.kubecoder/project.yaml`:
+The manifest's gate renders the chart and asserts on the rendered objects, and it loads each stage's
+controller config too: `tests/controller-config.py` parses the stage's `kubecoder-controller-config`
+ConfigMap out of the render and loads it through the controller's own `load_config` at the KubeCoder
+commit the stage's pins run — the one its `kubecoderBuild` names, fetched from GitHub
+([deploy-operations.md](../operations/deploy-operations.md)). That load stays on KubeCoderDeploy's
+side: **no KubeCoder test reads the real `values.yaml`** — the repos are checked out independently
+and the suite has deliberately never carried that dependency. Do not add one. The gate asserts
+nothing about what the loaded config holds and shows nothing of what a change moved; for those a
+chart edit's own verification is the recipe below, which the phase runs on top of
+`kc project test`. First the render, the way that repo's own gate templates a stage — the chart's
+dependency built, the Application's own name and namespace, the stage file, and the four `hook.*`
+values from KubeCoderDeploy's `.kubecoder/project.yaml`:
 
 ```bash
 cd /work/KubeCoderDeploy
@@ -120,14 +125,16 @@ environment into the tool container less every `KUBECODER_*` name
 uv run …` sets variables `cexec` drops, and reds on that same guard, looking exactly like a bad
 render.
 
-That load is the real gate: the config models forbid extra keys and validate the values they do
-accept — the exposure suffix, every annotation key and value template, every `kubeconfigs` entry —
-and `load_config` runs the startup guards on top, so a config the rollout would refuse fails here
-instead (the guards:
+The gate's load is the real one: the config models forbid extra keys and validate the values they
+do accept — the exposure suffix, every annotation key and value template, every `kubeconfigs` entry
+— and `load_config` runs the startup guards on top, so a config a stage's controller would refuse
+fails `kc project test` instead of the rollout (the guards:
 [controller/docs/config/config-model.md](../../controller/docs/config/config-model.md#startup-guards)).
-Assert on the loaded objects, never on the YAML text. For a change that should be narrow, diff a
-before/after render: two renders of one commit are identical, and the controller pod template's
-`deployment` and `checksum/config` annotations move exactly when `controllerConfig` does.
+The recipe's load goes through whatever `/work/KubeCoder` has checked out, not the controller a
+stage deploys, so it is no stand-in for that check; it is there for the loaded objects. Assert on
+those, never on the YAML text. For a change that should be narrow, diff a before/after render: two
+renders of one commit are identical, and the controller pod template's `deployment` and
+`checksum/config` annotations move exactly when `controllerConfig` does.
 
 ## DockerImages: build it, then read what a build cannot show
 
