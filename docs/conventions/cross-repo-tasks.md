@@ -114,9 +114,11 @@ stage files declare `sshd.stepCa`, and `assert_sshd_config` refuses that block w
 provisioner password and without a `KUBECODER_STEP_CA_ROOT` naming a readable file. Neither value is
 read — the guard checks that the path is a readable file, nothing more — so an empty stand-in file
 is enough, and a run that omits them fails on the guard rather than on the render under test. The
-assignment sits behind the `cexec python` prefix on purpose: `cexec` does not forward its caller's
-environment, so `env VAR=… cexec python uv run …` sets the variables in a shell nothing reads and
-reds on that same guard, looking exactly like a bad render.
+assignment sits behind the `cexec python` prefix on purpose: `cexec` mirrors its caller's
+environment into the tool container less every `KUBECODER_*` name
+([cexec-env-mirror.md](../../worker/docs/cexec-env-mirror.md)), so `env KUBECODER_…=… cexec python
+uv run …` sets variables `cexec` drops, and reds on that same guard, looking exactly like a bad
+render.
 
 That load is the real gate: the config models forbid extra keys and validate the values they do
 accept — the exposure suffix, every annotation key and value template, every `kubeconfigs` entry —
