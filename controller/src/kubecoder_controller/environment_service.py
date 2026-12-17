@@ -701,9 +701,9 @@ class EnvironmentService:
                         "env %s: bringing the environment up in recovery mode (%s)", env_id, exc
                     )
                     # The floor decides the provisioning below too — it declares nothing, so the
-                    # region mkdir's only the controller's own system overlays and clones nothing —
-                    # and an empty key set goes with it: whatever the catalog holds (or fails to
-                    # hold), a recovery pod is the same pod.
+                    # region mkdir's only the controller's own system overlays and the default
+                    # profile's, and clones nothing — and an empty key set goes with it: whatever
+                    # the catalog holds (or fails to hold), a recovery pod is the same pod.
                     manifest = recovery_manifest(repo)
                     catalog_names = frozenset()
 

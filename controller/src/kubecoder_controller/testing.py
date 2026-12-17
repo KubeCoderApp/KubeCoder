@@ -84,6 +84,8 @@ SAMPLE_CONFIG: dict[str, Any] = {
                 "image": "registry:5000/kube-coder-dev:latest",
                 "resources": {"limits": {"memory": "8Gi"}},
             },
+            # The profile's own per-env persistent overlay, as the chart's claude-dev declares it.
+            "homeOverlays": [".cache"],
         }
     },
     "services": {

@@ -594,6 +594,91 @@ def test_profile_capabilities_key_refuses_start(tmp_path: Path) -> None:
         load_config(_write(tmp_path, data))
 
 
+# --- a profile's `homeOverlays` + its startup guard ---------------------------------------
+
+
+def _config_with_profile_overlays(overlays: object, *, profile: str = "claude-dev") -> dict:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["profiles"][profile]["homeOverlays"] = overlays
+    return data
+
+
+def test_profile_home_overlays_load_beside_main_container_and_env(tmp_path: Path) -> None:
+    # The key is a field OF THE PROFILE, a sibling of mainContainer and env, kept in order.
+    data = _config_with_profile_overlays([".cache", ".qlty"])
+    data["profiles"]["claude-dev"]["env"] = [{"name": "REALM", "value": "dev"}]
+    profile = load_config(_write(tmp_path, data)).profiles["claude-dev"]
+    assert profile.home_overlays == [".cache", ".qlty"]
+    assert [e.name for e in profile.env] == ["REALM"]
+    assert "homeOverlays" not in profile.main_container
+
+
+def test_profile_home_overlays_default_empty_when_absent(tmp_path: Path) -> None:
+    # A profile without the key declares no overlays.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    del data["profiles"]["claude-dev"]["homeOverlays"]
+    assert load_config(_write(tmp_path, data)).profiles["claude-dev"].home_overlays == []
+
+
+@pytest.mark.parametrize("bad", ["/etc", "foo/bar", "..", ".", "", "   "])
+def test_profile_home_overlay_the_manifest_rule_refuses_refuses_start(
+    tmp_path: Path, bad: str
+) -> None:
+    # The manifest's single-direct-child rule, imported from contracts (is_valid_home_overlay)
+    # rather than restated, holds at the profile level too — refused at load, so the controller
+    # does not start on it and the chart's config gate refuses it before a push.
+    data = _config_with_profile_overlays([".cache", bad])
+    with pytest.raises(ConfigError, match="single home-relative directory name") as exc:
+        load_config(_write(tmp_path, data))
+    assert "profile 'claude-dev'" in str(exc.value)
+    assert repr(bad) in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("overlays", "named"),
+    [
+        ([".Cache"], "'home-Cache'"),  # no DNS-1123 label
+        (["local"], "built-in home tier"),  # the local-home ImageVolume
+        ([".kube"], "built-in home tier"),  # the per-pod ~/.kube emptyDir, even verbatim
+        (["vscode-server"], "built-in home tier"),  # the system list's .vscode-server
+        ([".gradle", "gradle"], "two entries cannot map to one volume"),
+    ],
+)
+def test_profile_home_overlay_no_env_could_compose_refuses_start(
+    tmp_path: Path, overlays: list[str], named: str
+) -> None:
+    # An entry the composer would refuse with no manifest and no toolchain beside it would refuse
+    # every environment on the profile — and on the default profile the recovery pod too — so it
+    # refuses the config instead, by the composer's own rule.
+    data = _config_with_profile_overlays(overlays)
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data))
+    message = str(exc.value)
+    assert named in message
+    assert f"profile 'claude-dev' home overlay {overlays[-1]!r}" in message
+
+
+@pytest.mark.parametrize("overlays", [[".vscode-server"], [".cache", ".cache"]])
+def test_profile_home_overlay_verbatim_repeat_is_a_dedup(
+    tmp_path: Path, overlays: list[str]
+) -> None:
+    # A verbatim built-in persistent dir, or an exact repeat, is the same dir declared twice — a
+    # dedup, which loads.
+    data = _config_with_profile_overlays(overlays)
+    assert load_config(_write(tmp_path, data)).profiles["claude-dev"].home_overlays == overlays
+
+
+def test_profile_home_overlays_report_every_offending_profile(tmp_path: Path) -> None:
+    data = _config_with_profile_overlays(["a/b"])
+    data["profiles"]["other-dev"] = copy.deepcopy(data["profiles"]["claude-dev"])
+    data["profiles"]["other-dev"]["homeOverlays"] = [".Cache"]
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data))
+    message = str(exc.value)
+    assert "profile 'claude-dev'" in message and "'a/b'" in message
+    assert "profile 'other-dev' home overlay '.Cache'" in message
+
+
 # --- slice 102: setup-wide profile `env` + its startup guards (CT-01/CT-05/CT-12) -------
 
 

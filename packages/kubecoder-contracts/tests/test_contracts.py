@@ -135,6 +135,7 @@ from kubecoder_contracts import (
     WorkerStatus,
     is_platform_env_name,
     is_valid_env_var_name,
+    is_valid_home_overlay,
     port_type_l4_protocols,
     tool_definitions,
     visible_name_key,
@@ -1756,6 +1757,21 @@ def test_manifest_home_overlays_accepts_padded_value_verbatim() -> None:
     # normalization).
     manifest = Manifest.model_validate({"homeOverlays": [" foo "]})
     assert manifest.home_overlays == [" foo "]
+
+
+@pytest.mark.parametrize("name", [".gradle", "node_modules", "weird\\name", " foo ", "..cache"])
+def test_is_valid_home_overlay_accepts_single_components(name: str) -> None:
+    # The shared predicate the controller's profile-level guard imports accepts exactly what the
+    # manifest validator accepts.
+    assert is_valid_home_overlay(name)
+    assert Manifest.model_validate({"homeOverlays": [name]}).home_overlays == [name]
+
+
+@pytest.mark.parametrize("name", ["/etc", "foo/bar", "..", ".", "", "   "])
+def test_is_valid_home_overlay_rejects_what_the_manifest_rejects(name: str) -> None:
+    assert not is_valid_home_overlay(name)
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"homeOverlays": [name]})
 
 
 # --- manifest `env` + the platform-owned-name rule (slice 102, R2/R4) --------------------

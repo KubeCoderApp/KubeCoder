@@ -346,9 +346,14 @@ def test_provisioned_service_dir_is_named_by_the_catalog_key(tmp_path: Path) -> 
     assert not (sidecars / "edge-sidecar").exists()
 
 
+# What a recovery pod's home carries: the controller's system list and the sample default profile's
+# `.cache` — never an overlay of the refused env's own profile, manifest or toolchains.
+_FLOOR_OVERLAYS = frozenset({*SYSTEM_PERSISTENT_OVERLAY_DIRS, ".cache"})
+
+
 def test_create_provisions_home_overlays_and_sidecars(tmp_path: Path) -> None:
     # TS-05-01 (CT-06): with the REAL StorageManager, a create provisions <env-id>/home/.cache
-    # (a system-list overlay), <env-id>/home/.gradle (a manifest overlay), and
+    # (the profile's overlay), <env-id>/home/.gradle (a manifest overlay), and
     # <env-id>/sidecars/postgres on disk.
     manifest = {
         "cwd": "DesignAssistant",
@@ -362,7 +367,7 @@ def test_create_provisions_home_overlays_and_sidecars(tmp_path: Path) -> None:
     env = h.service.create(REPO)
     env_dir = h.meta.env_dir(env.env_id)
 
-    assert (env_dir / "home" / ".cache").is_dir()  # system-list overlay
+    assert (env_dir / "home" / ".cache").is_dir()  # the profile's overlay
     assert (env_dir / "home" / ".gradle").is_dir()  # manifest overlay
     assert (env_dir / "sidecars" / "postgres").is_dir()
 
@@ -405,7 +410,7 @@ def test_create_provisions_toolchain_overlays(tmp_path: Path) -> None:
     env_dir = h.meta.env_dir(env.env_id)
 
     assert (env_dir / "home" / ".espressif").is_dir()  # the toolchain's home overlay
-    assert (env_dir / "home" / ".cache").is_dir()  # system-list overlay still provisioned
+    assert (env_dir / "home" / ".cache").is_dir()  # the profile's overlay still provisioned
 
 
 def test_an_unreadable_catalog_enters_recovery_with_a_live_pod(tmp_path: Path) -> None:
@@ -515,7 +520,7 @@ def test_create_with_a_dangling_toolchain_refuses_before_it_provisions(
     # Neither the ghost's overlay nor the manifest's own reaches the disk: the floor declares
     # neither, and the refusal preceded ensure_env.
     provisioned = {p.name for p in (env_dir / "home").iterdir()}
-    assert provisioned == set(SYSTEM_PERSISTENT_OVERLAY_DIRS)
+    assert provisioned == _FLOOR_OVERLAYS
     pod = h.core.pods_named[env.env_id]
     mounted = {
         v["name"]
@@ -958,7 +963,7 @@ def test_a_pod_less_env_still_lists_the_services_its_config_selects(
     assert all(s.state == "pending" for s in card.services)
 
 
-# 'cache' is the alternate-dotting bypass (derived home-cache collides with the system .cache on
+# 'cache' is the alternate-dotting bypass (derived home-cache collides with the profile's .cache on
 # the DERIVED name even though the authored string differs — M1); '.local' is the ImageVolume
 # tier. 'npm-global' is NO LONGER here — .npm-global left the system list (slice 116), so the
 # spelling collides with nothing and is a valid ordinary overlay.
@@ -970,7 +975,7 @@ def test_create_invalid_overlay_enters_recovery_and_persists_no_refused_overlay(
     # home_overlays entry no longer sits in `error` with no pod — it comes up on the floor. The
     # GUARD is what must not regress with it: the floor declares no overlays, so the refused one is
     # ignored rather than admitted — no <env-id>/home/<bad> dir on disk, and nothing but the
-    # controller's own system tier mounted into the pod.
+    # controller's own system tier and the default profile's overlays mounted into the pod.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -992,7 +997,7 @@ def test_create_invalid_overlay_enters_recovery_and_persists_no_refused_overlay(
     meta = h.meta.read(env_id)
     assert meta is not None and meta.mode is EnvMode.recovery
     assert bad_overlay in (meta.recovery_refusal or "")
-    # no stray home/<bad> dir was mkdir'd, and the pod mounts the system tier and nothing else
+    # no stray home/<bad> dir was mkdir'd, and the pod mounts the floor's overlays and nothing else
     assert not (env_dir / "home" / bad_overlay).exists()
     pod = h.core.pods_named[env_id]
     mounted = {
@@ -1000,7 +1005,49 @@ def test_create_invalid_overlay_enters_recovery_and_persists_no_refused_overlay(
         for v in pod["spec"]["volumes"]
         if v["name"].startswith("home-") and "hostPath" in v
     }
-    assert mounted == {f"home-{d.lstrip('.')}" for d in SYSTEM_PERSISTENT_OVERLAY_DIRS}
+    assert mounted == {f"home-{d.lstrip('.')}" for d in _FLOOR_OVERLAYS}
+
+
+def test_a_collision_with_the_env_profile_overlays_recovers_onto_the_default_profile(
+    tmp_path: Path,
+) -> None:
+    # A manifest overlay deriving the volume of one of its own profile's overlays (`lean` beside
+    # the profile's `.lean`) refuses the env into recovery mode, naming both sources, and the floor
+    # pod is applied: composed with the DEFAULT profile, so the default's overlays are provisioned
+    # and mounted, and neither the env's profile's nor its manifest's are.
+    lean = {
+        "mainContainer": copy.deepcopy(SAMPLE_CONFIG["profiles"]["claude-dev"]["mainContainer"]),
+        "homeOverlays": [".lean"],
+    }
+    manifest = {
+        "profile": "lean-dev",
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "homeOverlays": [".gradle", "lean"],
+    }
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        overrides={"profiles": {**SAMPLE_CONFIG["profiles"], "lean-dev": lean}},
+    )
+
+    env = h.service.create(REPO)
+    env_dir = h.meta.env_dir(env.env_id)
+
+    meta = h.meta.read(env.env_id)
+    assert meta is not None and meta.mode is EnvMode.recovery
+    refusal = meta.recovery_refusal or ""
+    assert "manifest home overlay 'lean'" in refusal
+    assert "profile 'lean-dev' home overlay '.lean'" in refusal
+    assert _recorded(h, env.env_id) is None
+    assert {p.name for p in (env_dir / "home").iterdir()} == _FLOOR_OVERLAYS
+    pod = h.core.pods_named[env.env_id]
+    mounted = {
+        v["name"]
+        for v in pod["spec"]["volumes"]
+        if v["name"].startswith("home-") and "hostPath" in v
+    }
+    assert mounted == {f"home-{d.lstrip('.')}" for d in _FLOOR_OVERLAYS}
 
 
 def test_create_follows_ref_redirection_and_rereads_manifest(tmp_path: Path) -> None:

@@ -110,6 +110,7 @@ from .manifest import (
     ToolchainSelector,
     is_platform_env_name,
     is_valid_env_var_name,
+    is_valid_home_overlay,
 )
 from .mcp import (
     NOTIFICATION_TOOL_NAME,
@@ -275,6 +276,7 @@ __all__ = [
     "ToolchainSelector",
     "is_platform_env_name",
     "is_valid_env_var_name",
+    "is_valid_home_overlay",
     # mcp
     "NOTIFICATION_TOOL_NAME",
     "QUEUE_RESUME_NUDGE_TOOL_NAME",

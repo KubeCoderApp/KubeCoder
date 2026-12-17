@@ -61,9 +61,9 @@ The env home is split into **three storage tiers** mounted over a single shared 
   (``HOME_OVERLAY_DIRS``) that the per-file kubeconfig ``subPath`` mounts land inside, so the
   dir's file set equals the granted set on every start. Neither is ever image-seeded (D116).
 - **Per-env persistent** (``hostPath`` under ``<env-id>/home/<dir>``) — a controller system list
-  (``.cache``/``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``/
-  ``.vscode-cli-data``) unioned-and-deduplicated with the manifest's
-  ``home_overlays`` AND every selected toolchain's ``home_overlays``
+  (``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``/
+  ``.vscode-cli-data``) unioned-and-deduplicated with the profile's ``home_overlays``, the
+  manifest's ``home_overlays`` AND every selected toolchain's ``home_overlays``
   (see ``persistent_overlay_dirs``). Each is backed
   by durable per-env host storage (like ``work/`` and the sidecar subfolders), mounted at
   ``$HOME/<dir>``, **starts empty** (never image-seeded), and survives a pod
@@ -272,15 +272,14 @@ KUBE_OVERLAY_DIRNAME = ".kube"
 HOME_OVERLAY_DIRS: tuple[str, ...] = (KUBE_OVERLAY_DIRNAME,)
 # The controller's built-in per-env persistent overlay dirs (D096): each is hostPath-backed
 # under ``<env-id>/home/<dir>`` (not an emptyDir, not the shared home), starts empty, and
-# survives a pod restart. Unioned-and-deduplicated with the manifest's ``home_overlays`` AND
-# every selected toolchain's ``home_overlays`` by ``persistent_overlay_dirs``. ``.cache`` lives
-# here (generic enough that every env benefits); tool-specific caches (e.g. npm's ``.npm``) are
-# NOT built in — the toolchain that owns the tool declares them (slice 116). The VS Code server
-# trees keep a tunnel/remote session's installed servers per env; ``.vscode-cli-data`` holds the
-# tunnel's ``code_tunnel.json`` identity (per env, so it survives the pod — D088). New entries are
-# appended last so the existing entries' order stays stable.
+# survives a pod restart. Unioned-and-deduplicated with the profile's, the manifest's AND every
+# selected toolchain's ``home_overlays`` by ``persistent_overlay_dirs``. Only the dirs the worker
+# itself relies on are built in: the VS Code server trees keep a tunnel/remote session's installed
+# servers per env, and ``.vscode-cli-data`` holds the tunnel's ``code_tunnel.json`` identity (per
+# env, so it survives the pod — D088). A dir the dev image's own tools write (``.cache``) is the
+# profile's to declare, and a toolchain's tool caches (e.g. npm's ``.npm``) the toolchain's. New
+# entries are appended last so the existing entries' order stays stable.
 SYSTEM_PERSISTENT_OVERLAY_DIRS = (
-    ".cache",
     ".vscode-cli-servers",
     ".vscode-server",
     ".vscode-remote-containers",
@@ -423,32 +422,36 @@ def short_tunnel_name(env_id: str) -> str:
 
 
 def persistent_overlay_dirs(manifest: Manifest, config: ControllerConfig) -> list[str]:
-    """The env's per-env persistent overlay dirs (D096/D115): the controller system list, then each
-    ``manifest.home_overlays`` entry, then every selected toolchain's ``home_overlays`` (in
-    selector-declaration order) — each appended only if not already present, deduplicated by EXACT
-    dirname across all three sources, preserving order (system → manifest → toolchain). This single
-    helper is the source of truth for BOTH the pod volumes/mounts (``_volumes`` / ``_dev_mounts``)
-    AND the host ``home/<dir>`` mkdir+chown (``storage.ensure_env``), so the dirs the pod mounts
-    always equal the dirs storage provisions."""
-    dirs = list(SYSTEM_PERSISTENT_OVERLAY_DIRS)
-    seen = set(dirs)
-    for overlay in manifest.home_overlays:
-        if overlay not in seen:
+    """The env's per-env persistent overlay dirs (D096/D115): the controller system list, then the
+    ``home_overlays`` of the profile the env's pod composes with (``manifest.profile``, or the
+    default — so a recovery pod takes the default's), then each ``manifest.home_overlays`` entry,
+    then every selected toolchain's ``home_overlays`` (in selector-declaration order) — each
+    appended only if not already present, deduplicated by EXACT dirname across all four sources,
+    preserving order (system → profile → manifest → toolchain). This single helper is the source of
+    truth for BOTH the pod volumes/mounts (``_volumes`` / ``_dev_mounts``) AND the host
+    ``home/<dir>`` mkdir+chown (``storage.ensure_env``), so the dirs the pod mounts always equal the
+    dirs storage provisions."""
+    dirs: list[str] = []
+    for overlay in (
+        *SYSTEM_PERSISTENT_OVERLAY_DIRS,
+        *config.profile(manifest.profile).home_overlays,
+        *manifest.home_overlays,
+        *(
+            overlay
+            for _name, toolchain in _selected_toolchains(manifest, config)
+            for overlay in toolchain.home_overlays
+        ),
+    ):
+        if overlay not in dirs:
             dirs.append(overlay)
-            seen.add(overlay)
-    for _name, toolchain in _selected_toolchains(manifest, config):
-        for overlay in toolchain.home_overlays:
-            if overlay not in seen:
-                dirs.append(overlay)
-                seen.add(overlay)
     return dirs
 
 
-# Every controller built-in home-overlay dir whose derived volume name a manifest/toolchain entry
-# may not collide with: the local-home ImageVolume, the per-pod ephemeral emptyDirs
+# Every controller built-in home-overlay dir whose derived volume name a profile/manifest/toolchain
+# entry may not collide with: the local-home ImageVolume, the per-pod ephemeral emptyDirs
 # (``HOME_OVERLAY_DIRS`` — ``.kube``), AND the system persistent list (which now includes
 # ``.vscode-cli-data``). A duplicate volume name is an invalid pod — EXCEPT a verbatim system-list
-# entry, which is a legitimate dedup (handled in validate_home_overlays).
+# entry, which is a legitimate dedup (handled in home_overlay_problem).
 _RESERVED_OVERLAY_DIRS = (
     LOCAL_OVERLAY_DIRNAME,
     *HOME_OVERLAY_DIRS,
@@ -458,7 +461,9 @@ _RESERVED_OVERLAY_DIRS = (
 
 def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None:
     """Reject a home-overlay set the controller can't realize, over the FULL effective set (D096/
-    D115): ``manifest.home_overlays`` followed by every selected toolchain's ``home_overlays``.
+    D115): the ``home_overlays`` of the profile the env composes with, then
+    ``manifest.home_overlays``, then every selected toolchain's ``home_overlays`` — the order of
+    :func:`persistent_overlay_dirs`. The rules are :func:`home_overlay_problem`'s.
 
     A pure, free-standing validator (not a composer method) so it can run both inside ``_pod``
     (the restart path composes a candidate but never provisions) AND from ``_bring_up`` *before*
@@ -466,24 +471,54 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
     stray ``home/<bad>`` dir on disk). Calling it twice on the create path is harmless. Raises
     :class:`ManifestInvalid`, surfacing as restart's ``422`` / a create that enters recovery mode
     (D205) like the other admission guards. It runs after :func:`validate_catalog_names` on both
-    seams, so every selector resolves. The contract layer already rejected
+    seams, so the profile and every selector resolve. The contract layer already rejected
     blank/``/``/``.``/``..``/absolute manifest entries; a toolchain overlay is operator-authored
     config but the same derived-name + DNS-1123 checks apply so a typo surfaces cleanly rather than
     as an invalid pod.
+
+    The profile's entries never raise here on their own: ``config.assert_profile_home_overlays``
+    held each profile's list to these same rules at load. What they can meet here is a manifest or
+    toolchain entry colliding with one of them — a manifest's ``cache`` beside the profile's
+    ``.cache`` — which refuses that environment, and its recovery pod, composed with the default
+    profile and no manifest or toolchain overlays, composes.
+    """
+    profile_name = manifest.profile or config.default_profile
+    candidates: list[tuple[str, str]] = [
+        (overlay, f"profile {profile_name!r}")
+        for overlay in config.profile(manifest.profile).home_overlays
+    ]
+    candidates += [(overlay, "manifest") for overlay in manifest.home_overlays]
+    for name, toolchain in _selected_toolchains(manifest, config):
+        candidates += [(overlay, f"toolchain {name!r}") for overlay in toolchain.home_overlays]
+    problem = home_overlay_problem(candidates)
+    if problem is not None:
+        raise ManifestInvalid(problem)
+
+
+def home_overlay_problem(candidates: list[tuple[str, str]]) -> str | None:
+    """Why the controller cannot realize a set of declared home overlays beside its own built-in
+    ones, or ``None`` when it can. ``candidates`` are ``(entry, source)`` pairs in union order, the
+    source naming who declared the entry (``manifest``, ``profile 'claude-dev'``…) for the message.
+
+    The one rule set both seams hold a declared overlay to: :func:`validate_home_overlays` at
+    compose over an env's whole effective set, and ``config.assert_profile_home_overlays`` at load
+    over each profile's list alone — so a profile entry no environment on that profile could compose
+    refuses the config, never an environment.
 
     The collision checks are all on the **derived** volume name ``_overlay_volume(entry)`` (=
     ``home-<entry.lstrip('.')>``), because that — not the authored string — is what becomes a
     k8s volume name and what a duplicate makes an invalid pod. The ONE unified rule (D115):
 
     1. **Dedup by EXACT dirname first** — an entry whose exact dirname was already accepted (a
-       system-list member, or an earlier manifest/toolchain entry, even a repeat within one source)
-       is a dedup → ``continue``, never a collision. This matches :func:`persistent_overlay_dirs`,
-       which already silently dedups identical dirnames.
+       system-list member, or an earlier entry, even a repeat within one source) is a dedup →
+       ``continue``, never a collision. This matches :func:`persistent_overlay_dirs`, which already
+       silently dedups identical dirnames.
     2. **Built-in-tier collision** — a NON-verbatim dir whose derived ``vol`` is a reserved built-in
-       name (the ImageVolume ``.local`` or a per-pod ephemeral). So ``.cache`` (a verbatim
-       system-list member) is an allowed dedup, but ``cache``/``local``/``.kube`` are rejected —
-       the per-pod ``.kube`` emptyDir is not in the system list, so even its verbatim spelling is a
-       collision rather than a dedup, and a second mount at ``$HOME/.kube`` would be an invalid pod.
+       name (the ImageVolume ``.local``, a per-pod ephemeral, or a system-list dir). So
+       ``.vscode-server`` (a verbatim system-list member) is an allowed dedup, but
+       ``vscode-server``/``local``/``.kube`` are rejected — the per-pod ``.kube`` emptyDir is not in
+       the system list, so even its verbatim spelling is a collision rather than a dedup, and a
+       second mount at ``$HOME/.kube`` would be an invalid pod.
     3. **Different-dotting collision** — two DIFFERENT dirnames deriving the same ``vol`` (e.g.
        manifest ``gradle`` + toolchain ``.gradle`` → both ``home-gradle``) cannot coexist; named
        with both sources.
@@ -491,12 +526,6 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
 
     Ordinary names (``.gradle``/``.m2``/``.cargo``/``.nuget``) pass.
     """
-    candidates: list[tuple[str, str]] = [
-        (overlay, "manifest") for overlay in manifest.home_overlays
-    ]
-    for name, toolchain in _selected_toolchains(manifest, config):
-        candidates += [(overlay, f"toolchain {name!r}") for overlay in toolchain.home_overlays]
-
     system_verbatim = frozenset(SYSTEM_PERSISTENT_OVERLAY_DIRS)
     reserved_volumes = frozenset(_overlay_volume(d) for d in _RESERVED_OVERLAY_DIRS)
     seen_dirname: set[str] = set()  # exact dirnames already accepted (rule 1 dedup)
@@ -504,25 +533,26 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
     for overlay, source in candidates:
         vol = _overlay_volume(overlay)
         if not (len(vol) <= 63 and DNS1123_LABEL.fullmatch(vol)):
-            raise ManifestInvalid(
+            return (
                 f"{source} home overlay {overlay!r} derives an invalid Kubernetes volume name "
                 f"{vol!r} (must be a DNS-1123 label: lowercase alphanumerics and '-', ≤63 chars)"
             )
         if overlay in seen_dirname or overlay in system_verbatim:
             continue  # EXACT-dirname dedup (rule 1) — incl. a verbatim built-in persistent dir
         if vol in reserved_volumes:
-            raise ManifestInvalid(
+            return (
                 f"{source} home overlay {overlay!r} derives the volume name {vol!r}, which "
-                "collides with a built-in home tier (a per-pod ephemeral or the local-home "
-                "ImageVolume) — not per-env persistent"
+                "collides with a built-in home tier (the local-home ImageVolume, a per-pod "
+                "ephemeral or a built-in per-env persistent dir)"
             )
         if vol in seen_vol:
-            raise ManifestInvalid(
+            return (
                 f"{source} home overlay {overlay!r} derives the volume name {vol!r}, already "
                 f"derived by {seen_vol[vol]} — two entries cannot map to one volume"
             )
         seen_dirname.add(overlay)
         seen_vol[vol] = f"{source} home overlay {overlay!r}"
+    return None
 
 
 def normalized_shared_repos(
@@ -876,7 +906,9 @@ def recovery_manifest(repo: str) -> Manifest:
     Config- and catalog-independence **is** the load-bearing property here, not an implementation
     detail: the floor is the safety net a broken configuration falls into, so anything it read from
     that configuration could break it exactly when it is needed. Hence no profile (the deployment's
-    default resolves), no services, no tools, no ports, no home overlays, no extra or shared repos,
+    default resolves, its own home overlays with it — held at config load to every rule a profile
+    alone can break, so they cannot refuse the floor), no services, no tools, no ports, no home
+    overlays of its own, no extra or shared repos,
     no secrets or secret files, and no kubeconfig grant (it can name none: the grant names are the
     deployment's) — and ``github: none``, because a recovery pod is not the environment the operator
     declared and gets no token it did not compose for (R4). A future "could recovery also mount X"

@@ -94,6 +94,20 @@ def is_valid_env_var_name(name: str) -> bool:
     return _ENV_VAR_NAME.fullmatch(name) is not None
 
 
+def is_valid_home_overlay(name: str) -> bool:
+    """Whether `name` names a single direct child directory of the env home: not empty or blank,
+    not absolute, not containing a path separator (a Linux home -> only `/`; a backslash is a legal
+    filename char), and not a traversal/non-child segment (`.` or `..`). Leading-dot names like
+    `.gradle` are accepted, and nothing is trimmed.
+
+    Public for the reason :func:`is_valid_env_var_name` is: a home overlay is authored at two
+    levels, validated in two projects — this module's `Manifest._validate_home_overlays` for the
+    manifest level, the controller's startup guard for the profile level — and one definition
+    keeps them from drifting.
+    """
+    return bool(name.strip()) and "/" not in name and name not in (".", "..")
+
+
 def _derive_clone_folder(url: str) -> str | None:
     """The folder `git clone <url>` would create, or None when the url carries no usable one.
 
@@ -482,19 +496,12 @@ class Manifest(ManifestBase):
 
     @model_validator(mode="after")
     def _validate_home_overlays(self) -> Manifest:
-        # Each overlay must name a single direct child directory of the env home: not absolute,
-        # not containing a path separator (Linux home -> only '/'; a backslash is a legal
-        # filename char), not a traversal/non-child segment ('.' or '..'), and not empty/blank.
-        # No trimming and no dedup — accept any other single component, including leading-dot
-        # names like '.gradle'. Single ValueError per bad entry naming the offending value,
-        # matching the `_validate_tool` / `_validate_port` style.
+        # Each overlay must name a single direct child directory of the env home
+        # (`is_valid_home_overlay`). No dedup — that is the controller's union. Single ValueError
+        # per bad entry naming the offending value, matching the `_validate_tool` /
+        # `_validate_port` style.
         for overlay in self.home_overlays:
-            if (
-                not overlay.strip()
-                or overlay.startswith("/")
-                or "/" in overlay
-                or overlay in (".", "..")
-            ):
+            if not is_valid_home_overlay(overlay):
                 raise ValueError(
                     f"home overlay {overlay!r} must be a single home-relative directory name "
                     "(not absolute, not containing '/', not '.' or '..', not empty/blank)"

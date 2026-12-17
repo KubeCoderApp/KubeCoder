@@ -44,6 +44,7 @@ from kubecoder_controller.podcomposer import (
     RUN_USER_VOLUME,
     SECRET_FILES_VOLUME_NAME,
     SHARED_TMP_VOLUME,
+    SYSTEM_PERSISTENT_OVERLAY_DIRS,
     TOOL_ACTIVATION_CONFIG_KEY,
     VSIX_MOUNT_PATH,
     VSIX_VOLUME_NAME,
@@ -824,7 +825,7 @@ def test_dev_container_env_and_mounts() -> None:
     assert mounts["home"] == "/home/ubuntu"
     assert mounts["home-local"] == "/home/ubuntu/.local"  # ImageVolume
     assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"  # persistent, D088
-    # .cache is a per-env persistent overlay (still mounted at $HOME/<dir>)
+    # the profile's .cache is a per-env persistent overlay (mounted at $HOME/<dir> the same way)
     assert mounts["home-cache"] == "/home/ubuntu/.cache"
     assert mounts["home-vscode-cli-servers"] == "/home/ubuntu/.vscode-cli-servers"
     # .npm/.npm-global left the system list (slice 116) — a default env mounts neither
@@ -1340,7 +1341,6 @@ def _dev_mounts(composed) -> dict[str, str]:
 
 
 _SYSTEM_OVERLAYS = (
-    ".cache",
     ".vscode-cli-servers",
     ".vscode-server",
     ".vscode-remote-containers",
@@ -1348,13 +1348,20 @@ _SYSTEM_OVERLAYS = (
 )
 
 
-def test_persistent_overlays_default_system_list() -> None:
-    # TS-01-01: a manifest with no home_overlays → each system-list dir is a hostPath volume at
-    # <zfsHost>/<env-id>/home/<dir> (DirectoryOrCreate) mounted at $HOME/<dir>; none is an emptyDir.
+def test_system_overlay_list_is_the_four_vscode_dirs() -> None:
+    # The controller builds in only the dirs the worker relies on; .cache is the profile's to
+    # declare, not the controller's.
+    assert SYSTEM_PERSISTENT_OVERLAY_DIRS == _SYSTEM_OVERLAYS
+
+
+def test_persistent_overlays_default_system_and_profile_list() -> None:
+    # TS-01-01: a manifest with no home_overlays → each system-list dir AND the sample profile's
+    # .cache is a hostPath volume at <zfsHost>/<env-id>/home/<dir> (DirectoryOrCreate) mounted at
+    # $HOME/<dir>; none is an emptyDir.
     composed = _compose()
     vols = _vols(composed)
     mounts = _dev_mounts(composed)
-    for dirname in _SYSTEM_OVERLAYS:
+    for dirname in (*_SYSTEM_OVERLAYS, ".cache"):
         vol = f"home-{dirname.lstrip('.')}"
         assert vols[vol]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/{dirname}"
         assert vols[vol]["hostPath"]["type"] == "DirectoryOrCreate"
@@ -1366,9 +1373,9 @@ def test_persistent_overlays_default_system_list() -> None:
 
 
 def test_persistent_overlays_union_manifest() -> None:
-    # TS-01-02: homeOverlays [.gradle, .nuget] → the persistent set is the system list followed
-    # by .gradle, .nuget (system-first then manifest declaration order); each a hostPath under
-    # <env-id>/home/<dir> mounted at $HOME/<dir>.
+    # TS-01-02: homeOverlays [.gradle, .nuget] → the persistent set is the system list, then the
+    # profile's .cache, then .gradle, .nuget (system → profile → manifest declaration order); each
+    # a hostPath under <env-id>/home/<dir> mounted at $HOME/<dir>.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".gradle", ".nuget"]})
     vols = _vols(composed)
     mounts = _dev_mounts(composed)
@@ -1376,45 +1383,46 @@ def test_persistent_overlays_union_manifest() -> None:
         vol = f"home-{dirname.lstrip('.')}"
         assert vols[vol]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/{dirname}"
         assert mounts[vol] == f"/home/ubuntu/{dirname}"
-    # order is system-first then manifest declaration order
+    # order is system-first, then the profile's, then manifest declaration order
     persistent = [
         v["name"]
         for v in composed.pod["spec"]["volumes"]
         if v["name"].startswith("home-") and "hostPath" in v
     ]
     assert persistent == [
-        "home-cache",
         "home-vscode-cli-servers",
         "home-vscode-server",
         "home-vscode-remote-containers",
         "home-vscode-cli-data",
+        "home-cache",
         "home-gradle",
         "home-nuget",
     ]
 
 
 def test_persistent_overlay_dirs_helper_dedups_and_orders() -> None:
-    # The single-source-of-truth helper: system list first, then manifest
-    # entries not already present, deduplicated across the system list AND repeats within the
-    # manifest, order-preserved. (Signature widened to (manifest, config) — slice 054.)
+    # The single-source-of-truth helper: system list first, then the profile's entries, then
+    # manifest entries not already present, deduplicated across the system list, the profile AND
+    # repeats within the manifest, order-preserved. (Signature widened to (manifest, config) —
+    # slice 054.)
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(
         {**SAMPLE_MANIFEST, "homeOverlays": [".cache", ".gradle", ".gradle", ".nuget"]}
     )
     assert persistent_overlay_dirs(manifest, config) == [
-        ".cache",
         ".vscode-cli-servers",
         ".vscode-server",
         ".vscode-remote-containers",
         ".vscode-cli-data",
+        ".cache",
         ".gradle",
         ".nuget",
     ]
 
 
-def test_persistent_overlays_dedup_system_entry() -> None:
-    # TS-01-03: homeOverlays [.cache] duplicates a system entry → exactly ONE .cache volume and
-    # ONE .cache mount (no duplicate volume name, which would be an invalid pod).
+def test_persistent_overlays_dedup_profile_entry() -> None:
+    # TS-01-03: homeOverlays [.cache] duplicates the profile's entry → exactly ONE .cache volume
+    # and ONE .cache mount (no duplicate volume name, which would be an invalid pod).
     composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".cache"]})
     cache_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-cache"]
     assert len(cache_vols) == 1
@@ -1423,12 +1431,185 @@ def test_persistent_overlays_dedup_system_entry() -> None:
     assert len(cache_mounts) == 1
 
 
+def _config_with_profile_overlays(overlays: list[str]) -> dict:
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["homeOverlays"] = overlays
+    return config_dict
+
+
+def _with_profile(config_dict: dict, name: str, overlays: list[str]) -> dict:
+    """``config_dict`` plus a second profile ``name``: the default's dev container, ``overlays``."""
+    config_dict["profiles"][name] = {
+        "mainContainer": copy.deepcopy(config_dict["profiles"]["claude-dev"]["mainContainer"]),
+        "homeOverlays": overlays,
+    }
+    return config_dict
+
+
+def _persistent_volumes(composed) -> list[str]:
+    return [
+        v["name"]
+        for v in composed.pod["spec"]["volumes"]
+        if v["name"].startswith("home-") and "hostPath" in v
+    ]
+
+
+def test_profile_overlays_compose_per_env_hostpaths_on_every_home_stack() -> None:
+    # A profile's overlays are per-env persistent like the other sources': each a hostPath at
+    # <env-id>/home/<dir> (DirectoryOrCreate) mounted at $HOME/<dir> on the dev container and on
+    # every tool sidecar, which mounts the same home stack.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL]},
+        config_dict=_config_with_profile_overlays([".cache", ".qlty"]),
+    )
+    vols = _vols(composed)
+    sidecar_mounts = _mounts_map(_sidecar(composed, "esp-idf"))
+    for dirname in (".cache", ".qlty"):
+        vol = f"home-{dirname.lstrip('.')}"
+        assert vols[vol]["hostPath"] == {
+            "path": f"/zpool-dev/{ENV_REL}/home/{dirname}",
+            "type": "DirectoryOrCreate",
+        }
+        assert _dev_mounts(composed)[vol] == f"/home/ubuntu/{dirname}"
+        assert sidecar_mounts[vol] == f"/home/ubuntu/{dirname}"
+
+
+def test_an_overlay_resolves_to_one_host_dir_whichever_source_declares_it() -> None:
+    # Overlays are stored per env by name (D096): a dir composes to the same <env-id>/home/<dir>
+    # whether the profile, the manifest or a toolchain declares it, so moving its declaration from
+    # one source to another keeps the env's data.
+    def host_path(config_dict: dict, manifest_extra: dict, dirname: str) -> str:
+        composed = _compose_manifest({**SAMPLE_MANIFEST, **manifest_extra}, config_dict=config_dict)
+        return _vols(composed)[f"home-{dirname.lstrip('.')}"]["hostPath"]["path"]
+
+    by_profile = _config_with_profile_overlays([".cache", ".qlty"])
+    by_toolchain = _config_with_profile_overlays([])
+    by_toolchain["toolchains"]["esp-idf"]["homeOverlays"] = [".qlty"]
+    cache = host_path(by_profile, {}, ".cache")
+    assert cache == f"/zpool-dev/{ENV_REL}/home/.cache"
+    assert cache == host_path(
+        _config_with_profile_overlays([]), {"homeOverlays": [".cache"]}, ".cache"
+    )
+    qlty = host_path(by_profile, {}, ".qlty")
+    assert qlty == f"/zpool-dev/{ENV_REL}/home/.qlty"
+    assert qlty == host_path(by_toolchain, {"tools": [{"use": "esp-idf"}]}, ".qlty")
+
+
+def test_a_profile_without_overlays_composes_only_the_system_list() -> None:
+    # A profile with no homeOverlays key declares none: an env whose profile, manifest and
+    # toolchains name no .cache gets no .cache overlay, and still gets the four VS Code dirs.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    del config_dict["profiles"]["claude-dev"]["homeOverlays"]
+    config = ControllerConfig.model_validate(config_dict)
+    assert config.profiles["claude-dev"].home_overlays == []
+    manifest = Manifest.model_validate(SAMPLE_MANIFEST)
+    assert persistent_overlay_dirs(manifest, config) == list(_SYSTEM_OVERLAYS)
+    composed = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
+    assert _persistent_volumes(composed) == [f"home-{d.lstrip('.')}" for d in _SYSTEM_OVERLAYS]
+    assert "home-cache" not in _vols(composed)
+    assert "home-cache" not in _dev_mounts(composed)
+
+
+def test_persistent_overlays_union_system_profile_manifest_toolchain() -> None:
+    # The union is system → profile → manifest → toolchain, each name once at its first source:
+    # the profile's verbatim system dir, the manifest's repeat of a profile entry and the
+    # toolchain's repeats of a profile and a manifest entry are all dedups. The pod's volumes and
+    # the dirs storage provisions are that one list.
+    config_dict = _config_with_profile_overlays([".cache", ".qlty", ".vscode-server"])
+    config_dict["toolchains"]["esp-idf"]["homeOverlays"] = [".espressif", ".qlty", ".gradle"]
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "homeOverlays": [".gradle", ".cache"],
+        "tools": [{"use": "esp-idf"}],
+    }
+    expected = [*_SYSTEM_OVERLAYS, ".cache", ".qlty", ".gradle", ".espressif"]
+    config = ControllerConfig.model_validate(config_dict)
+    assert persistent_overlay_dirs(Manifest.model_validate(manifest_dict), config) == expected
+    composed = _compose_manifest(manifest_dict, config_dict=config_dict)
+    assert _persistent_volumes(composed) == [f"home-{d.lstrip('.')}" for d in expected]
+    dev_overlays = [
+        m for m in _dev_mounts(composed) if m in {f"home-{d.lstrip('.')}" for d in expected}
+    ]
+    assert dev_overlays == [f"home-{d.lstrip('.')}" for d in expected]
+
+
+def test_profile_overlays_follow_the_profile_the_env_composes_with() -> None:
+    # The profile is the manifest's `profile`, or the default: an env on a second profile takes
+    # that profile's overlays and not the default's.
+    config = ControllerConfig.model_validate(
+        _with_profile(_config_with_profile_overlays([".cache"]), "lean-dev", [".lean"])
+    )
+    on_lean = Manifest.model_validate({**SAMPLE_MANIFEST, "profile": "lean-dev"})
+    on_default = Manifest.model_validate(
+        {k: v for k, v in SAMPLE_MANIFEST.items() if k != "profile"}
+    )
+    assert persistent_overlay_dirs(on_lean, config) == [*_SYSTEM_OVERLAYS, ".lean"]
+    assert persistent_overlay_dirs(on_default, config) == [*_SYSTEM_OVERLAYS, ".cache"]
+
+
+@pytest.mark.parametrize(
+    ("entry", "label"),
+    [("cache", "manifest"), ("..cache", "manifest"), ("cache", "toolchain 'esp-idf'")],
+)
+def test_a_different_dotting_of_a_profile_overlay_refuses_the_env(entry: str, label: str) -> None:
+    # A manifest's or toolchain's `cache` beside the profile's `.cache` derives the same home-cache
+    # volume: the env is refused naming both sources, never composed into a pod with two volumes
+    # of one name.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    if label == "manifest":
+        manifest_dict = {**SAMPLE_MANIFEST, "homeOverlays": [entry]}
+    else:
+        config_dict["toolchains"]["esp-idf"]["homeOverlays"] = [entry]
+        manifest_dict = {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(manifest_dict, config_dict=config_dict)
+    message = str(exc.value)
+    assert f"{label} home overlay {entry!r}" in message
+    assert "profile 'claude-dev' home overlay '.cache'" in message
+    assert "'home-cache'" in message
+
+
+def test_the_recovery_pod_composes_with_the_default_profile_overlays() -> None:
+    # An env refused for colliding with its own profile's overlays falls to the floor, which
+    # composes with the DEFAULT profile: the default's overlays ride, the env's profile's, its
+    # manifest's and its toolchains' do not — and the floor composes.
+    config_dict = _with_profile(
+        _config_with_profile_overlays([".cache", ".qlty"]), "lean-dev", [".lean"]
+    )
+    config_dict["toolchains"]["esp-idf"]["homeOverlays"] = [".espressif"]
+    config = ControllerConfig.model_validate(config_dict)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    refused = Manifest.model_validate(
+        {
+            **SAMPLE_MANIFEST,
+            "profile": "lean-dev",
+            "homeOverlays": [".gradle", "lean"],
+            "tools": [{"use": "esp-idf"}],
+        }
+    )
+    repo = "pvginkel/DesignAssistant"
+    with pytest.raises(ManifestInvalid, match="profile 'lean-dev' home overlay '.lean'"):
+        composer.compose(
+            ENV_ID,
+            repo,
+            refused,
+            "tok",
+            f"{ENV_ID}.self-tok",
+            None,
+            catalog_names=composer.catalog_names(),
+        )
+    composed = composer.compose_recovery(ENV_ID, repo, "tok", f"{ENV_ID}.self-tok", None)
+    expected = [*_SYSTEM_OVERLAYS, ".cache", ".qlty"]
+    assert _persistent_volumes(composed) == [f"home-{d.lstrip('.')}" for d in expected]
+    assert persistent_overlay_dirs(recovery_manifest(repo), config) == expected
+
+
 def test_kube_dir_is_a_per_pod_emptydir() -> None:
     # slice 127 (#397): ~/.kube is the per-pod emptyDir overlay `home-kube` — NOT a hostPath and
     # NOT the shared home — so nothing an earlier pod or an earlier grant left there is visible,
     # and the dir is writable by the env uid under the pod's fsGroup (kubectl's discovery cache).
-    # The rest of the overlay tiers are unchanged: .cache stays per-env persistent, .local the
-    # ImageVolume.
+    # The rest of the overlay tiers are unchanged: the profile's .cache stays per-env persistent,
+    # .local the ImageVolume.
     composed = _compose()
     vols = _vols(composed)
     assert vols["home-kube"] == {"name": "home-kube", "emptyDir": {}}
@@ -1641,15 +1822,17 @@ def test_validate_home_overlays_pure() -> None:
 @pytest.mark.parametrize(
     "entry",
     [
-        "cache",  # home-cache collides with the system-list .cache volume
+        "cache",  # home-cache collides with the profile's .cache volume
         "local",  # home-local collides with the .local ImageVolume
         "..cache",  # lstrips to home-cache — same collision via different dotting
+        "vscode-server",  # home-vscode-server collides with the system-list .vscode-server
     ],
 )
 def test_reject_home_overlay_alternate_dotting_collision_pure(entry: str) -> None:
     # M1 (GUARD-Q1): a contract-valid entry whose DERIVED volume name collides with a built-in
-    # tier — even though the AUTHORED string differs from the built-in's authored dir — is rejected
-    # by the pure validator (it would otherwise emit a pod with duplicate volume names).
+    # tier or a profile entry — even though the AUTHORED string differs from the other's authored
+    # dir — is rejected by the pure validator (it would otherwise emit a pod with duplicate volume
+    # names).
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
     with pytest.raises(ManifestInvalid) as exc:
@@ -1659,7 +1842,7 @@ def test_reject_home_overlay_alternate_dotting_collision_pure(entry: str) -> Non
     assert f"home-{entry.lstrip('.')}" in msg  # the derived volume name is named
 
 
-@pytest.mark.parametrize("entry", ["cache", "local", "..cache"])
+@pytest.mark.parametrize("entry", ["cache", "local", "..cache", "vscode-server"])
 def test_reject_home_overlay_alternate_dotting_collision_compose(entry: str) -> None:
     # M1: the same bypass cases are rejected on the compose/create path (restart 422 / create
     # error), not just via the pure validator.
@@ -1688,13 +1871,13 @@ def test_accept_home_overlay_manifest_internal_exact_repeat() -> None:
 
 
 def test_verbatim_system_overlay_dedups_not_rejected() -> None:
-    # M1 (CT-01): a VERBATIM system-list entry (.cache) is a legitimate dedup — it does NOT trip
-    # the built-in-collision guard, and composes to exactly one .cache volume/mount.
-    composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".cache"]})
-    cache_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-cache"]
-    assert len(cache_vols) == 1
+    # M1 (CT-01): a VERBATIM system-list entry (.vscode-server) is a legitimate dedup — it does NOT
+    # trip the built-in-collision guard, and composes to exactly one .vscode-server volume/mount.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".vscode-server"]})
+    vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-vscode-server"]
+    assert len(vols) == 1
     dev = composed.pod["spec"]["containers"][0]
-    assert len([m for m in dev["volumeMounts"] if m["name"] == "home-cache"]) == 1
+    assert len([m for m in dev["volumeMounts"] if m["name"] == "home-vscode-server"]) == 1
 
 
 def test_no_seed_repo_init() -> None:
@@ -1861,7 +2044,8 @@ def test_tool_sidecar_omits_workingdir_but_env_always_has_platform_block() -> No
 def test_tool_sidecar_mounts_full_parity_stack() -> None:
     # CT-02/CT-04/CT-05: the tool now mounts the FULL tool-container parity stack — work + the dev
     # container's home stack (home base, .local ImageVolume, the persistent overlays incl.
-    # .vscode-cli-data, the base kubeconfig) + the shared /tmp + /run/user/<uid> — and carries no
+    # .vscode-cli-data and the profile's .cache, the base kubeconfig) + the shared /tmp +
+    # /run/user/<uid> — and carries no
     # per-container runAsUser (it inherits the pod-level securityContext = env uid).
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
@@ -2790,9 +2974,8 @@ def test_no_tools_manifest_still_gets_parity_uplift() -> None:
 
 def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
     # TS-01-01 (CT-01): the dev container's mount list carries the two shared-runtime mounts
-    # appended at the END. Assert the home-stack order verbatim (slice 105 re-tiered
-    # .vscode-cli-data to the tail of the persistent overlays; slice 116 reclaimed .npm and
-    # .npm-global out of the system list), then the runtime mounts.
+    # appended at the END. Assert the home-stack order verbatim (the system list's four VS Code
+    # dirs, then the profile's .cache), then the runtime mounts.
     dev = _compose().pod["spec"]["containers"][0]
     ordered = [(m["name"], m["mountPath"]) for m in dev["volumeMounts"]]
     expected_head = [
@@ -2806,11 +2989,11 @@ def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
         ("home", "/home/ubuntu"),
         ("home-local", "/home/ubuntu/.local"),
         ("home-kube", "/home/ubuntu/.kube"),
-        ("home-cache", "/home/ubuntu/.cache"),
         ("home-vscode-cli-servers", "/home/ubuntu/.vscode-cli-servers"),
         ("home-vscode-server", "/home/ubuntu/.vscode-server"),
         ("home-vscode-remote-containers", "/home/ubuntu/.vscode-remote-containers"),
         ("home-vscode-cli-data", "/home/ubuntu/.vscode-cli-data"),
+        ("home-cache", "/home/ubuntu/.cache"),
         ("kubeconfig", "/home/ubuntu/.kube/config"),
     ]
     assert ordered[: len(expected_head)] == expected_head
@@ -2872,7 +3055,8 @@ def test_toolchain_home_overlays_join_persistent_tier() -> None:
     mounts = _dev_mounts(composed)
     assert vols["home-espressif"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.espressif"
     assert mounts["home-espressif"] == "/home/ubuntu/.espressif"
-    # ordering: the toolchain overlay lands AFTER the system list + any manifest overlays
+    # ordering: the toolchain overlay lands AFTER the system list, the profile's + any manifest
+    # overlays
     persistent = [
         v["name"]
         for v in composed.pod["spec"]["volumes"]
@@ -2884,7 +3068,7 @@ def test_toolchain_home_overlays_join_persistent_tier() -> None:
 
 def test_toolchain_overlay_dedups_with_manifest_and_system() -> None:
     # TS-POD-03: an EXACT-dirname repeat across sources (a toolchain overlay also named by the
-    # manifest, and a manifest overlay duplicating a system dir) dedups to exactly one volume each.
+    # manifest, and one duplicating the profile's) dedups to exactly one volume each.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["toolchains"]["esp-idf"]["homeOverlays"] = [".cache", ".gradle"]
     composed = _compose_manifest(
@@ -2892,7 +3076,7 @@ def test_toolchain_overlay_dedups_with_manifest_and_system() -> None:
         config_dict=config_dict,
     )
     vols = [v["name"] for v in composed.pod["spec"]["volumes"]]
-    assert vols.count("home-cache") == 1  # toolchain .cache dedups the system-list .cache
+    assert vols.count("home-cache") == 1  # toolchain .cache dedups the profile's .cache
     assert vols.count("home-gradle") == 1  # toolchain .gradle dedups the manifest .gradle
 
 
@@ -3003,8 +3187,8 @@ def test_toolchain_dns1123_unsafe_overlay_rejected() -> None:
 
 def test_no_toolchains_composes_unchanged_persistent_set() -> None:
     # TS-POD-06 (RE-01): a manifest with NO toolchains and NO overlays → the persistent set is
-    # exactly the system list — .cache + the four VS Code dirs; .npm/.npm-global are absent
-    # (reclaimed by slice 116) — no toolchain sidecars.
+    # exactly the system list's four VS Code dirs + the profile's .cache; .npm/.npm-global are
+    # absent (reclaimed by slice 116) — no toolchain sidecars.
     composed = _compose()  # SAMPLE_MANIFEST declares no tools
     persistent = {
         v["name"]

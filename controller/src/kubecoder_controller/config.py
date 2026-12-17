@@ -23,13 +23,14 @@ profile/service container YAML omits ``resources.limits.memory`` — the admissi
 memory figure is sourced from that field (R7/D030), so a missing limit is a fatal config
 error, not a silent default. It likewise refuses a profile whose setup-wide ``env`` names a
 platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
-:func:`assert_profile_env_names`), and a service whose ``secrets`` declares a non-POSIX env-var
-name or one its own container ``env`` already carries, or whose container ``env`` or ``secrets``
-names a ``KUBECODER_`` variable — or whose container ``env`` holds a non-mapping entry (see
-:func:`assert_service_secret_env_names`), and a deployment-wide ``env`` or
-``secrets`` name that is non-POSIX, platform-owned, a profile ``env`` name or declared by both maps
-(see :func:`assert_deployment_env_names`). The SSH transport adds the last
-three: an enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block missing either
+:func:`assert_profile_env_names`), a profile ``homeOverlays`` entry the composer could not realize
+in an environment on that profile (see :func:`assert_profile_home_overlays`), and a service whose
+``secrets`` declares a non-POSIX env-var name or one its own container ``env`` already carries, or
+whose container ``env`` or ``secrets`` names a ``KUBECODER_`` variable — or whose container ``env``
+holds a non-mapping entry (see :func:`assert_service_secret_env_names`), and a deployment-wide
+``env`` or ``secrets`` name that is non-POSIX, platform-owned, a profile ``env`` name or declared by
+both maps (see :func:`assert_deployment_env_names`). The SSH transport adds the last three: an
+enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block missing either
 ``KUBECODER_STEP_CA_PROVISIONER_PASSWORD`` or a ``KUBECODER_STEP_CA_ROOT`` naming a readable file
 (see :func:`assert_sshd_config`).
 """
@@ -65,6 +66,7 @@ from kubecoder_contracts import (
     PortType,
     is_platform_env_name,
     is_valid_env_var_name,
+    is_valid_home_overlay,
 )
 
 from .auth import ClientRegistry, normalize_client_name
@@ -156,6 +158,13 @@ class ProfileConfig(ConfigModel):
     # validates nothing beyond the pair's shape, exactly as ``ManifestEnv`` does at the other
     # level (its rules live on the parent ``Manifest``).
     env: list[ManifestEnv] = Field(default_factory=list)
+    # Per-env persistent home overlays every environment on this profile gets (D096), unioned after
+    # the controller's system list and ahead of the manifest's and the toolchains' by
+    # ``podcomposer.persistent_overlay_dirs``. Held at startup by
+    # :func:`assert_profile_home_overlays` to every rule a profile's list alone can break, since
+    # an entry refused only at compose would refuse every environment on the profile — and, on the
+    # default profile, the recovery pod those refusals fall back to.
+    home_overlays: list[str] = Field(default_factory=list)
 
 
 class ServicePort(ConfigModel):
@@ -1143,6 +1152,40 @@ def assert_profile_env_names(config: ControllerConfig) -> None:
         raise ConfigError("; ".join(problems))
 
 
+def assert_profile_home_overlays(config: ControllerConfig) -> None:
+    """Startup guard: every profile's ``homeOverlays`` must be a list the composer can realize with
+    no manifest and no toolchain beside it — each entry a single direct child directory of the home
+    (the manifest's rule, :func:`kubecoder_contracts.is_valid_home_overlay`), and the list as a
+    whole passing the composer's derived-volume-name rules
+    (:func:`podcomposer.home_overlay_problem`): a DNS-1123 volume name, no collision with a built-in
+    home tier, no two entries deriving one volume. A verbatim built-in persistent dir is a dedup and
+    loads. Every offending profile is reported in one :class:`ConfigError`.
+
+    Both rule sets are imported, never restated, so load and compose cannot drift: a profile that
+    loads is one no environment on it is refused for on its own, and the recovery pod, composed
+    with the default profile's overlays and nothing else, always composes.
+    """
+    # Imported here: ``podcomposer`` imports this module.
+    from .podcomposer import home_overlay_problem
+
+    problems: list[str] = []
+    for name, profile in config.profiles.items():
+        source = f"profile {name!r}"
+        invalid = [entry for entry in profile.home_overlays if not is_valid_home_overlay(entry)]
+        if invalid:
+            problems.append(
+                f"{source} home overlays must each be a single home-relative directory name (not "
+                "absolute, not containing '/', not '.' or '..', not empty/blank); invalid: "
+                + ", ".join(repr(entry) for entry in invalid)
+            )
+            continue
+        problem = home_overlay_problem([(entry, source) for entry in profile.home_overlays])
+        if problem is not None:
+            problems.append(problem)
+    if problems:
+        raise ConfigError("; ".join(problems))
+
+
 def assert_service_secret_env_names(config: ControllerConfig) -> None:
     """Startup guards on every ``ServiceConfig.secrets`` key, which is projected verbatim as a
     service sidecar's env var name: it must be a valid POSIX environment-variable name, and it must
@@ -1336,7 +1379,7 @@ def load_config(
     environ: Mapping[str, str] | None = None,
 ) -> ControllerConfig:
     """Read + validate the controller config file, enforcing the memory-limit, profile-env,
-    service-secret-name and sshd guards."""
+    profile-home-overlay, service-secret-name and sshd guards."""
     environ = os.environ if environ is None else environ
     config_path = Path(path or environ.get("KUBECODER_CONFIG", DEFAULT_CONFIG_PATH))
     try:
@@ -1355,6 +1398,7 @@ def load_config(
         raise ConfigError(f"defaultProfile {config.default_profile!r} is not defined in profiles")
     assert_memory_limits(config)
     assert_profile_env_names(config)
+    assert_profile_home_overlays(config)
     assert_service_secret_env_names(config)
     assert_deployment_env_names(config)
     assert_sshd_config(config, environ)

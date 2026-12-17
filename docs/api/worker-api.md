@@ -981,9 +981,9 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   and `~/.claude.json` (incl. the operator's MCP config) live there, durable across pods, with no
   per-env mount and no sync. Overlays layer on top of it ([D096](../../../KubeCoderSpecs/decisions.md#d096)): `.local`
   arrives as an ImageVolume ([D075](../../../KubeCoderSpecs/decisions.md#d075)), and a controller-derived set of dirs —
-  `.cache`, the three `.vscode-*` server dirs, `.vscode-cli-data`, plus whatever the manifest and the
-  selected toolchains declare — is **per-env persistent** host storage. No home dir is a per-pod
-  `emptyDir`.
+  the three `.vscode-*` server dirs and `.vscode-cli-data`, plus whatever the env's profile, the
+  manifest and the selected toolchains declare — is **per-env persistent** host storage. No home dir
+  is a per-pod `emptyDir`.
 - **No status-file env var** ([D099](../../../KubeCoderSpecs/decisions.md#d099)): there is **no `KUBECODER_STATUS_FILE`**
   — `GET /status`, served from live in-memory holders, is the **only** status surface (the controller
   pulls it into a cache). The worker daemon's durable state lives in a **private per-env directory**
