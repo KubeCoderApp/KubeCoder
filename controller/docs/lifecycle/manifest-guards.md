@@ -27,8 +27,9 @@ environment may run at all is [admission.md](admission.md).
 Hence the shape every guard shares: a **pure, free-standing** validator in `podcomposer.py`
 (deliberately not a composer method), raising `ManifestInvalid`, callable from both seams.
 `validate_catalog_names` refuses a name the deployment does not offer (below);
-`validate_home_overlays` refuses an overlay entry — manifest or selected-toolchain — whose derived
-volume name is invalid or collides ([home-and-overlays.md](../kubernetes/home-and-overlays.md));
+`validate_home_overlays` refuses an overlay entry — the profile's, the manifest's or a selected
+toolchain's — whose derived volume name is invalid or collides
+([home-and-overlays.md](../kubernetes/home-and-overlays.md));
 `validate_shared_repos` refuses a `shared: true` repo whose url won't parse or whose derived clone
 folder collides ([shared-repos.md](../state/shared-repos.md)); `validate_primary_repo_path` refuses
 any extra repo — shared or not — landing in the primary repo's own checkout directory (below).

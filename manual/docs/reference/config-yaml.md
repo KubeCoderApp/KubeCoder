@@ -190,7 +190,7 @@ ports:
     type: http              # http://<env-id>.home:8080
 
 # Extra directories in the environment's home that survive a pod restart, on top of the
-# built-in list. One direct child of the home directory per entry.
+# built-in ones and your profile's. One direct child of the home directory per entry.
 homeOverlays:
   - .gradle
   - .m2
@@ -200,7 +200,8 @@ homeOverlays:
 
 ### `profile`
 
-The **environment profile** — the dev container's image and its CPU/memory limits. A name from the
+The **environment profile** — the dev container's image and its CPU/memory limits, and the home
+directories the deployment has the profile [keep per environment](#homeoverlays). A name from the
 deployment's [catalog](#names-that-come-from-the-catalog); [`kc catalog`](cli/kc-catalog.md) lists
 the profiles your deployment has.
 
@@ -925,15 +926,16 @@ homeOverlays:
   - .m2
 ```
 
-**KubeCoder builds in five, and every environment already has them**, so do not declare them:
+**KubeCoder builds in four, and every environment already has them**, so do not declare them:
 
-`.cache`, `.vscode-server`, `.vscode-cli-servers`, `.vscode-remote-containers` and
-`.vscode-cli-data`.
+`.vscode-server`, `.vscode-cli-servers`, `.vscode-remote-containers` and `.vscode-cli-data`.
 
-That list is deliberately short — it holds only what *every* environment benefits from. **There is
-no built-in slot for a language's global-install directory or a package manager's store**: if a
-toolchain needs one, the toolchain declares it (below); if your repository needs one, declare it
-here. Nothing is persisted by accident.
+That list is deliberately short — it holds only KubeCoder's own VS Code state. **Your
+[profile](#profile) can add more**: the deployment can give it directories every environment on it
+keeps — typically ones the dev container's own tools write into, such as a general cache directory.
+**There is no built-in slot for a language's global-install directory or a package manager's
+store**: if a toolchain needs one, the toolchain declares it (below); if your repository needs one,
+declare it here. Nothing is persisted by accident.
 
 Everything else in the home is either the [one shared home](../behavior/persistence.md#the-one-home-every-environment-shares)
 every environment mounts, or one of the two directories rebuilt with the pod — `~/.local`, which is
@@ -945,19 +947,21 @@ as an ordinary shared directory it can write in, not as a view of your environme
 environment gets the per-environment directory mounted over it.
 
 Each entry is a **single direct child** of the home directory: not absolute, no `/`, not `.` or
-`..`. Anything else is rejected. Naming one of the five **verbatim** is harmless — the lists are
-merged, not duplicated — but naming one with different dotting (`cache` for the built-in `.cache`,
-or `local` for the image-backed `.local`) is an error, as are two entries that reduce to the same
-name; see [Validation](#validation-and-where-the-errors-show-up).
+`..`. Anything else is rejected. Naming one of the four, or one your profile declares,
+**verbatim** is harmless — the lists are merged, not duplicated — but naming one with different
+dotting (`vscode-server` for the built-in `.vscode-server`, `cache` beside a profile's `.cache`, or
+`local` for the image-backed `.local`) is an error, as are two entries that reduce to the same name;
+see [Validation](#validation-and-where-the-errors-show-up).
 
 **`.kube` is reserved too, in every spelling.** KubeCoder builds that directory fresh in each pod
 for the [kubeconfig files](#the-kubeconfig-grants) it projects, and it
-is not a persistent overlay — so unlike the five above, even the verbatim `.kube` is rejected rather
+is not a persistent overlay — so unlike the four above, even the verbatim `.kube` is rejected rather
 than merged. `kube` is rejected for the same reason.
 
 **A selected toolchain can contribute overlays too.** A catalog toolchain declares the persistent
-home directories it needs on its own entry, and the controller merges three lists — the built-in
-one, yours, and every toolchain your `tools:` selects — deduplicating across all three. (A selector
+home directories it needs on its own entry, and the controller merges four lists — the built-in
+one, your profile's, yours, and every toolchain your `tools:` selects — deduplicating across all
+four. (A selector
 naming a toolchain the catalog does not have never gets that far: it
 [refuses the file](#a-name-the-catalog-does-not-have).) So a
 toolchain that needs a package-manager cache persisted already brings it, and you do not have to
@@ -968,8 +972,8 @@ apply across the merged set: naming a toolchain's directory verbatim is harmless
 differently dotted is not.
 
 **Takes effect on the next restart.** Each overlay is a directory mounted over the shared home, and
-a running pod cannot pick one up, so adding or removing an entry — yours, or one a selected toolchain
-brings — waits for the pod to be rebuilt.
+a running pod cannot pick one up, so adding or removing an entry — yours, or one your profile or a
+selected toolchain brings — waits for the pod to be rebuilt.
 
 ## Names that come from the catalog
 
@@ -1064,10 +1068,11 @@ rejected here:
   KubeCoder's own `policy-render` and `home-seed` init containers.
 - A `homeOverlays` entry whose **derived volume name** (the directory minus its leading dot:
   `.gradle` → `gradle`) is not a valid DNS label, or collides with a built-in one. Naming a built-in
-  **verbatim** is a harmless duplicate (`.cache` is fine), but naming it *differently dotted* is
-  an error (`cache` is not, and neither is `local` — `.local` is the image-backed directory, not a
-  persistent one). By the same rule, two entries that reduce to the same name — yours `gradle` and a
-  selected toolchain's `.gradle` — cannot coexist.
+  **verbatim** is a harmless duplicate (`.vscode-server` is fine), but naming it *differently
+  dotted* is an error (`vscode-server` is not, and neither is `local` — `.local` is the image-backed
+  directory, not a persistent one). By the same rule, two entries that reduce to the same name —
+  yours `gradle` and a selected toolchain's `.gradle`, or yours `cache` and your profile's `.cache` —
+  cannot coexist.
 - A `shared: true` repo whose URL is not an HTTPS URL on the deployment's [configured GitHub
   host](#repos) resolving to a single `owner/Name`, or whose derived clone folder collides with
   another shared repo's. (Two repos landing in the same directory are caught **earlier**, when the

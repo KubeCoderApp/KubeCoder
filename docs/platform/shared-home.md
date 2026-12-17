@@ -59,8 +59,9 @@ These consequences are load-bearing:
   that does not declare that overlay finds an ordinary writable directory at the path, backed by the
   share rather than by anyone's overlay: writing into it there writes into the shared home.
 - **Fall-through is the default.** A path that no tier claims is shared, not per-env. A tool cache
-  that no toolchain declares as an overlay silently becomes cross-env state, which is why the
-  toolchain that owns a tool declares that tool's cache rather than leaving it to fall through.
+  that nothing declares as an overlay silently becomes cross-env state, which is why the toolchain
+  that owns a tool declares that tool's cache, and the profile the dev image's, rather than leaving
+  it to fall through.
 
 [Operator Agent Skills](operator-skills.md) reach an env through this tier too.
 

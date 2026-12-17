@@ -449,9 +449,9 @@ def persistent_overlay_dirs(manifest: Manifest, config: ControllerConfig) -> lis
 
 # Every controller built-in home-overlay dir whose derived volume name a profile/manifest/toolchain
 # entry may not collide with: the local-home ImageVolume, the per-pod ephemeral emptyDirs
-# (``HOME_OVERLAY_DIRS`` — ``.kube``), AND the system persistent list (which now includes
-# ``.vscode-cli-data``). A duplicate volume name is an invalid pod — EXCEPT a verbatim system-list
-# entry, which is a legitimate dedup (handled in home_overlay_problem).
+# (``HOME_OVERLAY_DIRS`` — ``.kube``), AND the system persistent list. A duplicate volume name is
+# an invalid pod — EXCEPT a verbatim system-list entry, which is a legitimate dedup (handled in
+# home_overlay_problem).
 _RESERVED_OVERLAY_DIRS = (
     LOCAL_OVERLAY_DIRNAME,
     *HOME_OVERLAY_DIRS,

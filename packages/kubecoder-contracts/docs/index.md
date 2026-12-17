@@ -13,7 +13,8 @@ per doc — read the entry for the area you are changing.
   sets (D084), and the rule that the wire model leads while the projection adapts (D165).
 - [shared-rules.md](shared-rules.md) — a rule more than one layer must agree on is exported from
   this package rather than copied into each consumer: the two env-var-name predicates, the
-  `PortType` → L4 mapping and the visible-name order environments are listed and picked in.
+  home-overlay name predicate, the `PortType` → L4 mapping and the visible-name order environments
+  are listed and picked in.
 
 ## The surfaces
 

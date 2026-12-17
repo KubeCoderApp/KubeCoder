@@ -5,7 +5,7 @@ rule that a **consuming app must also apply, to its own surface**, is different:
 public name from `__init__.py` like any model, so the system holds one definition instead of a copy
 per consumer. A second hardcoded list in a consumer is a drift bug that has not fired yet.
 
-Four names are exported under this rule today. The controller imports all four, the bot imports
+Five names are exported under this rule today. The controller imports all five, the bot imports
 `visible_name_key`, and nothing in the mcp-server or the worker needs any of them.
 
 ## `is_platform_env_name` — which env-var names an author may not declare
@@ -32,6 +32,16 @@ Two properties make it durable, and both are deliberate:
 Same module, same reason. Two authoring levels are validated in two projects: the manifest level by
 `Manifest._validate_env` and `Manifest._validate_secrets` here, the profile level by the controller's
 startup guard. One pattern, three call sites, no copies.
+
+## `is_valid_home_overlay` — a home overlay names one direct child of the home
+
+Same module, same reason. A home overlay is authored at two levels: the manifest's `homeOverlays`,
+checked by `Manifest._validate_home_overlays` here, and a profile's, checked by the controller's
+startup guard. The predicate accepts any single component — leading-dot names included, nothing
+trimmed — and refuses a blank name, one containing `/`, and `.` or `..`
+([manifest-validation.md](manifest-validation.md#the-landing-path-rule-is-multi-segment-homeoverlays-is-single-component)).
+A toolchain's overlays are the third level and take no such check at load: the controller's
+composer holds every level to its derived-volume-name rules.
 
 ## `port_type_l4_protocols` — the `PortType` → L4 expansion
 

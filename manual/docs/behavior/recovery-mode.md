@@ -25,7 +25,8 @@ about it depends on the configuration that broke. You get:
   rather than of your file, so a recovery environment has exactly the ones a normal one has.
 - **The [file share](../using/files.md)** where this KubeCoder serves one, so you can reach the files
   from your desktop too.
-- **The deployment's default profile** — its image, and its CPU and memory limits.
+- **The deployment's default profile** — its image, its CPU and memory limits, and the
+  [home directories it keeps per environment](persistence.md#per-environment-the-persistent-overlays).
 
 And nothing else. **None of what your file declares is in effect**: no services, no tool containers,
 no exposed ports, no image builder, no extra or shared repositories, no home overlays, none of your

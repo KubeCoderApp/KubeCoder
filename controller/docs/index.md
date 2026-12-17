@@ -259,10 +259,12 @@ changing. Plan-writers assemble a slice's required reading from here.
   overmounts (D122) and the four container classes that carry them, why no container holds a
   Kubernetes credential (D136), and disjoint-by-construction volume names.
 - [kubernetes/home-and-overlays.md](kubernetes/home-and-overlays.md) — the home stack as mounted: the
-  three tiers and which dirs persist (D096/D115), the per-pod `.kube` the kubeconfigs land inside and
-  the stubs it exists to prevent, what is rejected and what is a silent dedup, the home-seed init's
-  once-if-absent dotfiles (D116) and the sticky bit it sets on the shared `/tmp`, and the managed
-  Claude policy the policy-render init renders outside the home, read-only to the agent (D137).
+  three tiers and which dirs persist (D096/D115) — system, profile, manifest and toolchain, each list
+  its owner's (D308) — the per-pod `.kube` the kubeconfigs land inside and the stubs it exists to
+  prevent, what is rejected and what is a silent dedup, a profile's list held to it at config load,
+  the home-seed init's once-if-absent dotfiles (D116) and the sticky bit it sets on the shared
+  `/tmp`, and the managed Claude policy the policy-render init renders outside the home, read-only to
+  the agent (D137).
 - [kubernetes/pod-env.md](kubernetes/pod-env.md) — environment variables: the dev container's
   platform block, plain `env` declared at two levels and merged (D167), the deployment-wide catalog
   secrets and plain values every env's dev container receives and the repo's precedence over them

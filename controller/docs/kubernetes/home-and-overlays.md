@@ -29,8 +29,8 @@ An overlay **masks** whatever the image baked at that path, so a dir that is ove
 be a dir the image ships content in.
 
 A running pod cannot take on an overlay it was not composed with, so adding or removing a
-`homeOverlays` entry — the manifest's own or one a selected toolchain brings — reaches an
-environment only through a [restart](../lifecycle/restart.md). A reset takes the backing dirs with
+`homeOverlays` entry — the profile's, the manifest's own or one a selected toolchain brings —
+reaches an environment only through a [restart](../lifecycle/restart.md). A reset takes the backing dirs with
 the rest of the env folder
 ([storage-and-metadata.md](../state/storage-and-metadata.md)), so the overlays come back empty.
 
@@ -53,19 +53,25 @@ reaches the shared home, so one env's kubeconfig work is never another's. And th
 the env uid under the pod's `fsGroup`, which is what makes `kubectl`'s discovery cache work — on the
 shared home it was root-owned and unwritable.
 
-## Which dirs are persistent (D096/D115)
+## Which dirs are persistent (D096/D115/D308)
 
-`persistent_overlay_dirs` derives the list from three sources, appending each entry only if its exact
-dirname is not already present, in the order **system → manifest → toolchain**:
+`persistent_overlay_dirs` derives the list from four sources, appending each entry only if its exact
+dirname is not already present, in the order **system → profile → manifest → toolchain**:
 
-1. the controller's system list — `.cache`, `.vscode-cli-servers`, `.vscode-server`,
+1. the controller's system list — `.vscode-cli-servers`, `.vscode-server`,
    `.vscode-remote-containers`, `.vscode-cli-data`;
-2. `manifest.homeOverlays`;
-3. the `homeOverlays` of every toolchain that is both selected by the manifest and present in the
+2. the `homeOverlays` of the profile the pod composes with — the manifest's `profile`, or the
+   deployment's default, which is also what a recovery pod takes
+   ([config-model.md](../config/config-model.md#profiles-and-the-dev-container-d030));
+3. `manifest.homeOverlays`;
+4. the `homeOverlays` of every toolchain that is both selected by the manifest and present in the
    catalog, in selector-declaration order (D115).
 
-The system list holds only what every env benefits from. A tool-specific cache belongs to the
-toolchain that owns the tool and is declared on that catalog entry, so a repo need not know what a
+**Each list belongs to whoever ships what writes the dir (D308).** The system list holds only
+KubeCoder's own VS Code state: the three server trees and the tunnel identity below. A dir the
+dev image's own tools write is the profile's to declare, since the profile names that image, so the
+deployment that picks the image decides what of its state is per-env. A tool-specific cache belongs to
+the toolchain that owns the tool and is declared on that catalog entry, so a repo need not know what a
 toolchain requires ([catalogs.md](../config/catalogs.md)). There is no inheritance between catalog
 entries: an image built from another toolchain's image declares the same overlays again.
 
@@ -90,16 +96,27 @@ bring-up, as [recovery mode](../lifecycle/recovery-mode.md).
 An exact-dirname repeat across sources — including a verbatim system-list dir like
 `.vscode-cli-data` — is a **silent dedup**, one volume each. The three rejections are: a
 different-dotting collision, where two different dirnames derive one volume name (manifest `gradle`
-plus toolchain `.gradle`), named with both sources; a collision with a non-persistent tier, so
-`cache`, `local` and `.kube` are refused while the verbatim `.cache` dedups; and a derived name that
-is not a valid DNS-1123 label of 63 characters or fewer. A selector naming no catalog toolchain
-reaches none of them: it is refused first, on the name
-([manifest-guards.md](../lifecycle/manifest-guards.md)).
+plus toolchain `.gradle`, or manifest `cache` beside the profile's `.cache`), named with both
+sources; a collision with a built-in tier, so `vscode-server`, `local` and `.kube` are refused while
+the verbatim `.vscode-server` dedups; and a derived name that is not a valid DNS-1123 label of 63
+characters or fewer. A selector naming no catalog toolchain reaches none of them: it is refused
+first, on the name ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
-The dedup covers the **system persistent list only**, which is what makes `.kube` refusable in its
-own spelling: it is per-pod, not persistent, so the exact-dirname pass never absolves it and it
-falls through to the tier collision. That is the point — deduping it would compose a second mount at
-`$HOME/.kube`, an invalid pod.
+Of the built-in dirs, the dedup covers the **system persistent list only**, which is what makes
+`.kube` refusable in its own spelling: it is per-pod, not persistent, so the exact-dirname pass never
+absolves it and it falls through to the tier collision. That is the point — deduping it would compose
+a second mount at `$HOME/.kube`, an invalid pod.
+
+**A profile's list is held to these rules at config load, alone.** One rule set, `home_overlay_problem`,
+serves both seams: `validate_home_overlays` runs it at compose over an env's whole effective set, and
+the startup guard `assert_profile_home_overlays` runs it over each profile's list with no manifest
+or toolchain beside it, after the manifest's own single-component rule
+([config-model.md](../config/config-model.md#startup-guards)). A profile entry no env on that profile
+could compose therefore refuses the config instead of every env on the profile — and, on the default
+profile, the recovery pod those refusals fall back to. What a profile entry can still meet at compose
+is a manifest or toolchain entry colliding with it, which refuses that env alone; its recovery pod
+composes with the default profile's overlays and none of the manifest's or toolchains', so it
+composes.
 
 ## The home-seed init seeds three dotfiles, once if absent (D116)
 

@@ -56,8 +56,9 @@ Three children back a distinct durable tier, and one is not the controller's to 
   recursive `chown_env_work` to `storage.homeUid`, the uid the pod runs as. The env file routes
   write into it too, through the pod's view of `/work`, and give what they create that same owner
   ([env-files.md](../surfaces/env-files.md)).
-- **`home/<dir>`** — one dir per **per-env persistent** home overlay: the system default list unioned
-  with the manifest's `homeOverlays` and every selected toolchain's (D115). The **shared** tier is the
+- **`home/<dir>`** — one dir per **per-env persistent** home overlay: the system list unioned with
+  the `homeOverlays` of the env's profile, the manifest and every selected toolchain (D115). The
+  **shared** tier is the
   single `<zfs>/system/home`; the **per-pod** tier — an ImageVolume and an `emptyDir` — has no
   counterpart on the share at all, which is what keeps it out of every env's reach but its own.
 - **`sidecars/<service>`** — one per catalog service, named by the service's catalog key, holding

@@ -155,6 +155,12 @@ start — logging the problem and exiting — when:
   [`capabilities.github`](config-yaml.md#capabilitiesgithub) instead, leaving the entry on its
   `default` forever; or two entries declare the same `file` or the same `catalogKey`. Every
   offending entry is listed at once;
+- a profile's [`homeOverlays`](#profiles) entry is not a single direct child of the home directory
+  — it carries a `/`, or is blank, `.` or `..` — or is one no environment on that profile could be
+  built with: its derived volume name is not a valid DNS label, it is `.local` or `.kube` in any
+  spelling, it is a differently-dotted spelling of a built-in persistent directory
+  (`vscode-server`), or two of the profile's entries reduce to the same name. Every offending
+  profile is listed at once;
 - a top-level [`secrets`](#secrets) entry names an environment variable that is not a well-formed
   name, one the platform owns, or one a profile's `env` already declares. The catalog *key* it maps
   to is not checked here — [`secrets`](#secrets) says what an absent one does instead. Every
@@ -207,7 +213,7 @@ Two things around this are easy to get wrong:
   composes an environment from the catalog it is holding, so a
   [restart](../behavior/restart.md) — or a Stop and a Start — hands that environment everything that
   has changed here since its pod was built: a profile's `mainContainer` image, resources, memory
-  limit and `env`, a service's `container`, its [`secrets`](#services) and its `mountWork`, every
+  limit, `env` and `homeOverlays`, a service's `container`, its [`secrets`](#services) and its `mountWork`, every
   toolchain's `container` and its [`homeOverlays`](#toolchains), the [`kubeconfigs`](#kubeconfigs)
   it projects and the grant defaults an environment does not override itself, the [`env`](#env) and
   [`secrets`](#secrets) every environment gets, the [`sshd`](#sshd) keys that may log in to it, and
@@ -263,6 +269,7 @@ profiles:
           memory: 4Gi                 # REQUIRED — omitting it refuses startup
     env:                              # setup-wide plain env vars for every env on this profile;
       - { name: KEYCLOAK_REALM, value: homelab-dev }   # a repo's own `env:` overrides by name
+    homeOverlays: [.cache]            # persistent home dirs every env on this profile gets
 
 # THE SERVICE CATALOG — sidecars a repository selects by name in its `services:`.
 services:
@@ -532,6 +539,7 @@ build an environment anyway.
 | --- | --- |
 | `mainContainer` | the dev container as a **raw Kubernetes container spec**. **Required**, and it **must** carry `resources.limits.memory` |
 | `env` | setup-wide plain, non-secret `{name, value}` environment variables for every environment on this profile. Default: empty |
+| `homeOverlays` | home directories every environment on this profile keeps as its own, across pod restarts. Default: empty |
 
 **`mainContainer`** is passed to the pod largely as written; the controller fills in the volume
 mounts and environment it needs when it composes the pod. Its memory limit is the dev container's
@@ -577,6 +585,25 @@ and in a profile's `env`.
   of toolchain variables — it still reaches the dev container. The rule and the full list are on the
   repository-facing page: [the `cexec` name
   caveat](config-yaml.md#the-cexec-name-caveat-some-names-never-reach-a-tool).
+
+**`homeOverlays`** gives every environment on the profile home directories of its own: each is
+mounted over the shared home, starts empty, survives a pod restart and a Stop → Start, and is
+emptied by a Reset. It is for what the dev container's own tools write and should not share across
+environments — a general cache directory, a tool's global state. Each entry is a single direct child
+of the home directory (`.cache`). The controller merges the list with its four built-in directories,
+the repository's own [`homeOverlays`](config-yaml.md#homeoverlays) and those of every toolchain the
+repository selects, deduplicating by exact name; the spelling rules are the ones
+[`toolchains`](#toolchains) describes.
+
+- **A bad entry refuses the controller's start, never an environment.** An entry no environment on
+  the profile could be built with is one of the [startup refusals](#how-the-file-is-parsed) above.
+  Refused anywhere later, it would refuse every environment on the profile — and on the default
+  profile, the [recovery mode](../behavior/recovery-mode.md) they fall back to, which runs on the
+  default profile, its home directories included.
+- **A repository's differently-dotted spelling refuses that repository.** A repository declaring
+  `cache` beside this profile's `.cache` collides on the derived name, and its file is rejected
+  naming both entries, like any [bad `homeOverlays` entry](config-yaml.md#validation-and-where-the-errors-show-up).
+  The same name spelled identically is a harmless duplicate.
 
 A profile does not list *which* capabilities an environment has. Claude Code is a feature of the
 system rather than a per-profile option, and there is no profile key that turns it on, off or
@@ -741,11 +768,12 @@ no agent, and keeps its `command`.
 **`homeOverlays`** lets a toolchain declare the persistent home directories it needs, so a
 repository selecting it does not have to know — and can check: [`kc catalog`](cli/kc-catalog.md)
 lists them on the entry, from inside any environment. Each entry is a single direct child of the home
-directory (`.corepack`, `.gradle`). The controller **unions** three sources — its own built-in list,
-the selecting repository's own [`homeOverlays`](config-yaml.md#homeoverlays), and the list of every
-toolchain it selects — and deduplicates them by **exact directory name**. So declaring a directory
-another source already declares, spelled identically, is harmless. A selector naming a toolchain this
-file does not define contributes no directories, because it
+directory (`.corepack`, `.gradle`). The controller **unions** four sources — its own built-in list,
+the [profile's](#profiles), the selecting repository's own
+[`homeOverlays`](config-yaml.md#homeoverlays), and the list of every toolchain it selects — and
+deduplicates them by **exact directory name**. So declaring a directory another source already
+declares, spelled identically, is harmless. A selector naming a toolchain this file does not define
+contributes no directories, because it
 [refuses the repository's file](config-yaml.md#a-name-the-catalog-does-not-have) first.
 
 **Spelled differently, it is an error — and the error lands on the repository, not on you.** Each
@@ -753,17 +781,17 @@ entry becomes a Kubernetes volume named after the directory minus its leading do
 `home-gradle`), and it is that derived name that has to be unique. A toolchain declaring `gradle`
 therefore collides with a repository declaring `.gradle`: same derived name, not an exact-dirname
 repeat, so it is a conflict rather than a deduplication, and it is rejected naming both sources. The
-same rejection catches a differently-dotted spelling of a built-in directory (`cache` for the
-built-in `.cache`, or `local`) and an entry whose derived name is not a valid DNS label. `.kube` is
-rejected in **every** spelling, verbatim included: KubeCoder rebuilds that directory in each pod for
-the [kubeconfig files](#kubeconfigs) it projects, so it is never a persistent overlay to dedup
-against.
+same rejection catches a differently-dotted spelling of a built-in directory (`vscode-server` for
+the built-in `.vscode-server`, or `local`) or of a profile's (`cache` beside the profile's `.cache`)
+and an entry whose derived name is not a valid DNS label. `.kube` is rejected in **every** spelling,
+verbatim included: KubeCoder rebuilds that directory in each pod for the
+[kubeconfig files](#kubeconfigs) it projects, so it is never a persistent overlay to dedup against.
 
 That rejection surfaces exactly where every other bad-manifest rejection does, in **every**
-environment that selects the toolchain and declares the other spelling: creating, starting or
-resetting one puts it in **error**, and restarting one is **refused**, applying nothing. Since a
-catalog entry is shared, a one-word edit here can break a set of environments at once — so prefer
-the dotted spelling the home directory actually uses.
+environment that selects the toolchain beside the other spelling: creating, starting or resetting
+one brings it up in [recovery mode](../behavior/recovery-mode.md), and restarting one is
+**refused**, applying nothing. Since a catalog entry is shared, a one-word edit here can break a set
+of environments at once — so prefer the dotted spelling the home directory actually uses.
 
 Two more rules:
 

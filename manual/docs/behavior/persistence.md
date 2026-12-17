@@ -57,18 +57,22 @@ These are this environment's own directories, mounted over the shared home. Each
 empty**, survives a pod restart and a Stop → Start, is emptied by a [Reset](lifecycle.md#reset), and
 goes away when the environment is deleted.
 
-KubeCoder builds in five, and every environment gets all of them:
+KubeCoder builds in four, and every environment gets all of them:
 
 | Directory | What it holds |
 | --- | --- |
-| `.cache` | the generic cache directory — general enough that every environment benefits |
 | `.vscode-server` | the VS Code Remote server a [Remote-SSH](ssh.md) window downloads (the big one), so reconnecting does not re-fetch it, trimmed at every start (below) — your Machine settings are *not* in here, see above |
 | `.vscode-cli-servers` | the servers a [VS Code tunnel](tunnel.md) runs — trimmed at every start, and emptied where your deployment runs no tunnel |
 | `.vscode-remote-containers` | the VS Code remote-containers state |
 | `.vscode-cli-data` | the identity of a tunnel the environment runs, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one |
 
-Two other sources add to that list, and all three are merged and de-duplicated:
+Three other sources add to that list, and all four are merged and de-duplicated:
 
+- **the [profile](../reference/config-yaml.md#profile) your environment runs on**: the deployment
+  can give a profile directories of its own in
+  [`controller.yaml`](../reference/controller-yaml.md#profiles) — typically ones its dev
+  container's tools write into, such as a general cache directory — and every environment on that
+  profile gets them;
 - **your repository**, with [`homeOverlays`](../reference/config-yaml.md#homeoverlays) in
   `.kubecoder/config.yaml`;
 - **every catalog toolchain your `tools:` selects**, which declares the persistent directories it

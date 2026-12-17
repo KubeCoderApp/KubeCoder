@@ -490,8 +490,9 @@ class Manifest(ManifestBase):
     preamble: Preamble = Field(default_factory=Preamble)
     ports: list[ManifestPort] = Field(default_factory=list)
     # Extra direct-child directories of the env home to persist per-env, unioned with the
-    # controller's built-in system list (D096). Each entry is a single home-relative
-    # directory name; the dedup/union is the controller's job — the contract only validates.
+    # controller's built-in list, the profile's and the selected toolchains' (D096). Each entry is
+    # a single home-relative directory name; the dedup/union is the controller's job — the
+    # contract only validates.
     home_overlays: list[str] = Field(default_factory=list, alias="homeOverlays")
 
     @model_validator(mode="after")

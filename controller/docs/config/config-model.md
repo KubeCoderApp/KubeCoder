@@ -76,11 +76,14 @@ chart-delivered, and flagged in the chart itself as a coupled config+chart pair,
 
 `profiles: dict[str, ProfileConfig]` is the deployment's set of env shapes, one named by
 `defaultProfile`, and `GET /profiles` serves each one's name and dev-container memory limit. A
-profile carries two keys — `mainContainer` and the setup-wide `env` list (D167,
-[pod-env.md](../kubernetes/pod-env.md)). `ControllerConfig.profile(name)` resolves a name against
-the set, falling back to the default for `None` and raising `KeyError` for an unknown explicit
-name — a case composition never reaches, since an unknown manifest `profile` is blanked ahead of
-compose and recorded as a warning ([manifest-guards.md](../lifecycle/manifest-guards.md)).
+profile carries three keys — `mainContainer`, the setup-wide `env` list (D167,
+[pod-env.md](../kubernetes/pod-env.md)) and `homeOverlays`, the per-env persistent home dirs every
+env on it gets, default empty (D191): the dirs the dev image's own tools write
+([home-and-overlays.md](../kubernetes/home-and-overlays.md#which-dirs-are-persistent-d096d115d308)).
+`ControllerConfig.profile(name)` resolves a name against the set, falling back to the default for
+`None` and raising `KeyError` for an unknown explicit name — a case composition never reaches, since
+an unknown manifest `profile` is blanked ahead of compose and recorded as a warning
+([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
 **`mainContainer` is raw Kubernetes YAML** (D030) — a `dict[str, Any]` the composer copies and fills
 in ([pod-composition.md](../kubernetes/pod-composition.md)), so there is one authoring format for
@@ -205,6 +208,13 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   repeat a name within its profile, or use a name that is not a valid POSIX environment-variable
   name (D167, [pod-env.md](../kubernetes/pod-env.md)). Offenders accumulate per rule, so an operator
   fixing chart values gets every offending entry at once, not one more per redeploy.
+- **`assert_profile_home_overlays`** — each profile's `homeOverlays` must pass the manifest's
+  single-component rule (`kubecoder_contracts.is_valid_home_overlay`) and then, as a list alone, the
+  composer's derived-volume-name rules (`podcomposer.home_overlay_problem`). Both are imported rather
+  than restated, so a profile that loads is one no env on it is refused for by its own overlays, and
+  the recovery pod, which composes with the default profile's, always composes
+  ([home-and-overlays.md](../kubernetes/home-and-overlays.md#rejections-and-what-is-a-silent-dedup)).
+  Every offending profile is reported in one error.
 - **`assert_sshd_config`** — an `sshd` block with `enabled: true` and an empty `authorizedKeys`
   (a listener nobody can authenticate to), and an `sshd.stepCa` block not matched by **both**
   `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` and a `KUBECODER_STEP_CA_ROOT` naming a file the
