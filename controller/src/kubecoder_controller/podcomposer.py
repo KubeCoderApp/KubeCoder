@@ -53,7 +53,7 @@ The env home is split into **three storage tiers** mounted over a single shared 
   It holds the shared claude.ai credential, ``~/.claude``, ``~/.claude.json`` (incl. the
   operator's MCP config), the git identity/credentials (``~/.gitconfig`` / ``~/.git-credentials``
   stay shared across envs by deliberate operator choice), and ``.vscode-cli-shared``. Anything
-  not overlaid by one of the other two tiers resolves here. The four shell dotfiles are copied
+  not overlaid by one of the other two tiers resolves here. The three shell dotfiles are copied
   from the image into the shared home at start (k8s can't mount-overlay a single file).
 - **Per-pod** — ``.local`` is a Kubernetes **ImageVolume** mounting the local-home image's root
   directly at ``$HOME/.local`` (no ``subPath``) — the kubelet distributes ``.local`` (where
