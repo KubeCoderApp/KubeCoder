@@ -82,7 +82,7 @@ env on it gets, default empty (D191): the dirs the dev image's own tools write
 ([home-and-overlays.md](../kubernetes/home-and-overlays.md#which-dirs-are-persistent-d096d115d308)).
 `ControllerConfig.profile(name)` resolves a name against the set, falling back to the default for
 `None` and raising `KeyError` for an unknown explicit name — a case composition never reaches, since
-an unknown manifest `profile` is blanked ahead of compose and recorded as a warning
+`validate_catalog_names` refuses an unknown manifest `profile` at the head of compose
 ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
 **`mainContainer` is raw Kubernetes YAML** (D030) — a `dict[str, Any]` the composer copies and fills
