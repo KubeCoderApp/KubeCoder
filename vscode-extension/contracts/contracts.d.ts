@@ -12,6 +12,7 @@
 export interface Capabilities {
   capacityExempt: CapacityExemptCapability;
   codeTunnel: CodeTunnelCapability;
+  editor: EditorCapability;
   fleetAdmin: FleetAdminCapability;
   github: GithubCapability;
   samba: SambaCapability;
@@ -116,6 +117,33 @@ export interface DeclaredRepo {
   shared: boolean;
   ref: string | null;
 }
+
+/**
+ * The env's web editor, VS Code's `code serve-web` behind the worker's gate.
+ *
+ * There is no ``enabled``: every environment of every deployment runs it. ``state``, ``address``
+ * and ``opens`` are worker-derived and gated on worker-status-cache presence and on the pod's
+ * address, so an env the controller holds no status for reads ``none`` with neither.
+ * ``base_path`` is fixed by the env id and is on every read, a stopped env's included. The
+ * editor's token is never on it: the token has a route of its own.
+ *
+ * Every field is required, with no default (D170): a defaulted ``none`` or null reads as "no
+ * editor here" from a construction that forgot to fill it.
+ */
+export interface EditorCapability {
+  state: EditorCapabilityState;
+  address: string | null;
+  basePath: string;
+  opens: string | null;
+}
+
+/**
+ * The env's web editor as surfaces ① and ② report it: the worker's own three states, and
+ * ``none`` for an env whose worker status the controller does not hold — a stopped env, a worker
+ * it cannot read, or one from before the editor, whose status fails the parse until its next
+ * start.
+ */
+export type EditorCapabilityState = "none" | "starting" | "running" | "failed";
 
 export interface Endpoints {
   dnsName: string;

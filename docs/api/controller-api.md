@@ -123,6 +123,11 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
                     "autoStart": false,        // that same block's `autoStart`, not a per-repo or per-profile setting
                     "state": "active",
                     "url": "https://kubecoder.home/environments/pvginkel-designassistant-a3efb1/tunnel/open" },
+    "editor":     { "state": "running",        // none | starting | running | failed — VS Code's web server behind the
+                                               // worker's gate, in EVERY env with no switch — see the note below
+                    "address": "10.42.3.17:44558",  // the pod's IP and the gate's port; present iff `running`, else null
+                    "basePath": "/code/pvginkel-designassistant-a3efb1",  // on every read, a stopped env's included
+                    "opens": "/work/DesignAssistant/DesignAssistant.code-workspace" },  // present iff `running`, else null
     "fleetAdmin": { "enabled": false },        // may the Claude in this env act on the WHOLE fleet, through KubeCoder's
                                                // own north MCP adapter? RESOLVED, not the repository's ask — see the note below
     "github":     { "level": "rw" },           // none | rw
@@ -282,6 +287,25 @@ never the raw `vscode://vscode-remote/ssh-remote+…` deep link that route targe
 ([D089](../../../KubeCoderSpecs/decisions.md#d089)). A `failed` sshd, one stuck `awaiting-identity`, and one running
 without a certificate while `stepCa` is configured ride `issues` as warnings like any other
 advisory — they touch neither pod readiness nor lifecycle, and carry no discriminator to branch on.
+
+**Web editor (`capabilities.editor`):** VS Code's own web server, which the worker runs from the
+pod's start in **every** environment of every deployment and publishes on the pod's address alone,
+behind its gate ([worker-api.md](worker-api.md#capability-editor)). There is no `enabled`: no
+deployment, repository or profile switches it, and nothing acts on it — there is no start, stop or
+open route. `state` is the worker's `starting | running | failed`, `failed` alternating with
+`starting` while the worker restarts an editor that keeps exiting, or `none` for an env whose worker
+status the controller does not hold: a stopped or unreachable env, and one still on a worker from
+before the editor, whose status the controller cannot parse until its next start. `address` is
+`<pod IP>:<port>`, the port being the one the worker reports its gate on, and `opens` is the folder
+a frame that names none opens — `/work/<cwd>`, or the one `.code-workspace` file at that folder's
+top level. Both are present **iff** `state` is `running`, and both move with a new pod. `basePath`,
+`/code/<envId>`, is on **every** read, a stopped env's included: it names the env by its id, so a
+rename or a Reset leaves it. A change of state reaches both streams as soon as the controller pulls
+the worker's `status-changed` poke. The editor's token is on no read and no frame: it has
+[a route of its own](#get-environmentsenvideditortoken--the-editors-token). An editor that has not
+answered for 2 minutes after the pod's start rides `issues` as one warning, which holds across the
+restart loop and goes on the first read after the editor answers; like the transport's, it touches
+neither pod readiness nor lifecycle.
 
 **Last activity (`lastEnvActivity`):** when the environment was last used, the staleness a sweep
 stops idle environments on. The env is **in use** while its worker reports it so (surface ③
@@ -1152,7 +1176,7 @@ older than the route's.
 
 ## Worker-proxied families — the shared gate
 
-The code-tunnel, sessions (incl. headless) and projects sections are **stateless** proxies to
+The code-tunnel, web-editor, sessions (incl. headless) and projects sections are **stateless** proxies to
 surface ③: the pod IP and the per-env control token are re-resolved per call and the controller keeps
 no state of its own. Every route in them runs the same env gate, in this order — `404 not-found` if
 the env is unknown, then `409 conflict` if its status is not `running`, then `502 worker-unreachable`
@@ -1240,6 +1264,39 @@ env's `capabilities.sshd.state` is `running` ([D089](../../../KubeCoderSpecs/dec
 outcome — unknown / stopped / unreachable env, sshd disabled, or any other state — is a bare **404**
 with no body, so an unauthenticated caller cannot tell them apart. The `ubuntu@` authority is the
 worker's, so the link needs no client-side `Host` stanza.
+
+---
+
+## Web editor (per environment)
+The env's web editor ([`capabilities.editor`](#resource-environment)) has no start, no stop and no
+switch, so the family holds exactly one route: the one that gives the token the editor's gate
+checks. It runs the [shared gate](#worker-proxied-families--the-shared-gate).
+
+### `GET /environments/{envId}/editor/token` — the editor's token
+No request body. `200` → the env's editor token, in the body alone:
+```jsonc
+{ "token": "9f2c4e7a1b3d5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4" }
+```
+The controller reads it from the env's worker on every call
+([worker-api.md](worker-api.md#get-capabilitieseditortoken)), keeps no copy and logs nothing of it.
+There is one token per environment, changed only by a Reset, so the route gives the same token across
+the env's stops, starts and restarts until its next Reset.
+
+- **Who may call it.** Any named client. The env's own self-action token is refused it with `403
+  forbidden`: the route is not on the whitelist. No surface of KubeCoder's calls it — no MCP tool,
+  `kc` command, bot reply or extension.
+- **Refusals.** The shared gate's: `404 not-found`, `409 conflict` for an env that is not `running`,
+  and `502 worker-unreachable`. Past it, an editor that holds no token — its start still ahead, or a
+  token the worker could not write — is `409 capability-unavailable`, and any other worker failure
+  is `500 internal`.
+- **Getting in through the gate.** The gate listens on `capabilities.editor.address`, the pod's IP,
+  which is reachable inside the cluster alone, and serves the editor under
+  `capabilities.editor.basePath`. Every request, and every WebSocket's upgrade, carries the token in
+  `X-Editor-Token`; the gate takes the header off before the editor sees it and passes the rest as
+  sent. Without the right token a request is refused with `401` `application/problem+json` of type
+  `editor-token-refused`, which no answer of the editor's is, so a caller that meets it reads the
+  token here again; an editor that does not answer is `502` of type `editor-unreachable`. The gate's
+  whole contract is [worker-api.md's](worker-api.md#the-editors-gate).
 
 ---
 
@@ -2290,15 +2347,15 @@ startup until the chart delivered the value.
 
 | Code | When |
 |---|---|
-| `200` | read; idempotent no-op; a file read, a directory listing and a file find; tunnel state; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
+| `200` | read; idempotent no-op; a file read, a directory listing and a file find; tunnel state; the editor token; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
 | `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a timer's run now; a headless turn send, passed through with no body. A `wait=ready\|settled` call answers under the same rule, over the snapshot the wait ended on — so a satisfied wait on `/start` is the `200`, and an **expired** one is still the route's own code carrying the current state, never a timeout status |
 | `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied; a timer deleted; a file written or deleted; a manifest check that passed |
 | `307` | the three open redirects: `tunnel/open` and `ssh/open` → the worker's raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
 | `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, a timer create that breaks a rule of [`POST /timers`](#post-timers--create), a find pattern using glob syntax the find does not support, a headless create the worker refuses as invalid (relayed with the worker's title), or a manifest on restart that is present-but-invalid **or absent from the checkout**, or one sent to the manifest check that is invalid (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value, `secretFiles` key or catalog-declared service key the catalog does not hold, the `github` level's own catalog key when the manifest asks for that level, and a `capabilities` grant name the deployment's `kubeconfigs` do not declare). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
 | `401`/`403` | bad/wrong-surface token; a self-action token for another env; `namespace-not-whitelisted`; on the file routes, `path-outside-work` — a path, a link or a find pattern that leaves `/work` |
 | `404` | unknown env (`not-found`) — the worker-proxied gate's first term, restart's and the manifest check's. On the env resource's three `read` routes — `GET /environments/{envId}`, its `/state` stream and its `/image-drift` — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. The file routes answer `404` for an unknown env under the same rule as `GET /environments/{envId}`, and for nothing at the path. Also: a revoke naming no store record, an approve/deny of an enrollment request that is no longer pending, an unknown timer, and on the env-scoped timer routes an environment with no record or a timer of another project |
-| `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename or a named create to a name already in use is the distinct `name-conflict` slug; a headless send the session refuses — a plain one while a turn is in flight, an opted-in one while that turn is ending or being interrupted — is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`, and so is a boxed headless create on a pod composed without the sandbox profile, relayed with the worker's title; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full; a timer create, delete or run now while the timer store's file is present and this process read no timer list from it; a timer run now while its run is in flight; on the file routes, the distinct `not-a-file` (a directory or a non-regular file where a file is read, written or deleted) and `not-a-directory` (a listing of a non-directory, or a write through a component that is not a directory) slugs, and `conflict` for an env whose manifest is present but invalid, a link loop, a path the pod changed during the call, a write whose expected hash does not match, a write that would create a declared repo's checkout before it is cloned, or a write or delete while a bring-up or teardown of the env is outstanding or the env is being deleted |
+| `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename or a named create to a name already in use is the distinct `name-conflict` slug; a headless send the session refuses — a plain one while a turn is in flight, an opted-in one while that turn is ending or being interrupted — is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`, and so are a boxed headless create on a pod composed without the sandbox profile, relayed with the worker's title, and an editor-token read while the editor holds no token; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full; a timer create, delete or run now while the timer store's file is present and this process read no timer list from it; a timer run now while its run is in flight; on the file routes, the distinct `not-a-file` (a directory or a non-regular file where a file is read, written or deleted) and `not-a-directory` (a listing of a non-directory, or a write through a component that is not a directory) slugs, and `conflict` for an env whose manifest is present but invalid, a link loop, a path the pod changed during the call, a write whose expected hash does not match, a write that would create a declared repo's checkout before it is cloned, or a write or delete while a bring-up or teardown of the env is outstanding or the env is being deleted |
 | `413` | `file-too-large` — a file read or a written body over 16 MiB |
-| `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, sessions incl. headless, the project run): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
+| `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, the editor token, sessions incl. headless, the project run): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
 | `503` | an upstream dependency the controller needs is not usable: on `restart` and the manifest check, the ESO-materialised secret catalog cannot be read (or omits a catalog key the deployment declares for itself: a `controllerConfig.kubeconfigs` entry's, or a value of the deployment-wide `controllerConfig.secrets` map) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}`, its `/state` stream, its `/image-drift` and the file routes answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
-| `500` | `internal` — including any worker-origin failure the session, project and code-tunnel families do not map to a code above, and a malformed `.kubecoder/project.yaml` in a repo the project list walks |
+| `500` | `internal` — including any worker-origin failure the session, project, code-tunnel and editor-token families do not map to a code above, and a malformed `.kubecoder/project.yaml` in a repo the project list walks |

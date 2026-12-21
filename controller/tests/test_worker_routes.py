@@ -25,6 +25,7 @@ from kubecoder_controller.worker_client import WorkerClient
 # Canned per-path response bodies, copied verbatim from the shapes ``test_worker_client.py`` drives
 # (the real worker's response shapes) so each call's parser is satisfied and never raises mid-drive.
 _TUNNEL_BODY = {"state": "active", "url": "https://vscode.dev/tunnel/x"}
+_EDITOR_TOKEN_BODY = {"token": "9f2c4e7a1b3d5f60"}
 _WORKER_STATUS_BODY = {
     "envId": "NAME",
     "phase": "ready",
@@ -77,6 +78,8 @@ def _canned_response(method: str, path: str) -> httpx.Response:
         return httpx.Response(200, json=_TUNNEL_BODY)
     if path == "/capabilities/code-tunnel/stop":
         return httpx.Response(204)
+    if path == "/capabilities/editor/token":
+        return httpx.Response(200, json=_EDITOR_TOKEN_BODY)
     if path == "/sessions" and method == "GET":
         return httpx.Response(200, json=_SESSION_LIST_BODY)
     if path == "/sessions" and method == "POST":
@@ -121,6 +124,7 @@ def _record_client_routes() -> set[tuple[str, str]]:
         await client.get_tunnel(_POD_IP, _TOKEN)
         await client.start_tunnel(_POD_IP, _TOKEN)
         await client.stop_tunnel(_POD_IP, _TOKEN)
+        await client.get_editor_token(_POD_IP, _TOKEN)
         await client.get_status(_POD_IP, _TOKEN)
         await client.list_sessions(_POD_IP, _TOKEN)
         await client.start_session(_POD_IP, _TOKEN)

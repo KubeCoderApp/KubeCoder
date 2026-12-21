@@ -84,6 +84,12 @@ def dns_name(env_id: str, *, dns_suffix: str) -> str:
     return f"{env_id}.{dns_suffix}"
 
 
+def editor_base_path(env_id: str) -> str:
+    """The path the env's web editor serves under, ``/code/<env-id>`` — the id, never the display
+    name, so a rename moves nothing. The worker passes the same path to the editor at its start."""
+    return f"/code/{env_id}"
+
+
 # HTTP->HTTPS edge offload (D086, slice 026). The offloaded host is the single source of truth
 # shared by BOTH the front-Service ``server-name`` annotation and the read-model ``Port.url`` —
 # derived once here so the cert/routing host and the URL can never drift (C2).

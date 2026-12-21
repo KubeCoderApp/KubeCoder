@@ -35,6 +35,9 @@ from kubecoder_contracts import (
     CodeTunnelCapability,
     DeadWeightCopy,
     DeclaredRepo,
+    EditorCapability,
+    EditorCapabilityState,
+    EditorState,
     Endpoints,
     Environment,
     EnvIssue,
@@ -573,6 +576,68 @@ def _sshd_issue(
     )
 
 
+# The web editor's warning. A `warning` on sshd's footing: the editor gates no readiness and no
+# lifecycle, and an env whose editor is down still runs everything else. Its states are partitioned
+# as sshd's are, so the entry does not follow the supervisor's restart cycle: `failed` alternates
+# with `starting` for as long as the editor keeps exiting, and both are one "not answering"
+# condition here. It names no product that frames the editor.
+_EDITOR_DOWN_TITLE = "The environment's web editor is down"
+_EDITOR_DOWN_DETAIL = (
+    "VS Code's server for the browser is not answering in this environment. Everything else about "
+    "the environment is unaffected. Check the environment's logs, then restart the environment."
+)
+# How long a pod may have been up before its editor not answering is reported — sshd's grace, on
+# the same anchor: every healthy env passes through `starting`, and a fault appearing hours after
+# the pod's start is reported at once.
+_EDITOR_GRACE = timedelta(minutes=2)
+
+
+def _editor_issue(worker_status: WorkerStatus | None, pod: LivePod | None) -> EnvIssue | None:
+    """The env's web-editor warning, or None while the editor answers or is still in its grace.
+
+    Gated on the worker-status entry like the SSH-transport warning: a stopped or unreachable env,
+    and one whose worker predates the editor, holds none and reports nothing. Derived on every read
+    from the worker's report, so the entry goes on the first read after the editor answers.
+    """
+    if worker_status is None or worker_status.editor.state is EditorState.running:
+        return None
+    # `started_at` is set on every pod the worker reports status from; the None branch narrows the
+    # type and stays quiet rather than report a fault whose age nothing bounds.
+    if pod is None or pod.started_at is None:
+        return None
+    if datetime.now(UTC) - pod.started_at < _EDITOR_GRACE:
+        return None
+    return EnvIssue(
+        severity=IssueSeverity.warning,
+        title=_EDITOR_DOWN_TITLE,
+        detail=_EDITOR_DOWN_DETAIL,
+    )
+
+
+def _editor_capability(
+    env_id: str, worker_status: WorkerStatus | None, pod: LivePod | None
+) -> EditorCapability:
+    """The env's web editor on the read: the worker's report of it and where it is published.
+
+    The worker-derived half needs both the worker-status entry and the pod's address the gate
+    listens on, so an env missing either reads ``none`` — the address can never be half there.
+    The base path is the env id's alone and rides every read. The gate's port is the worker's own
+    report, so the controller holds no copy of it.
+    """
+    base_path = naming.editor_base_path(env_id)
+    if worker_status is None or pod is None or pod.pod_ip is None:
+        return EditorCapability(
+            state=EditorCapabilityState.none, address=None, base_path=base_path, opens=None
+        )
+    editor = worker_status.editor
+    return EditorCapability(
+        state=EditorCapabilityState(editor.state.value),
+        address=f"{pod.pod_ip}:{editor.port}" if editor.port is not None else None,
+        base_path=base_path,
+        opens=editor.opens,
+    )
+
+
 def _assemble_issues(
     meta: EnvMetadata,
     pod: LivePod | None,
@@ -584,6 +649,7 @@ def _assemble_issues(
     deployment_id: str,
     setup: SetupStatus | None,
     sshd_issue: EnvIssue | None,
+    editor_issue: EnvIssue | None,
     restarted_tools: list[_RestartedTool],
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
@@ -653,6 +719,9 @@ def _assemble_issues(
     An **SSH-transport warning** joins them for an env whose worker reports a degraded sshd
     (:func:`_sshd_issue` derives which of the three, or None). It rides the worker-status entry's
     lifetime like the setup warning above it, and it takes no ``running`` gate for the same reason.
+
+    A **web-editor warning** joins them for an env whose worker reports an editor that has not
+    answered past its grace (:func:`_editor_issue`), on the SSH-transport warning's lifetime.
 
     The **error producer** rides in family 2's shape: when the env derives ``error`` and nothing
     recorded it, it files the explaining entry, branching on which live shape fired (a Failed-phase
@@ -831,6 +900,11 @@ def _assemble_issues(
     if sshd_issue is not None:
         live.append(sshd_issue)
 
+    # The web-editor warning, after the SSH transport's and before dead weight; derived whole by
+    # `_editor_issue`, so this site only places it.
+    if editor_issue is not None:
+        live.append(editor_issue)
+
     if dead_weight_copies:
         live.append(
             EnvIssue(
@@ -994,6 +1068,8 @@ class EnvironmentBuilder:
                     else None
                 ),
             ),
+            # Every env's, with no switch: the worker runs the editor in every pod.
+            editor=_editor_capability(meta.env_id, ws, pod),
             # The resolved two-half answer computed above, not the manifest key: an env that asked
             # on a deployment that cannot provide reads false here and carries the gap warning.
             # Manifest-less is false on `github_level`'s footing beside it.
@@ -1103,6 +1179,7 @@ class EnvironmentBuilder:
                 self._settings.deployment_id,
                 setup,
                 _sshd_issue(self._config.sshd, ws, pod),
+                _editor_issue(ws, pod),
                 _restarted_tools(manifest, pod),
             ),
             cleanup_pending=bool(dead_weight_copies),

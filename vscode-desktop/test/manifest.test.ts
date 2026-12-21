@@ -828,6 +828,7 @@ function environment(overrides: Partial<Environment> = {}): Environment {
     capabilities: {
       capacityExempt: { enabled: false },
       codeTunnel: { enabled: false },
+      editor: { state: 'none', address: null, basePath: '/code/env-a', opens: null },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: true },

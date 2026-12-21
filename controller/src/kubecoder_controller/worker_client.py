@@ -17,6 +17,7 @@ from urllib.parse import quote
 import httpx
 
 from kubecoder_contracts import (
+    EditorToken,
     HeadlessCreateRequest,
     HeadlessSendRequest,
     ProjectCommandResult,
@@ -83,6 +84,12 @@ class WorkerClient:
 
     async def stop_tunnel(self, pod_ip: str, token: str) -> None:
         await self._request("POST", pod_ip, "/capabilities/code-tunnel/stop", token)
+
+    async def get_editor_token(self, pod_ip: str, token: str) -> EditorToken:
+        # The env's editor token, which the response body alone carries. ``token`` is the per-env
+        # CONTROL token the call is authorized with, not the editor's.
+        resp = await self._request("GET", pod_ip, "/capabilities/editor/token", token)
+        return EditorToken.model_validate(resp.json())
 
     async def get_status(self, pod_ip: str, token: str) -> WorkerStatus:
         resp = await self._request("GET", pod_ip, "/status", token)

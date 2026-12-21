@@ -71,7 +71,7 @@ _CONSTRUCTION_SITES = {
     "departure.py": 4,
     "environment_service.py": 3,
     "metadata.py": 1,
-    "store.py": 15,
+    "store.py": 16,
     "stuck_env.py": 2,
     "tunnel_reservations.py": 1,
     "upgrade_roll.py": 2,
@@ -131,6 +131,7 @@ DETAIL_CASES: list[DetailCase] = [
     DetailCase("store._SSHD_NO_IDENTITY_DETAIL", store._SSHD_NO_IDENTITY_DETAIL),
     DetailCase("store._SSHD_NO_CERT_DETAIL", store._SSHD_NO_CERT_DETAIL),
     DetailCase("store._SSHD_STALE_CERT_DETAIL", store._SSHD_STALE_CERT_DETAIL),
+    DetailCase("store._EDITOR_DOWN_DETAIL", store._EDITOR_DOWN_DETAIL),
     DetailCase("store._dead_weight_detail", store._dead_weight_detail(""), headroom=326),
     # --- departure.py: the four recorded pod-departure errors ---------------------------
     DetailCase(

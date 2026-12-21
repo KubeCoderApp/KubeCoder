@@ -35,6 +35,7 @@ function environment(envId: string, overrides: Partial<Environment> = {}): Envir
     capabilities: {
       capacityExempt: { enabled: false },
       codeTunnel: { enabled: false },
+      editor: { state: 'none', address: null, basePath: '/code/' + envId, opens: null },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: false },
@@ -224,6 +225,7 @@ test('the verbs carry the open pairs and the share the row would carry', () => {
     capabilities: {
       capacityExempt: { enabled: false },
       codeTunnel: { enabled: true },
+      editor: { state: 'none', address: null, basePath: '/code/env-a', opens: null },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: true },

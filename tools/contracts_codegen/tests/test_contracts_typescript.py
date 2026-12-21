@@ -41,6 +41,8 @@ EXPECTED_TS_DEFS = {
     "CodeTunnelCapability",
     "CreateEnvironmentRequest",
     "DeclaredRepo",
+    "EditorCapability",
+    "EditorCapabilityState",
     "Endpoints",
     "EnrollClientRequest",
     "EnrollmentState",

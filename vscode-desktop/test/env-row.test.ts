@@ -20,6 +20,7 @@ function environment(overrides: Partial<Environment> = {}): Environment {
     capabilities: {
       capacityExempt: { enabled: false },
       codeTunnel: { enabled: false },
+      editor: { state: 'none', address: null, basePath: '/code/kubecoder-a1b2c3', opens: null },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: false },

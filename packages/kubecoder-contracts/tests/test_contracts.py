@@ -35,6 +35,8 @@ from kubecoder_contracts import (
     DeadWeightCopy,
     DeadWeightKind,
     DeclaredRepo,
+    EditorCapability,
+    EditorCapabilityState,
     EditorState,
     EditorStatus,
     EditorToken,
@@ -165,6 +167,12 @@ def _sample_environment() -> Environment:
         capabilities=Capabilities(
             capacity_exempt=CapacityExemptCapability(enabled=False),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
+            editor=EditorCapability(
+                state=EditorCapabilityState.running,
+                address="10.42.3.17:44558",
+                base_path="/code/pvginkel-designassistant-a3efb1",
+                opens="/work/DesignAssistant/DesignAssistant.code-workspace",
+            ),
             fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=True),
@@ -323,7 +331,15 @@ def test_capabilities_wire_shape_carries_no_claude_code_block() -> None:
     env.capabilities.code_tunnel.url = "https://kubecoder.home/environments/env-1/tunnel/open"
     caps = env.model_dump(by_alias=True)["capabilities"]
 
-    assert set(caps) == {"capacityExempt", "codeTunnel", "fleetAdmin", "github", "samba", "sshd"}
+    assert set(caps) == {
+        "capacityExempt",
+        "codeTunnel",
+        "editor",
+        "fleetAdmin",
+        "github",
+        "samba",
+        "sshd",
+    }
 
     assert caps["codeTunnel"] == {
         "enabled": True,
@@ -440,6 +456,49 @@ def test_sshd_capability_round_trips_and_is_required() -> None:
     del wire["capabilities"]["sshd"]
     with pytest.raises(ValidationError):
         Environment.model_validate(wire)
+
+
+def test_editor_capability_round_trips_and_is_required() -> None:
+    # The editor is a required member of `capabilities`, and each of its four fields is required
+    # too: a defaulted `none` or null would read as "no editor" from a construction that forgot it.
+    # The absent address and folder are present nulls on the wire.
+    env = _sample_environment()
+    wire = env.model_dump(by_alias=True, mode="json")
+    assert wire["capabilities"]["editor"] == {
+        "state": "running",
+        "address": "10.42.3.17:44558",
+        "basePath": "/code/pvginkel-designassistant-a3efb1",
+        "opens": "/work/DesignAssistant/DesignAssistant.code-workspace",
+    }
+    assert Environment.model_validate(wire) == env
+    resting = EditorCapability(
+        state=EditorCapabilityState.none, address=None, base_path="/code/e-1", opens=None
+    )
+    assert resting.model_dump(by_alias=True) == {
+        "state": "none",
+        "address": None,
+        "basePath": "/code/e-1",
+        "opens": None,
+    }
+
+    for field in ("state", "address", "basePath", "opens"):
+        partial = {k: v for k, v in wire["capabilities"]["editor"].items() if k != field}
+        with pytest.raises(ValidationError):
+            EditorCapability.model_validate(partial)
+    del wire["capabilities"]["editor"]
+    with pytest.raises(ValidationError):
+        Environment.model_validate(wire)
+
+
+def test_editor_capability_state_vocabulary_is_closed() -> None:
+    # The worker's three states plus `none`, the controller's word for an env whose worker status it
+    # does not hold. An unknown slug — sshd's `disabled` among them — is rejected.
+    assert [m.value for m in EditorCapabilityState] == ["none", "starting", "running", "failed"]
+    assert {m.value for m in EditorState} < {m.value for m in EditorCapabilityState}
+    with pytest.raises(ValidationError):
+        EditorCapability.model_validate(
+            {"state": "disabled", "address": None, "basePath": "/code/e-1", "opens": None}
+        )
 
 
 def test_sshd_capability_rests_at_disabled_with_no_link() -> None:

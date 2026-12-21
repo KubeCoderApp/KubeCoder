@@ -786,6 +786,7 @@ function snapshot(envId: string, overrides: Partial<Environment> = {}): Environm
     capabilities: {
       capacityExempt: { enabled: false },
       codeTunnel: { enabled: false },
+      editor: { state: 'none', address: null, basePath: '/code/' + envId, opens: null },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: false },

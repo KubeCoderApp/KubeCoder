@@ -2,7 +2,7 @@
 
 Every route is declared here against a :class:`~kubecoder_controller.context.ControllerContext` —
 the environment reads and mutations, repo discovery, profiles, capacity, the tunnel proxy, the
-client-credential lifecycle, the catalog and the health probes.
+editor-token proxy, the client-credential lifecycle, the catalog and the health probes.
 
 This module declares eight unauthenticated routes — the two k8s probes (``/healthz``,
 ``/readyz``), the three browser-followed redirects (``/environments/{env_id}/tunnel/open`` and
@@ -50,6 +50,7 @@ from kubecoder_contracts import (
     CreateEnvironmentTimerRequest,
     CreatePromptRunRequest,
     CreateTimerRequest,
+    EditorToken,
     EnrollClientRequest,
     Environment,
     EnvironmentListResponse,
@@ -645,6 +646,18 @@ def create_app(context: ControllerContext) -> FastAPI:
             logger.debug("tunnel/open: no active tunnel for env %s", env_id)
             return Response(status_code=404)
         return RedirectResponse(url=status.url, status_code=307)
+
+    # --- the web editor's token (per-env proxy to the worker) ---------------------------
+
+    @app.get(
+        "/environments/{env_id}/editor/token",
+        response_model=EditorToken,
+        dependencies=operator_only,
+    )
+    async def editor_token(env_id: str) -> EditorToken:
+        # Operator-only, so the env's own self-action token is refused it (default-deny). The token
+        # is read afresh from the worker on every call and rides this body alone.
+        return await context.editor_service.token(env_id)
 
     # --- ssh transport (the Remote-SSH deep-link redirect) ------------------------------
 

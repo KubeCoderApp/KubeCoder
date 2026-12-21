@@ -20,6 +20,7 @@ from .client_enrollment import PendingEnrollments
 from .config import ControllerConfig, Settings
 from .dead_weight import DeadWeightDetector
 from .departure import DepartureDetector
+from .editor import EditorService
 from .env_state_stream import EnvStateHub
 from .env_wait import EnvWaitService
 from .environment_service import EnvironmentService
@@ -142,6 +143,7 @@ class ControllerContext:
     # read's — closed by the lifespan.
     image_digests: ImageDigestResolver | None = None
     tunnel_service: TunnelService | None = None
+    editor_service: EditorService | None = None
     session_service: SessionService | None = None
     launch_cwd_service: LaunchCwdService | None = None
     project_service: ProjectService | None = None
@@ -275,6 +277,7 @@ def build_context(
     worker_http_client = httpx.AsyncClient(timeout=WORKER_TIMEOUT_SECONDS)
     worker_client = WorkerClient(worker_http_client)
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
+    editor_service = EditorService(store, cache, k8s, worker_client)
     # 075 — the headless response-SSE passthrough needs a DEDICATED streaming client whose read
     # timeout (STREAM_TIMEOUT, ~60s ≈ 3× the worker's 20s heartbeat) outlives a quiet-but-alive
     # turn between heartbeats — the shared 15s worker_http_client above would kill it (CT-30).
@@ -493,6 +496,7 @@ def build_context(
         tunnel_reclaim_client=tunnel_reclaim_client,
         image_digests=image_digests,
         tunnel_service=tunnel_service,
+        editor_service=editor_service,
         session_service=session_service,
         launch_cwd_service=launch_cwd_service,
         project_service=project_service,

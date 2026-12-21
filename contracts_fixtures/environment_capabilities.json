@@ -54,6 +54,30 @@
       }
     },
     {
+      "wirePath": "editor.state",
+      "sample": "running",
+      "disposition": "omitted",
+      "reason": "The web editor reaches no line of `kc env describe`: it is always on, nothing in the environment acts on it, and a person meets it as its warning on `issues`."
+    },
+    {
+      "wirePath": "editor.address",
+      "sample": "10.42.3.17:44558",
+      "disposition": "omitted",
+      "reason": "Where the editor's gate listens, for the in-cluster proxy that frames it; the rundown carries no editor line (`editor.state`'s reason)."
+    },
+    {
+      "wirePath": "editor.basePath",
+      "sample": "/code/fixture-env-a1b2c3",
+      "disposition": "omitted",
+      "reason": "The path the editor serves under, for the in-cluster proxy that frames it; the rundown carries no editor line (`editor.state`'s reason)."
+    },
+    {
+      "wirePath": "editor.opens",
+      "sample": "/work/Fixture/Fixture.code-workspace",
+      "disposition": "omitted",
+      "reason": "What the editor opens for a frame that names no folder; the rundown carries no editor line (`editor.state`'s reason)."
+    },
+    {
       "wirePath": "fleetAdmin.enabled",
       "sample": false,
       "disposition": "omitted",

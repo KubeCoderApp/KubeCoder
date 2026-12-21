@@ -10,6 +10,8 @@ import pytest
 
 from kubecoder_contracts import (
     DeclaredRepo,
+    EditorCapability,
+    EditorCapabilityState,
     EnvIssue,
     EnvMode,
     EnvStatus,
@@ -399,6 +401,196 @@ def test_a_deployment_without_the_transport_carries_no_sshd_warning(
 
     unrolled = _sshd_env(settings, metadata_store, sshd_state="disabled")
     assert _sshd_warnings(unrolled) == []
+
+
+EDITOR_ENV = "e-editor"
+EDITOR_OPENS = "/work/DA/DA.code-workspace"
+
+
+def _editor_env(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    pod_age: timedelta | None = timedelta(minutes=30),
+    pod_ip: str | None = "10.42.3.17",
+    **worker: Any,
+) -> Any:
+    """An env projected with the worker's editor report ``worker`` describes (no worker status at
+    all when it is empty) and a pod that started ``pod_age`` ago on ``pod_ip`` — or no pod, when
+    ``pod_age`` is None."""
+    write_env(metadata_store, EDITOR_ENV, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    if pod_age is not None:
+        cache.set_pod(
+            EDITOR_ENV,
+            LivePod(
+                phase="Running",
+                ready=True,
+                node_name="srvk8s4",
+                started_at=datetime.now(UTC) - pod_age,
+                pod_ip=pod_ip,
+            ),
+        )
+    if worker:
+        seed_worker_status(wsc, EDITOR_ENV, **worker)
+    env = store.get(EDITOR_ENV)
+    assert env is not None
+    return env
+
+
+def _editor_warnings(env: Any) -> list[EnvIssue]:
+    return [i for i in env.issues if i.title == store_module._EDITOR_DOWN_TITLE]
+
+
+def test_a_running_editor_projects_its_address_base_path_and_folder(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The address is the pod's IP and the gate's port as the worker reports it — the controller
+    # holds no port of its own, so a different report moves it.
+    env = _editor_env(
+        config,
+        settings,
+        metadata_store,
+        editor_state="running",
+        editor_opens=EDITOR_OPENS,
+        editor_port=44558,
+    )
+    assert env.capabilities.editor == EditorCapability(
+        state=EditorCapabilityState.running,
+        address="10.42.3.17:44558",
+        base_path="/code/e-editor",
+        opens=EDITOR_OPENS,
+    )
+    moved = _editor_env(
+        config,
+        settings,
+        metadata_store,
+        editor_state="running",
+        editor_opens=EDITOR_OPENS,
+        editor_port=45000,
+    )
+    assert moved.capabilities.editor.address == "10.42.3.17:45000"
+    assert _editor_warnings(env) == []
+
+
+@pytest.mark.parametrize("state", ["starting", "failed"])
+def test_an_editor_not_running_projects_its_state_and_no_address(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, state: str
+) -> None:
+    env = _editor_env(config, settings, metadata_store, editor_state=state)
+    assert env.capabilities.editor == EditorCapability(
+        state=EditorCapabilityState(state),
+        address=None,
+        base_path="/code/e-editor",
+        opens=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("pod_age", "pod_ip", "worker"),
+    [
+        # A stopped env: no pod and no worker status.
+        (None, None, {}),
+        # A running pod whose worker status the controller does not hold — one it cannot read, or a
+        # worker from before the editor, whose status failed the parse and was cleared.
+        (timedelta(minutes=30), "10.42.3.17", {}),
+        # A status entry outliving its pod for a moment: no address to give, so no state either.
+        (None, None, {"editor_state": "running", "editor_opens": EDITOR_OPENS, "editor_port": 1}),
+    ],
+)
+def test_an_env_without_a_worker_status_and_a_pod_reads_none_with_its_base_path(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    pod_age: timedelta | None,
+    pod_ip: str | None,
+    worker: dict[str, Any],
+) -> None:
+    env = _editor_env(config, settings, metadata_store, pod_age=pod_age, pod_ip=pod_ip, **worker)
+    assert env.capabilities.editor == EditorCapability(
+        state=EditorCapabilityState.none,
+        address=None,
+        base_path="/code/e-editor",
+        opens=None,
+    )
+    assert _editor_warnings(env) == []
+
+
+def test_the_editor_base_path_is_the_env_id_whatever_the_display_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A rename moves nothing: the path names the env by its id, never its display name.
+    write_env(metadata_store, EDITOR_ENV, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.set_name(EDITOR_ENV, "My editor")
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    env = store.get(EDITOR_ENV)
+    assert env is not None
+    assert env.name == "My editor"
+    assert env.capabilities.editor.base_path == "/code/e-editor"
+
+
+@pytest.mark.parametrize("state", ["failed", "starting"])
+def test_a_down_editor_is_one_warning_across_the_restart_backoff(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, state: str
+) -> None:
+    # The supervisor alternates `failed` and `starting` while the editor keeps exiting, so both
+    # derive the same entry, in the ruled words, and it touches neither readiness nor status.
+    env = _editor_env(config, settings, metadata_store, editor_state=state)
+    assert _editor_warnings(env) == [
+        EnvIssue(
+            severity=IssueSeverity.warning,
+            title="The environment's web editor is down",
+            detail=(
+                "VS Code's server for the browser is not answering in this environment. "
+                "Everything else about the environment is unaffected. Check the environment's "
+                "logs, then restart the environment."
+            ),
+        )
+    ]
+    assert env.status is EnvStatus.running
+
+
+@pytest.mark.parametrize("state", ["failed", "starting"])
+def test_the_editor_warning_waits_two_minutes_from_the_pods_start(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, state: str
+) -> None:
+    # The grace is anchored on the pod's start: an editor still coming up in a fresh pod is quiet,
+    # and one that has not answered for past two minutes of the pod's life is reported.
+    inside = timedelta(minutes=2) - timedelta(seconds=5)
+    past = timedelta(minutes=2) + timedelta(seconds=5)
+    fresh = _editor_env(config, settings, metadata_store, pod_age=inside, editor_state=state)
+    assert _editor_warnings(fresh) == []
+    late = _editor_env(config, settings, metadata_store, pod_age=past, editor_state=state)
+    assert len(_editor_warnings(late)) == 1
+
+
+def test_the_editor_warning_goes_once_the_editor_answers(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Derived on every read from the worker's report: the read after the editor answers carries
+    # no entry, with nothing stored to clear.
+    write_env(metadata_store, EDITOR_ENV, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        EDITOR_ENV,
+        LivePod(
+            phase="Running",
+            ready=True,
+            node_name="srvk8s4",
+            started_at=datetime.now(UTC) - timedelta(minutes=30),
+            pod_ip="10.42.3.17",
+        ),
+    )
+    seed_worker_status(wsc, EDITOR_ENV, editor_state="failed")
+    down = store.get(EDITOR_ENV)
+    assert down is not None and len(_editor_warnings(down)) == 1
+    seed_worker_status(
+        wsc, EDITOR_ENV, editor_state="running", editor_opens=EDITOR_OPENS, editor_port=44558
+    )
+    up = store.get(EDITOR_ENV)
+    assert up is not None and _editor_warnings(up) == []
+    assert metadata_store.read(EDITOR_ENV).issues == []
 
 
 def test_logs_url_projects_from_headlamp_template_presence(

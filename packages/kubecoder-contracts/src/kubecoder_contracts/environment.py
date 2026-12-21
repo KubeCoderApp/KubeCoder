@@ -198,6 +198,42 @@ class CapacityExemptCapability(CamelModel):
     enabled: bool
 
 
+class EditorCapabilityState(StrEnum):
+    """The env's web editor as surfaces ① and ② report it: the worker's own three states, and
+    ``none`` for an env whose worker status the controller does not hold — a stopped env, a worker
+    it cannot read, or one from before the editor, whose status fails the parse until its next
+    start."""
+
+    none = "none"
+    starting = "starting"
+    running = "running"
+    failed = "failed"
+
+
+class EditorCapability(CamelModel):
+    """The env's web editor, VS Code's `code serve-web` behind the worker's gate.
+
+    There is no ``enabled``: every environment of every deployment runs it. ``state``, ``address``
+    and ``opens`` are worker-derived and gated on worker-status-cache presence and on the pod's
+    address, so an env the controller holds no status for reads ``none`` with neither.
+    ``base_path`` is fixed by the env id and is on every read, a stopped env's included. The
+    editor's token is never on it: the token has a route of its own.
+
+    Every field is required, with no default (D170): a defaulted ``none`` or null reads as "no
+    editor here" from a construction that forgot to fill it.
+    """
+
+    state: EditorCapabilityState
+    # "<pod IP>:<gate port>", the gate's port being the worker's own report; present iff `state` is
+    # `running`
+    address: str | None
+    # /code/<env id> — the path the editor serves under, behind the gate
+    base_path: str
+    # the folder on disk the editor opens for a frame that names none, or the one
+    # `.code-workspace` file at that folder's top level; present iff `state` is `running`
+    opens: str | None
+
+
 class FleetAdminCapability(CamelModel):
     """Whether the Claude in this env reaches the whole fleet through KubeCoder's north MCP
     adapter, rather than only its own env (slice 213).
@@ -256,6 +292,7 @@ class SshdCapability(CamelModel):
 class Capabilities(CamelModel):
     capacity_exempt: CapacityExemptCapability
     code_tunnel: CodeTunnelCapability
+    editor: EditorCapability
     fleet_admin: FleetAdminCapability
     github: GithubCapability
     samba: SambaCapability

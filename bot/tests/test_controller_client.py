@@ -36,6 +36,12 @@ def _env_json(env_id: str = "e-1", status: str = "provisioning") -> dict:
         "capabilities": {
             "capacityExempt": {"enabled": False},
             "codeTunnel": {"enabled": True, "state": "inactive"},
+            "editor": {
+                "state": "none",
+                "address": None,
+                "basePath": f"/code/{env_id}",
+                "opens": None,
+            },
             "fleetAdmin": {"enabled": False},
             "github": {"level": "rw"},
             "samba": {"enabled": True},

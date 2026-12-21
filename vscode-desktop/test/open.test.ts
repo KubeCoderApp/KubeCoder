@@ -23,6 +23,7 @@ function environment(envId: string, overrides: Partial<Environment> = {}): Envir
     capabilities: {
       capacityExempt: { enabled: false },
       codeTunnel: { enabled: true },
+      editor: { state: 'none', address: null, basePath: '/code/' + envId, opens: null },
       fleetAdmin: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: false },

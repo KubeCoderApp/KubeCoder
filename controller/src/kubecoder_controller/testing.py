@@ -369,6 +369,9 @@ def seed_worker_status(
     sshd_state: str = "disabled",
     sshd_url: str | None = None,
     sshd_certificate_not_after: datetime | None = None,
+    editor_state: str = "starting",
+    editor_opens: str | None = None,
+    editor_port: int | None = None,
     setup: dict[str, Any] | None = None,
     setup_final: bool = False,
     sessions: list[SessionView] | None = None,
@@ -391,7 +394,7 @@ def seed_worker_status(
             url=sshd_url,
             certificate_not_after=sshd_certificate_not_after,
         ),
-        editor=EditorStatus(state=EditorState.starting),
+        editor=EditorStatus(state=EditorState(editor_state), opens=editor_opens, port=editor_port),
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
         setup_final=setup_final,
         sessions=sessions or [],
@@ -1048,17 +1051,21 @@ def make_context(
     webhook_transport: httpx.AsyncBaseTransport | None = None,
     usage_transport: httpx.AsyncBaseTransport | None = None,
     usage_clock: Any | None = None,
+    worker_transport: httpx.AsyncBaseTransport | None = None,
     booting: bool = False,
 ) -> ControllerContext:
     """A wired controller context over the fakes. ``booting=True`` composes it as the process has
     it DURING boot — the departure detector's boot window still open (slice 190); the default
-    composes a booted one, which is the state every steady-state test drives."""
+    composes a booted one, which is the state every steady-state test drives. ``worker_transport``
+    carries the shared worker client's calls — the tunnel, session and editor-token proxies' — to a
+    test's ``httpx.MockTransport``."""
     from kubecoder_controller.capacity import CapacityService
     from kubecoder_controller.change_reconciler import ChangeReconciler
     from kubecoder_controller.client_credentials import ClientCredentialStore
     from kubecoder_controller.client_enrollment import PendingEnrollments
     from kubecoder_controller.dead_weight import DeadWeightDetector
     from kubecoder_controller.departure import DepartureDetector
+    from kubecoder_controller.editor import EditorService
     from kubecoder_controller.env_state_stream import EnvStateHub
     from kubecoder_controller.env_wait import EnvWaitService
     from kubecoder_controller.environment_service import EnvironmentService
@@ -1198,8 +1205,9 @@ def make_context(
     )
     # 216 — ①'s held lifecycle calls, wired exactly as the production root (context.py).
     env_waiter = EnvWaitService(env_state_hub, env_service.job_pending, store.get)
-    worker_client = WorkerClient(httpx.AsyncClient())
+    worker_client = WorkerClient(httpx.AsyncClient(transport=worker_transport))
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
+    editor_service = EditorService(store, cache, k8s, worker_client)
     session_service = SessionService(
         store, cache, k8s, worker_client, open_response_stream(httpx.AsyncClient())
     )
@@ -1397,6 +1405,7 @@ def make_context(
         env_service=env_service,
         image_digests=image_digests,
         tunnel_service=tunnel_service,
+        editor_service=editor_service,
         session_service=session_service,
         launch_cwd_service=launch_cwd_service,
         project_service=project_service,

@@ -24,6 +24,8 @@ from kubecoder_contracts import (
     CapacityExemptCapability,
     CodeTunnelCapability,
     DeclaredRepo,
+    EditorCapability,
+    EditorCapabilityState,
     Endpoints,
     Environment,
     EnvMode,
@@ -84,6 +86,12 @@ def _env(
         capabilities=Capabilities(
             capacity_exempt=CapacityExemptCapability(enabled=False),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
+            editor=EditorCapability(
+                state=EditorCapabilityState.none,
+                address=None,
+                base_path=f"/code/{env_id}",
+                opens=None,
+            ),
             fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=False),
@@ -185,6 +193,33 @@ def test_an_unchanged_projection_is_suppressed(tmp_path: Path) -> None:
         assert _payload(await anext(stream))["name"] == "alpha"
         hub.publish(ENV_A, _env(name="alpha"))
         assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_an_editor_state_change_rides_a_frame_of_its_own(tmp_path: Path) -> None:
+    # The editor's entry is part of the compared projection, so a move of its state alone — the
+    # worker's status-changed poke re-pulled and reconciled — reaches the stream at once.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish(ENV_A, _env())
+        assert _payload(await anext(stream))["capabilities"]["editor"]["state"] == "none"
+        running = _env()
+        running.capabilities.editor = EditorCapability(
+            state=EditorCapabilityState.running,
+            address="10.42.3.17:44558",
+            base_path=f"/code/{ENV_A}",
+            opens="/work/DesignAssistant",
+        )
+        hub.publish(ENV_A, running)
+        assert _payload(await anext(stream))["capabilities"]["editor"] == {
+            "state": "running",
+            "address": "10.42.3.17:44558",
+            "basePath": f"/code/{ENV_A}",
+            "opens": "/work/DesignAssistant",
+        }
         await stream.aclose()
 
     asyncio.run(scenario())

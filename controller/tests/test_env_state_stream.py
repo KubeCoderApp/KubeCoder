@@ -17,6 +17,8 @@ from kubecoder_contracts import (
     CapacityExemptCapability,
     CodeTunnelCapability,
     DeclaredRepo,
+    EditorCapability,
+    EditorCapabilityState,
     Endpoints,
     Environment,
     EnvMode,
@@ -53,6 +55,12 @@ def _env(*, name: str | None = None, status: EnvStatus = EnvStatus.running) -> E
         capabilities=Capabilities(
             capacity_exempt=CapacityExemptCapability(enabled=False),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
+            editor=EditorCapability(
+                state=EditorCapabilityState.none,
+                address=None,
+                base_path=f"/code/{ENV_ID}",
+                opens=None,
+            ),
             fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=False),
