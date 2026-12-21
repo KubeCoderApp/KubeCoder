@@ -152,6 +152,8 @@ from .session import (
 )
 from .setup_status import SetupStatus, SetupStep, SetupStepStatus
 from .worker_api import (
+    EditorState,
+    EditorStatus,
     EnvActivity,
     ReadyStep,
     ReadyzReport,
@@ -323,6 +325,8 @@ __all__ = [
     "SetupStep",
     "SetupStepStatus",
     # worker_api
+    "EditorState",
+    "EditorStatus",
     "EnvActivity",
     "ReadyStep",
     "ReadyzReport",

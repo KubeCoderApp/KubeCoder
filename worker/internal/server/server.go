@@ -57,6 +57,7 @@ func New(rt *runtime.Runtime) http.Handler {
 			Phase:      rt.SetupReport().Phase,
 			CodeTunnel: rt.CodeTunnel.Status(),
 			Sshd:       rt.Sshd.Status(),
+			Editor:     rt.Editor.Status(),
 			Sessions:   rt.Drive.List().Sessions,
 			Activity:   rt.EnvUse.Activity(),
 			Setup:      setup,

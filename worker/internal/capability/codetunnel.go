@@ -1,5 +1,5 @@
-// Package capability holds the worker's capability handlers: the code-tunnel state machine
-// and the sshd supervisor.
+// Package capability holds the worker's capability handlers: the code-tunnel state machine,
+// the sshd supervisor and the web editor's supervisor.
 package capability
 
 import (
@@ -275,10 +275,13 @@ var resolveVsix = vscodeext.VsixPath
 
 // -- process management --
 
-func (t *CodeTunnel) tunnelEnv() []string {
+// cliEnv is the environment the VS Code CLI runs under, the tunnel's and the web editor's alike: the
+// worker's own, so the servers they start hand their terminals, tasks and extensions the toolchain
+// PATH, GH_TOKEN and KUBECODER_*, plus the per-pod CLI data dir.
+func cliEnv(cfg *config.Config) []string {
 	env := os.Environ()
-	if t.cfg.VscodeDataDir != "" {
-		env = append(env, "VSCODE_CLI_DATA_DIR="+t.cfg.VscodeDataDir)
+	if cfg.VscodeDataDir != "" {
+		env = append(env, "VSCODE_CLI_DATA_DIR="+cfg.VscodeDataDir)
 	}
 	env = append(env, "VSCODE_CLI_USE_FILE_KEYCHAIN=1", "VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT=1")
 	return env
@@ -393,7 +396,7 @@ func (t *CodeTunnel) startProc() bool {
 	}
 	name := t.TunnelName()
 	slog.Info("starting tunnel", "name", name)
-	proc, err := t.spawn(name, t.tunnelEnv())
+	proc, err := t.spawn(name, cliEnv(t.cfg))
 	if err != nil {
 		t.set(contracts.TunnelStatus{State: contracts.TunnelStateInactive})
 		slog.Error("tunnel spawn failed", "error", err)

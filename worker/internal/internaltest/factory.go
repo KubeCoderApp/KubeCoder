@@ -154,6 +154,7 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		EnvNamePath:        envNamePath,
 		ManagedClaudeMdDir: managedClaudeMdDir,
 		SshdDir:            sshdDir,
+		EditorSocket:       config.DefaultEditorSocket,
 	}
 }
 
@@ -189,6 +190,13 @@ func (f *FakeSshd) SetHostIdentity(id contracts.SshdHostIdentity) error {
 	f.Identities = append(f.Identities, id)
 	return f.IdentityErr
 }
+
+// FakeEditor is a scripted Editor capability: Status returns Report.
+type FakeEditor struct {
+	Report contracts.EditorStatus
+}
+
+func (f *FakeEditor) Status() contracts.EditorStatus { return f.Report }
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
 // ListReport; ListLocal returns ListLocalReport (the localhost list, most-recently-active first); Status
@@ -681,6 +689,8 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	// Default the sshd capability so every route/status call site is drivable; a test that inspects
 	// the pushes or scripts a rejection injects its own FakeSshd.
 	rt.Sshd = &FakeSshd{IsEnabled: opts.Sshd, Report: contracts.SshdStatus{State: contracts.SshdStateDisabled}}
+	// Default the web editor so /status is drivable; a test that scripts it injects its own FakeEditor.
+	rt.Editor = &FakeEditor{Report: contracts.EditorStatus{State: contracts.EditorStateStarting}}
 	// Default the environment's use so /status is drivable; a test that scripts it injects its own.
 	rt.EnvUse = &FakeEnvUse{}
 	return rt

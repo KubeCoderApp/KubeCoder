@@ -4,7 +4,7 @@
 
 The worker is a **smart agent** ([D001](../../../KubeCoderSpecs/decisions.md#d001)) with a deliberately
 **small scope** ([D033](../../../KubeCoderSpecs/decisions.md#d033)): set up + launch + resume Claude, run the
-code-tunnel on request, and supervise the env's `sshd`. It does **not** clone the repos (the
+code-tunnel on request, and supervise the env's `sshd` and its web editor. It does **not** clone the repos (the
 controller does, [D045](../../../KubeCoderSpecs/decisions.md#d045)), **not** manage or report the service sidecars
 ([D029](../../../KubeCoderSpecs/decisions.md#d029)), and **not** archive Claude history — `~/.claude` lives in the durable
 shared ZFS home ([D061](../../../KubeCoderSpecs/decisions.md#d061)).
@@ -70,6 +70,8 @@ never holds the env back and leaves this `ReadyzReport` shape and its `status` v
   "sshd":       { "state": "running",        // disabled | awaiting-identity | starting | running | failed
                   "url": "vscode://vscode-remote/ssh-remote+ubuntu@pvginkel-designassistant-a3efb1.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
                   "certificateNotAfter": "2026-06-23T18:25:10Z" },   // the delivered host certificate's expiry; null when none is in play
+  "editor":     { "state": "running",        // starting | running | failed — see the editor capability below
+                  "opens": "/work/DesignAssistant/DesignAssistant.code-workspace" },   // present iff `state` is `running`
   "sessions": [                               // the env's WHOLE session set, both kinds; key ABSENT when empty
     { "name": "claude", "title": "Reviewing the deploy chart", "state": "running",
       "mode": "interactive", "cwd": "/work/DesignAssistant",
@@ -221,6 +223,35 @@ running one re-read them **without dropping live sessions**, so a certificate ar
 key costs no connection. A push is idempotent — the same identity twice changes nothing. The write
 is all-or-nothing: a body the worker cannot use leaves the previous identity in place and answers
 `500 internal`.
+
+---
+
+## Capability: editor
+The environment's web editor: VS Code's own web server, `code serve-web`, which the worker runs from
+the pod's start in **every** environment and supervises for the pod's life. Like sshd it has **no
+start/stop pair** and no switch, and it is **not** a `/readyz` step — an env whose editor is down still
+reaches Ready. When the editor exits, for any reason, the worker starts it again after 1 second, the
+wait doubling up to 30 seconds while it keeps failing and reset by a run whose socket answered.
+
+It listens on a Unix socket in the pod's worker-scratch folder, `/run/kubecoder/editor.sock`, with VS
+Code's own connection token off, and nothing of it listens on a TCP port; before each start the
+worker removes a socket file an earlier run left, which `serve-web` will not start over. It serves
+under the base path `/code/<envId>`. A frame that names no folder opens the env's launch folder,
+`/work/<cwd>` — or, where exactly one `.code-workspace` file sits at that folder's top level, that
+workspace: the rule the tunnel and Remote-SSH deep links share, applied at each start. The editor
+starts with the server licence accepted and telemetry off, under the worker's own environment as the
+tunnel's CLI does, and its server keeps its data in the env's `~/.vscode-server`. It downloads its
+server on the first request it gets, and nothing of the worker's sends it one.
+
+`/status`'s `editor` block is always present, and there is no route of its own:
+```jsonc
+{ "state": "running",                                                  // starting | running | failed
+  "opens": "/work/DesignAssistant/DesignAssistant.code-workspace" }    // the folder or workspace file on disk; present iff `state` is `running`
+```
+`starting` holds from the editor's start until its socket accepts a connection — a connection closed
+with nothing sent, which starts no download — and `running` from then until it exits. `failed`
+follows every exit and every start that did not happen, and alternates with `starting` while the
+worker retries. Every transition pokes `status-changed`.
 
 ---
 
@@ -737,7 +768,7 @@ server — **D002 holds**; this adds to the worker's surface, it does not supers
 - The stream carries the MCP tool-call forward (`notification`), emitted when the in-pod Claude
   invokes **that** tool — the worker's other MCP tool acts in the pod and forwards nothing — plus the
   `status-changed` re-render poke the worker emits whenever any part of the worker-status document —
-  `phase`, advisory setup, the **session set**, tunnel, `sshd`, or the environment's `activity`
+  `phase`, advisory setup, the **session set**, tunnel, `sshd`, the editor, or the environment's `activity`
   going in or out of use — changes. A Claude **turn
   boundary** is one of those changes, because a session's derived `title` and `lastActivityAt` move
   with it: an interactive session pokes on its
@@ -759,7 +790,7 @@ data: { "envId": "pvginkel-designassistant-a3efb1", "kind": "notification",
         "message": "build is green — deploying" }
 
 // status-changed — payload-less poke: any part of the env's worker-status document (phase,
-// advisory setup, the session set, tunnel, sshd, or activity) changed, re-project it — a Claude turn
+// advisory setup, the session set, tunnel, sshd, the editor, or activity) changed, re-project it — a Claude turn
 // boundary is one such change. Only envId + kind; message is absent.
 data: { "envId": "pvginkel-designassistant-a3efb1", "kind": "status-changed" }
 ```

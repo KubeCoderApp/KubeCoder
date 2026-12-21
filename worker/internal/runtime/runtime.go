@@ -39,6 +39,12 @@ type Sshd interface {
 	SetHostIdentity(contracts.SshdHostIdentity) error
 }
 
+// Editor is the web editor's surface: its read-only status. Like sshd it has no start/stop pair —
+// the worker runs it in every environment for the pod's life.
+type Editor interface {
+	Status() contracts.EditorStatus
+}
+
 // Notifier is the notification-hub surface: the single seam shared by the MCP tool handlers
 // (producers, via Forward) and the SSE notification endpoint (the subscriber registry, via
 // Subscribe/Unsubscribe). Forward is best-effort — no buffering, no replay. Exposed as an
@@ -322,6 +328,10 @@ type Runtime struct {
 	// injects the concrete *capability.Sshd (whose SetStatusSignal and supervisor the interface
 	// deliberately does not expose), so runtime.New's signature stays stable.
 	Sshd Sshd
+	// Editor is the web editor the /status projection reads. A PUBLIC field set after
+	// construction, like Sshd — main.go injects the concrete *capability.Editor, whose SetStatusSignal
+	// and supervisor the interface deliberately does not expose.
+	Editor Editor
 	// StatusSignal is the shared, payload-less status-changed freshness poke (D126) — the same closure
 	// main.go injects into every /status producer, held here so the localhost turn-boundary route can
 	// fire it for a change no producer of its own owns: Claude itself resolving a turn, which moves

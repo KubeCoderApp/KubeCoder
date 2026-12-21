@@ -30,6 +30,7 @@ _WORKER_STATUS_BODY = {
     "phase": "ready",
     "codeTunnel": {"state": "inactive"},
     "sshd": {"state": "disabled"},
+    "editor": {"state": "starting"},
     "setupFinal": False,
     "activity": {"inUse": False},
 }

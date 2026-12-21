@@ -44,6 +44,8 @@ from kubecoder_contracts import (
     ClientEnrollmentStatus,
     ClientEnrollmentTicket,
     CreateEnvironmentRequest,
+    EditorState,
+    EditorStatus,
     EnrollClientRequest,
     EnvActivity,
     Environment,
@@ -225,6 +227,10 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     # `inUse` MUST be True here: a False would be a Go zero leaf the `_assert_no_zero_values`
     # guard rejects. The required False stays on the wire in the minimal fixture.
     "EnvActivity": EnvActivity(in_use=True, last_used_at=_DT),  # type: ignore[arg-type]
+    "EditorStatus": EditorStatus(
+        state=EditorState.running,
+        opens="/work/DesignAssistant/DesignAssistant.code-workspace",
+    ),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
@@ -239,6 +245,10 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             state=SshdState.awaiting_identity,
             url="vscode://vscode-remote/ssh-remote+ubuntu@ns-proj-abc123.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
             certificate_not_after=_DT,  # type: ignore[arg-type]
+        ),
+        editor=EditorStatus(
+            state=EditorState.running,
+            opens="/work/DesignAssistant/DesignAssistant.code-workspace",
         ),
         setup=SetupStatus(
             overall=SetupStepStatus.succeeded,
@@ -556,11 +566,14 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     ),
     # Required-only: `inUse` is required, so its `false` stays on the wire.
     "EnvActivity": EnvActivity(in_use=False),
+    # Required-only: the `starting` slug, `opens` absent (omitted).
+    "EditorStatus": EditorStatus(state=EditorState.starting),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.running),
+        editor=EditorStatus(state=EditorState.starting),
         setup_final=False,
         activity=EnvActivity(in_use=False),
     ),

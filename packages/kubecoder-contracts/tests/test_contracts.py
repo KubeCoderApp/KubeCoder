@@ -35,6 +35,8 @@ from kubecoder_contracts import (
     DeadWeightCopy,
     DeadWeightKind,
     DeclaredRepo,
+    EditorState,
+    EditorStatus,
     Endpoints,
     EnvActivity,
     Environment,
@@ -2663,6 +2665,10 @@ def _sample_worker_status(
             url="vscode://vscode-remote/ssh-remote+ubuntu@pvginkel-designassistant-a3efb1.home/work/DesignAssistant/DesignAssistant.code-workspace",
             certificate_not_after=datetime(2026, 6, 23, 18, 25, 10, tzinfo=UTC),
         ),
+        editor=EditorStatus(
+            state=EditorState.running,
+            opens="/work/DesignAssistant/DesignAssistant.code-workspace",
+        ),
         setup=setup,
         setup_final=setup_final,
         activity=EnvActivity(in_use=False),
@@ -2774,6 +2780,34 @@ def test_worker_status_sshd_is_required_and_round_trips() -> None:
     assert WorkerStatus.model_validate(wire) == status
 
     del wire["sshd"]
+    with pytest.raises(ValidationError):
+        WorkerStatus.model_validate(wire)
+
+
+def test_editor_state_vocabulary_is_closed() -> None:
+    # The editor runs in every environment, so its states have no `disabled`; `failed`
+    # alternates with `starting` while the worker restarts it. An unknown slug is rejected.
+    assert [m.value for m in EditorState] == ["starting", "running", "failed"]
+    with pytest.raises(ValidationError):
+        EditorStatus.model_validate({"state": "disabled"})
+
+
+def test_worker_status_editor_is_required_and_round_trips() -> None:
+    # `/status` always carries the editor's entry, and `opens` is a present null while
+    # the editor is not running. A payload omitting the entry is rejected.
+    status = _sample_worker_status()
+    wire = status.model_dump(by_alias=True, mode="json")
+    assert wire["editor"] == {
+        "state": "running",
+        "opens": "/work/DesignAssistant/DesignAssistant.code-workspace",
+    }
+    assert WorkerStatus.model_validate(wire) == status
+    assert EditorStatus(state=EditorState.starting).model_dump(by_alias=True) == {
+        "state": "starting",
+        "opens": None,
+    }
+
+    del wire["editor"]
     with pytest.raises(ValidationError):
         WorkerStatus.model_validate(wire)
 

@@ -26,6 +26,8 @@ import pytest
 from pydantic import ValidationError
 
 from kubecoder_contracts import (
+    EditorState,
+    EditorStatus,
     EnvActivity,
     SessionView,
     SshdState,
@@ -70,6 +72,7 @@ def _worker_status(
         phase="ready",
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.disabled),
+        editor=EditorStatus(state=EditorState.starting),
         setup_final=setup_final,
         sessions=sessions or [],
         activity=EnvActivity(in_use=in_use, last_used_at=last_used_at),

@@ -65,6 +65,10 @@ const (
 	// node-backed and mounted read-only on every tool/toolchain parity sidecar; nothing SSH-related
 	// touches ~/.ssh or the home tier either.
 	DefaultSshdDir = "/run/kubecoder-sshd"
+	// DefaultEditorSocket is the Unix socket the web editor (`code serve-web`) listens on. It sits in
+	// the per-pod /run/kubecoder emptyDir, which no service sidecar, the image builder or samba
+	// mounts, and nothing of the editor listens on a TCP port.
+	DefaultEditorSocket = "/run/kubecoder/editor.sock"
 )
 
 // Config is the fully-resolved runtime input: the mounted contract + the pod env bits.
@@ -110,6 +114,10 @@ type Config struct {
 	// "/run/kubecoder-sshd"); the capability reads THIS field so tests override it to a t.TempDir()
 	// path.
 	SshdDir string
+	// EditorSocket is the web editor's socket path. Like SshdDir it is a plain field defaulted in Load
+	// to a single-literal-source const (DefaultEditorSocket); the capability reads THIS field so tests
+	// override it to a t.TempDir() path.
+	EditorSocket string
 }
 
 // ResolveLaunchCwd is the SINGLE cwd-normalization rule every resolution seam applies, per D091 —
@@ -252,6 +260,7 @@ func Load(environ map[string]string) (*Config, error) {
 		ConfigHashPath:     confighash.DefaultPath,
 		ManagedClaudeMdDir: DefaultManagedClaudeMdDir,
 		SshdDir:            DefaultSshdDir,
+		EditorSocket:       DefaultEditorSocket,
 	}, nil
 }
 

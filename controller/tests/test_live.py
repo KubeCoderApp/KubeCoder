@@ -16,6 +16,8 @@ from typing import Any
 import pytest
 
 from kubecoder_contracts import (
+    EditorState,
+    EditorStatus,
     EnvActivity,
     ImageCarrierKind,
     Manifest,
@@ -59,6 +61,7 @@ def _status(env_id: str) -> WorkerStatus:
         phase="ready",
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.disabled),
+        editor=EditorStatus(state=EditorState.starting),
         setup_final=False,
         activity=EnvActivity(in_use=False),
     )

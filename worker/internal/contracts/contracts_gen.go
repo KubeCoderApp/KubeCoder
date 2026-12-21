@@ -26,6 +26,21 @@ type AgentNotificationForward struct {
 	Message *string `json:"message,omitempty"`
 }
 
+type EditorState string
+
+const EditorStateFailed EditorState = "failed"
+const EditorStateRunning EditorState = "running"
+const EditorStateStarting EditorState = "starting"
+
+// The `editor` member of `/status` — always present.
+type EditorStatus struct {
+	// Opens corresponds to the JSON schema field "opens".
+	Opens *string `json:"opens,omitempty"`
+
+	// State corresponds to the JSON schema field "state".
+	State EditorState `json:"state"`
+}
+
 // The environment's use as the worker sees it (slice 243).
 //
 // “inUse“ says whether the environment is in use right now: a VS Code window
@@ -1024,6 +1039,9 @@ type WorkerStatus struct {
 
 	// CodeTunnel corresponds to the JSON schema field "codeTunnel".
 	CodeTunnel TunnelStatus `json:"codeTunnel"`
+
+	// Editor corresponds to the JSON schema field "editor".
+	Editor EditorStatus `json:"editor"`
 
 	// EnvId corresponds to the JSON schema field "envId".
 	EnvId string `json:"envId"`

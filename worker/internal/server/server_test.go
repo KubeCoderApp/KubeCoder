@@ -669,3 +669,30 @@ func TestPostSessions_WithoutInitialPrompt_StartsUnseeded(t *testing.T) {
 		}
 	}
 }
+
+// /status carries the web editor's entry exactly as the editor reports it — always present, and
+// `opens` on the wire while it runs and absent while it does not.
+func TestStatusCarriesTheEditor(t *testing.T) {
+	opens := "/work/proj/proj.code-workspace"
+	for _, tc := range []struct {
+		name   string
+		report contracts.EditorStatus
+		want   string
+	}{
+		{"running", contracts.EditorStatus{State: contracts.EditorStateRunning, Opens: &opens},
+			`"editor":{"opens":"/work/proj/proj.code-workspace","state":"running"}`},
+		{"failed", contracts.EditorStatus{State: contracts.EditorStateFailed}, `"editor":{"state":"failed"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := readyRuntime(defaultOpts())
+			rt.Editor = &internaltest.FakeEditor{Report: tc.report}
+			rec := do(t, server.New(rt), "GET", "/status", authToken)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), tc.want) {
+				t.Errorf("body is missing %s: %s", tc.want, rec.Body.String())
+			}
+		})
+	}
+}

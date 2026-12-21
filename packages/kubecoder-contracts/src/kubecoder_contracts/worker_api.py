@@ -75,6 +75,27 @@ class SshdHostIdentity(CamelModel):
     certificate: str | None = None
 
 
+class EditorState(StrEnum):
+    """The environment's web editor, `code serve-web`, as the worker reports it.
+
+    The worker runs it from the pod's start in every environment, so there is no ``disabled``.
+    ``failed`` alternates with ``starting`` while the worker restarts an editor that keeps exiting.
+    """
+
+    starting = "starting"
+    running = "running"
+    failed = "failed"
+
+
+class EditorStatus(CamelModel):
+    """The `editor` member of `/status` — always present."""
+
+    state: EditorState
+    # the folder on disk the editor opens for a frame that names none, or the one
+    # `.code-workspace` file at that folder's top level; present iff `state` is `running`
+    opens: str | None = None
+
+
 class StepStatus(StrEnum):
     pending = "pending"
     in_progress = "in-progress"
@@ -121,6 +142,7 @@ class WorkerStatus(CamelModel):
     phase: str
     code_tunnel: TunnelStatus
     sshd: SshdStatus
+    editor: EditorStatus
     setup: SetupStatus | None = None  # advisory setup status; absent until the worker writes it
     # whether `setup` is the advisory sequence's LAST status. The controller cannot derive this
     # from `setup.overall`, which reads `succeeded` in every gap between one step's outcome and

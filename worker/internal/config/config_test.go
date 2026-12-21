@@ -66,6 +66,10 @@ func TestLoadsContractAndPodEnv(t *testing.T) {
 	if cfg.EnvNamePath != envname.DefaultPath {
 		t.Errorf("env name path = %q, want %q (the const default)", cfg.EnvNamePath, envname.DefaultPath)
 	}
+	// The web editor's socket sits in the per-pod worker-scratch folder.
+	if cfg.EditorSocket != "/run/kubecoder/editor.sock" {
+		t.Errorf("editor socket = %q, want /run/kubecoder/editor.sock", cfg.EditorSocket)
+	}
 	if cfg.ControlPort != 9100 {
 		t.Errorf("control port = %d, want 9100 (env var wins)", cfg.ControlPort)
 	}

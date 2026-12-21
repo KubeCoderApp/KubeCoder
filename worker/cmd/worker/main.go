@@ -268,8 +268,8 @@ func run() error {
 	establishMachineSettings(cfg)
 
 	// Prune the env's VS Code server stores (every startup, NON-fatal, not a BuildSteps step). It runs
-	// here, synchronously, because sshd and the setup chain's retain-vscode-server step both start
-	// below: no Remote-SSH client or tunnel can run a server out of a store mid-prune.
+	// here, synchronously, because sshd, the web editor and the setup chain's retain-vscode-server step
+	// all start below: no Remote-SSH client, editor or tunnel can run a server out of a store mid-prune.
 	pruneVscodeStores(cfg)
 
 	runner := wexec.OSRunner{}
@@ -329,6 +329,11 @@ func run() error {
 	sshd := capability.NewSshd(cfg)
 	sshd.SetStatusSignal(sig)
 	rt.Sshd = sshd
+	// The web editor: `code serve-web` on a Unix socket, supervised for the pod's life in
+	// every environment. Hoisted into a local for sshd's reason.
+	editor := capability.NewEditor(cfg)
+	editor.SetStatusSignal(sig)
+	rt.Editor = editor
 	// The localhost turn-boundary route fires the same closure for the interactive kind, whose turn
 	// boundaries originate in Claude itself and reach the worker as a hook POST.
 	rt.StatusSignal = sig
@@ -396,6 +401,10 @@ func run() error {
 	// container restart left on the volume), then keeps the daemon running, restarting it with
 	// backoff. It is deliberately NOT a setup step — an env whose sshd is down still reaches Ready.
 	go sshd.Run(bgCtx)
+
+	// The editor's supervisor starts here, after the store prune above, so no release is pruned from
+	// under it; like sshd's it is no setup step — an env is Ready whether or not its editor answers.
+	go editor.Run(bgCtx)
 
 	// The extension installer (slice 170): a Remote-SSH client downloads its OWN VS Code server under
 	// ~/.vscode-server, so the worker waits for one to appear, installs the shipped vsix through it,

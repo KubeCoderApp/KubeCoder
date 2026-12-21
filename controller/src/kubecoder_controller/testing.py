@@ -32,6 +32,8 @@ import yaml
 from fastapi import FastAPI
 
 from kubecoder_contracts import (
+    EditorState,
+    EditorStatus,
     EnvActivity,
     RepoItem,
     RuntimeState,
@@ -389,6 +391,7 @@ def seed_worker_status(
             url=sshd_url,
             certificate_not_after=sshd_certificate_not_after,
         ),
+        editor=EditorStatus(state=EditorState.starting),
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
         setup_final=setup_final,
         sessions=sessions or [],
