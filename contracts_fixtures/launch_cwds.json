@@ -1,0 +1,238 @@
+{
+  "notes": [
+    "The launch-folder rule — the folders `GET /environments/{id}/sessions/cwds` and `kc session`'s in-pod picker offer — as cases of folders in and the list out. An implementation of the rule passes every case by running its production code, with real git, over the case's folders. Read by worker/internal/cwds/launch_cwds_fixture_test.go.",
+    "NOT a wire contract — docs/api/controller-api.md and docs/api/worker-api.md are. The rule's prose is worker/docs/sessions/launch-cwd-discovery.md.",
+    "`repoDirs` and `cwd` are the environment's configured repository folders and launch folder, as its pod's env.json carries them: `/work`-relative, the primary repository's folder first. A case carries only what a composed environment can: config.yaml refuses an absolute or traversing path and a repeated one, but not a trailing or doubled slash.",
+    "`work` is the work root's contents, laid out in a temp folder in this order: `dirs` made, `files` written (parent folders made), `links` made as symbolic links whose target is taken as written, then each of `repos` in turn — `git init` in its `path`, each `commit` path written unless already there, added and committed (no `commit`, no commit), then each `stage` path written and added. A repo's `commit` and `stage` paths are relative to the repo, every other path to the work root.",
+    "`want` is the answer as surface ① renders it: the candidates and `configuredCwd` `/work`-relative, `cwds` present when empty. A runner whose work root is a temp folder reads its answer with that folder standing for `/work`.",
+    "git runs with the global and system config kept out, so its defaults hold: `ls-files` quotes an unusual path (`core.quotePath`), which then names no `CLAUDE.md`. Nothing above the work root is a repository.",
+    "`Repo` and `repo` side by side need a case-sensitive filesystem.",
+    "A runner fails where git is missing, never skips: a drift gate that skips holds nothing.",
+    "Left out, being the controller's alone: shared-repository mounts, the inputs per environment status, a git directory reached through a `.git` file, and the read's reach and time bounds."
+  ],
+  "cases": [
+    {
+      "name": "configured repositories come first, in configured order, a root-level CLAUDE.md offering the repository's own folder",
+      "repoDirs": ["Zeta", "Alpha"],
+      "cwd": "Zeta",
+      "work": {
+        "repos": [
+          { "path": "Zeta", "commit": ["CLAUDE.md", "docs/CLAUDE.md"] },
+          { "path": "Alpha", "commit": ["CLAUDE.md"] }
+        ]
+      },
+      "want": { "cwds": ["Zeta", "Zeta/docs", "Alpha"], "configuredCwd": "Zeta" }
+    },
+    {
+      "name": "within a repository candidates come in git ls-files order, by path bytes, so the root's own need not lead",
+      "repoDirs": ["Repo"],
+      "cwd": "Repo",
+      "work": {
+        "repos": [
+          {
+            "path": "Repo",
+            "commit": [
+              "CLAUDE.md",
+              "beta/CLAUDE.md",
+              "a/CLAUDE.md",
+              "docs/deep/er/CLAUDE.md",
+              "a-b/CLAUDE.md",
+              "Alpha/CLAUDE.md"
+            ]
+          }
+        ]
+      },
+      "want": {
+        "cwds": ["Repo/Alpha", "Repo", "Repo/a-b", "Repo/a", "Repo/beta", "Repo/docs/deep/er"],
+        "configuredCwd": "Repo"
+      }
+    },
+    {
+      "name": "only a tracked file named exactly CLAUDE.md marks its folder, at any depth",
+      "repoDirs": ["Repo"],
+      "cwd": "Repo",
+      "work": {
+        "files": ["Repo/CLAUDE.md", "Repo/untracked/CLAUDE.md"],
+        "repos": [
+          {
+            "path": "Repo",
+            "commit": [
+              "docs/CLAUDE.md",
+              "lower/claude.md",
+              "mixed/Claude.md",
+              "upper/CLAUDE.MD",
+              "bak/CLAUDE.md.bak",
+              "prefix/MYCLAUDE.md",
+              "folder/CLAUDE.md/inside.md"
+            ]
+          }
+        ]
+      },
+      "want": { "cwds": ["Repo/docs"], "configuredCwd": "Repo" }
+    },
+    {
+      "name": "a tracked link named CLAUDE.md marks its folder as a file does, a dangling one too",
+      "repoDirs": ["Repo"],
+      "cwd": "Repo",
+      "work": {
+        "links": [
+          { "path": "Repo/CLAUDE.md", "target": "AGENTS.md" },
+          { "path": "Repo/dangling/CLAUDE.md", "target": "missing.md" }
+        ],
+        "repos": [
+          { "path": "Repo", "commit": ["AGENTS.md", "CLAUDE.md", "dangling/CLAUDE.md"] }
+        ]
+      },
+      "want": { "cwds": ["Repo", "Repo/dangling"], "configuredCwd": "Repo" }
+    },
+    {
+      "name": "a repository with no commit contributes nothing even with CLAUDE.md staged, while one with a commit offers what its index holds",
+      "repoDirs": ["Fresh", "Repo"],
+      "cwd": "Fresh",
+      "work": {
+        "repos": [
+          { "path": "Fresh", "stage": ["CLAUDE.md", "docs/CLAUDE.md"] },
+          { "path": "Repo", "commit": ["CLAUDE.md"], "stage": ["staged/CLAUDE.md"] },
+          { "path": "Unborn", "stage": ["CLAUDE.md"] }
+        ]
+      },
+      "want": { "cwds": ["Repo", "Repo/staged"], "configuredCwd": "Fresh" }
+    },
+    {
+      "name": "a configured folder that is missing, empty or no repository contributes nothing and leaves the others standing",
+      "repoDirs": ["Repo", "Missing", "Pending", "Plain"],
+      "cwd": "Repo",
+      "work": {
+        "dirs": ["Pending"],
+        "files": ["Plain/CLAUDE.md"],
+        "repos": [
+          { "path": "Repo", "commit": ["CLAUDE.md"] }
+        ]
+      },
+      "want": { "cwds": ["Repo"], "configuredCwd": "Repo" }
+    },
+    {
+      "name": "a repository without a tracked CLAUDE.md offers nothing, and the empty list still carries the configured folder",
+      "repoDirs": ["Barren"],
+      "cwd": "Barren",
+      "work": {
+        "repos": [
+          { "path": "Barren", "commit": ["README.md", "src/main.go"] }
+        ]
+      },
+      "want": { "cwds": [], "configuredCwd": "Barren" }
+    },
+    {
+      "name": "no checkout yet: an empty work root answers the empty list beside the configured folder",
+      "repoDirs": ["Repo", "lib/vendor"],
+      "cwd": "Repo/docs",
+      "work": {},
+      "want": { "cwds": [], "configuredCwd": "Repo/docs" }
+    },
+    {
+      "name": "every other repository one level under the work root follows the configured ones; a plain folder, a file, a link and a deeper repository do not",
+      "repoDirs": ["Declared"],
+      "cwd": "Declared",
+      "work": {
+        "files": ["CLAUDE.md", "notes.md", "junk/CLAUDE.md"],
+        "links": [
+          { "path": "Linked", "target": "Adhoc" },
+          { "path": "LinkedJunk", "target": "junk" }
+        ],
+        "repos": [
+          { "path": "Declared", "commit": ["CLAUDE.md"] },
+          { "path": "Adhoc", "commit": ["CLAUDE.md", "docs/CLAUDE.md"] },
+          { "path": "deep/Nested", "commit": ["CLAUDE.md"] }
+        ]
+      },
+      "want": { "cwds": ["Declared", "Adhoc", "Adhoc/docs"], "configuredCwd": "Declared" }
+    },
+    {
+      "name": "discovered repositories come in name order: case-insensitive, digit runs as numbers, ties on bytes",
+      "repoDirs": ["Primary"],
+      "cwd": "Primary",
+      "work": {
+        "repos": [
+          { "path": "Primary", "commit": ["CLAUDE.md"] },
+          { "path": "Zed", "commit": ["CLAUDE.md"] },
+          { "path": "Émile", "commit": ["CLAUDE.md"] },
+          { "path": "env10", "commit": ["CLAUDE.md"] },
+          { "path": "repo", "commit": ["CLAUDE.md"] },
+          { "path": "img7", "commit": ["CLAUDE.md"] },
+          { "path": "v02", "commit": ["CLAUDE.md"] },
+          { "path": "aRepo", "commit": ["CLAUDE.md"] },
+          { "path": "envx", "commit": ["CLAUDE.md"] },
+          { "path": "Repo", "commit": ["CLAUDE.md"] },
+          { "path": "env", "commit": ["CLAUDE.md"] },
+          { "path": "img007", "commit": ["CLAUDE.md"] },
+          { "path": ".dotrepo", "commit": ["CLAUDE.md"] },
+          { "path": "v1", "commit": ["CLAUDE.md"] },
+          { "path": "env2", "commit": ["CLAUDE.md"] }
+        ]
+      },
+      "want": {
+        "cwds": [
+          "Primary",
+          ".dotrepo",
+          "aRepo",
+          "env",
+          "env2",
+          "env10",
+          "envx",
+          "img007",
+          "img7",
+          "Repo",
+          "repo",
+          "v1",
+          "v02",
+          "Zed",
+          "Émile"
+        ],
+        "configuredCwd": "Primary"
+      }
+    },
+    {
+      "name": "a configured repository is never also a discovered one, however its path and the launch folder are spelled",
+      "repoDirs": ["Repo", "Lib/"],
+      "cwd": "Lib//docs/",
+      "work": {
+        "repos": [
+          { "path": "Repo", "commit": ["CLAUDE.md"] },
+          { "path": "Lib", "commit": ["CLAUDE.md", "docs/CLAUDE.md"] },
+          { "path": "Aaa", "commit": ["CLAUDE.md"] }
+        ]
+      },
+      "want": { "cwds": ["Repo", "Lib", "Lib/docs", "Aaa"], "configuredCwd": "Lib/docs" }
+    },
+    {
+      "name": "a configured folder below the work root's first level is scanned in its configured place, a repository nested in another included",
+      "repoDirs": ["Repo", "lib/vendor", "Repo/plugins/tool"],
+      "cwd": "lib/vendor",
+      "work": {
+        "repos": [
+          { "path": "Repo", "commit": ["CLAUDE.md"] },
+          { "path": "lib/vendor", "commit": ["CLAUDE.md", "docs/CLAUDE.md"] },
+          { "path": "Repo/plugins/tool", "commit": ["CLAUDE.md"] }
+        ]
+      },
+      "want": {
+        "cwds": ["Repo", "lib/vendor", "lib/vendor/docs", "Repo/plugins/tool"],
+        "configuredCwd": "lib/vendor"
+      }
+    },
+    {
+      "name": "a path git quotes in its listing names no CLAUDE.md and is skipped, while a space is not quoted",
+      "repoDirs": ["Repo"],
+      "cwd": "Repo",
+      "work": {
+        "repos": [
+          {
+            "path": "Repo",
+            "commit": ["CLAUDE.md", "café/CLAUDE.md", "quo\"te/CLAUDE.md", "with space/CLAUDE.md"]
+          }
+        ]
+      },
+      "want": { "cwds": ["Repo", "Repo/with space"], "configuredCwd": "Repo" }
+    }
+  ]
+}
