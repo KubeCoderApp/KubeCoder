@@ -52,8 +52,9 @@ func loadRoutes(t *testing.T) []routeSpec {
 // routeInventoryRuntime builds the single ready runtime every route in the fixture is drivable to
 // its declared success status from: tunnel enabled, a valid token, a FakeSessions with an OpResult
 // so POST /sessions succeeds, and a hermetic EnvNamePath under t.TempDir() so the no-body
-// POST /env-name Remove path never touches a real system path.
-func routeInventoryRuntime(t *testing.T) http.Handler {
+// POST /env-name Remove path never touches a real system path. It returns server.New's mux itself,
+// so the probe can ask which registered pattern serves each row.
+func routeInventoryRuntime(t *testing.T) *http.ServeMux {
 	t.Helper()
 	opts := defaultOpts()
 	opts.SshdDir = t.TempDir()
@@ -66,14 +67,20 @@ func routeInventoryRuntime(t *testing.T) http.Handler {
 	// each op's declared success status (create 200, send 202, response 200, log 200, interrupt 204,
 	// status 200, end 204, list 200) with no real engine (so the probe never touches the state dir).
 	rt.Drive = &internaltest.FakeDrive{}
-	return server.New(rt)
+	mux, ok := server.New(rt).(*http.ServeMux)
+	if !ok {
+		t.Fatalf("server.New no longer returns an *http.ServeMux; the probe reads the matched pattern off it")
+	}
+	return mux
 }
 
-// observeMismatches drives the live handler once per route with a valid bearer token and returns a
-// mismatch string for every route whose observed status differs from the fixture's declared status.
-// It deliberately does NOT call t.Errorf, so the negative self-check can count mismatches without
-// failing the test.
-func observeMismatches(h http.Handler, token string, routes []routeSpec) []string {
+// observeMismatches drives the live mux once per route with a valid bearer token and returns a
+// mismatch string for every route the mux serves under another pattern than the fixture's own
+// method and path, and for every route whose observed status differs from the fixture's declared
+// status. The pattern is what catches a literal /sessions/<x> row the mux does not register: GET
+// falls through to GET /sessions/{name}, which the probe's FakeDrive answers 200. It deliberately
+// does NOT call t.Errorf, so the negative self-check can count mismatches without failing the test.
+func observeMismatches(mux *http.ServeMux, token string, routes []routeSpec) []string {
 	var mismatches []string
 	for _, route := range routes {
 		// {name} → an auto-assigned session name; {verb} → a valid execution verb (an invalid verb is a
@@ -95,8 +102,13 @@ func observeMismatches(h http.Handler, token string, routes []routeSpec) []strin
 		ctx, cancel := context.WithCancel(req.Context())
 		cancel()
 		req = req.WithContext(ctx)
+		if _, pattern := mux.Handler(req); pattern != route.Method+" "+route.Path {
+			mismatches = append(mismatches, fmt.Sprintf(
+				"%s %s: served by pattern %q, fixture declares %q",
+				route.Method, concrete, pattern, route.Method+" "+route.Path))
+		}
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != route.Status {
 			mismatches = append(mismatches, fmt.Sprintf(
 				"%s %s: observed %d, fixture declares %d", route.Method, concrete, rec.Code, route.Status))
@@ -117,10 +129,10 @@ func TestSurface3RouteInventory(t *testing.T) {
 	}
 }
 
-// TestSurface3RouteInventory_NegativeSelfCheck proves the probe reds on BOTH one-sided-change
-// classes CN-07 must catch: a flipped declared status and a renamed path. It mutates an in-memory
-// copy of the fixture (the on-disk fixture is untouched) and asserts observeMismatches reports at
-// least one mismatch for each mutation.
+// TestSurface3RouteInventory_NegativeSelfCheck proves the probe reds on every one-sided-change
+// class CN-07 must catch: a flipped declared status, a renamed path, and a literal /sessions/<x> row
+// the mux does not register. It mutates an in-memory copy of the fixture (the on-disk fixture is
+// untouched) and asserts observeMismatches reports at least one mismatch for each mutation.
 func TestSurface3RouteInventory_NegativeSelfCheck(t *testing.T) {
 	routes := loadRoutes(t)
 	h := routeInventoryRuntime(t)
@@ -137,6 +149,15 @@ func TestSurface3RouteInventory_NegativeSelfCheck(t *testing.T) {
 	renamed := mutatePath(routes, http.MethodGet, "/status", "/statuz")
 	if got := observeMismatches(h, authToken, renamed); len(got) == 0 {
 		t.Errorf("renamed-path fixture produced no mismatch; the probe would not catch a one-sided route rename")
+	}
+
+	// (c) A literal row the mux does not register under /sessions/: GET /sessions/retired falls
+	// through to GET /sessions/{name}, which answers the declared 200 -> only the matched pattern
+	// differs.
+	unregistered := append(append([]routeSpec(nil), routes...),
+		routeSpec{Method: http.MethodGet, Path: "/sessions/retired", Status: http.StatusOK})
+	if got := observeMismatches(h, authToken, unregistered); len(got) == 0 {
+		t.Errorf("unregistered /sessions/<x> row produced no mismatch; the probe would not catch a dropped literal route the {name} route shadows")
 	}
 }
 

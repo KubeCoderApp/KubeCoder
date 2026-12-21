@@ -12,7 +12,9 @@ reads this fixture, and the re-emit gate does not enforce route drift — nothin
 ## What each side asserts
 
 - **The worker** (a Go test over its live mux) drives every *fixture* route against the built handler
-  and compares the observed status against the declared one.
+  and compares the observed status against the declared one, and the pattern the mux matched against
+  the route's own method and path — so a literal `/sessions/<x>` row the mux lacks, which
+  `GET /sessions/{name}` would answer, still fails.
 - **The controller** (a Python test over its worker client) asserts that every route its client calls
   appears in the fixture, matched on `(method, path)`.
 
