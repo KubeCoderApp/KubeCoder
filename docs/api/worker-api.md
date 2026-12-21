@@ -283,8 +283,11 @@ not surface ③: it serves no route of the worker's, and the control token means
 - **WebSockets.** The upgrade passes and its `101` comes back with the editor's headers; the gate
   holds the WebSocket for as long as either end keeps it. Nothing of the gate times out but the read
   of a request's headers.
-- **An editor that does not answer.** A socket that refuses the gate's connection — the editor
-  starting, restarting or gone — is `502` `application/problem+json` of type `editor-unreachable`.
+- **An editor that does not answer.** The gate is bound for one run of the editor, so a socket
+  that refuses the gate's connection while it is bound — the editor still starting, or just exited
+  — is `502` `application/problem+json` of type `editor-unreachable`. Between an exit and the next
+  start, and while a token cannot be written or the port is taken, nothing listens on the port and
+  a connection to it is refused.
 - **No sign-in, no logging of the token.** The gate signs nobody in; the caller does that before a
   request reaches it. Nothing of the token, nor of any value a caller sent in its header, is logged.
 

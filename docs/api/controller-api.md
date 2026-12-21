@@ -1295,7 +1295,8 @@ the env's stops, starts and restarts until its next Reset.
   `X-Editor-Token`; the gate takes the header off before the editor sees it and passes the rest as
   sent. Without the right token a request is refused with `401` `application/problem+json` of type
   `editor-token-refused`, which no answer of the editor's is, so a caller that meets it reads the
-  token here again; an editor that does not answer is `502` of type `editor-unreachable`. The gate's
+  token here again; an editor that does not answer is `502` of type `editor-unreachable` while the
+  gate is bound, and a refused connection while the editor waits to restart. The gate's
   whole contract is [worker-api.md's](worker-api.md#the-editors-gate).
 
 ---
