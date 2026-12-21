@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -52,10 +53,11 @@ func (r *fakeRunner) recorded() []wexec.Spec {
 }
 
 // installerOver builds an Installer whose vsix carries the given content and whose home tier is
-// home — the production wiring, with the executable seam pointed at a t.TempDir() layout and the
-// poll cadence shortened so a test that waits for a tree to appear finishes in milliseconds. Passing
-// the same home to a second call is how a later pod is expressed: a pod arrives with a new Installer
-// over the home tier the previous one left behind.
+// home, its CLI data dir set as the controller composes every env pod — the production wiring, with
+// the executable seam pointed at a t.TempDir() layout and the poll cadence shortened so a test that
+// waits for a tree to appear finishes in milliseconds. Passing the same home to a second call is how
+// a later pod is expressed: a pod arrives with a new Installer over the home tier the previous one
+// left behind.
 func installerOver(t *testing.T, home, vsixContent string) (*Installer, *fakeRunner) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -70,7 +72,7 @@ func installerOver(t *testing.T, home, vsixContent string) (*Installer, *fakeRun
 	}
 	setExecutable(t, func() (string, error) { return filepath.Join(tmp, "bin", "worker"), nil })
 	runner := newFakeRunner()
-	inst := NewInstaller(&config.Config{Home: home}, runner)
+	inst := NewInstaller(&config.Config{Home: home, VscodeDataDir: cliData(home)}, runner)
 	inst.interval = time.Millisecond
 	return inst, runner
 }
@@ -84,6 +86,24 @@ func fabricateServer(t *testing.T, home, rel string) string {
 		t.Fatal(err)
 	}
 	server := filepath.Join(bin, "code-server")
+	if err := os.WriteFile(server, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return server
+}
+
+// cliData is the CLI data dir of the home tier installerOver composes.
+func cliData(home string) string { return filepath.Join(home, ".vscode-cli-data") }
+
+// fabricateRelease creates an editor release under the CLI data dir's serve-web/ folder, named name
+// — a bare commit, or one with the `.staging-<uuid>` suffix a download mid-unpack carries — and
+// returns its `code-server` entry point.
+func fabricateRelease(t *testing.T, home, name string) string {
+	t.Helper()
+	server := filepath.Join(cliData(home), config.ServeWebDirname, name, "bin", "code-server")
+	if err := os.MkdirAll(filepath.Dir(server), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(server, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +192,70 @@ func TestInstallerInstallsIntoTheLegacyLayout(t *testing.T) {
 
 	awaitReturn(t, runInBackground(context.Background(), inst), "after installing")
 	assertInstalls(t, runner, inst.vsix, server)
+}
+
+// The editor's release is an install target like a Remote-SSH server, and one install through it,
+// succeeded or failed, spends the pod's attempt.
+func TestInstallerInstallsThroughTheEditorsRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"succeeded", nil},
+		{"failed", errors.New("command failed: code-server")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
+			server := fabricateRelease(t, home, commit("a"))
+			runner.setErr(tc.err)
+
+			awaitReturn(t, runInBackground(context.Background(), inst), "after installing")
+			time.Sleep(settleWindow)
+			assertInstalls(t, runner, inst.vsix, server)
+		})
+	}
+}
+
+// A pod whose editor has never been opened waits: the editor downloads its release on its first
+// open, and the install goes through it on the poll that first sees it finished, never through the
+// half-unpacked release before it.
+func TestInstallerWaitsForTheEditorsFirstRelease(t *testing.T) {
+	home := t.TempDir()
+	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
+	fabricateRelease(t, home, commit("a")+".staging-f45dde1a-7943-462f-b656-fc48d8fe1df4")
+
+	done := runInBackground(context.Background(), inst)
+	time.Sleep(settleWindow)
+	assertInstalls(t, runner, inst.vsix)
+
+	server := fabricateRelease(t, home, commit("a"))
+	awaitReturn(t, done, "after the release was unpacked")
+	assertInstalls(t, runner, inst.vsix, server)
+}
+
+// Among the editor's releases the attempt goes through the one the editor's own lru.json names first.
+func TestInstallerInstallsThroughTheEditorsNewestRelease(t *testing.T) {
+	home := t.TempDir()
+	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
+	fabricateRelease(t, home, commit("a"))
+	newest := fabricateRelease(t, home, commit("b"))
+	writeFile(t, filepath.Join(cliData(home), config.ServeWebDirname, "lru.json"), lruOf(commit("b"), commit("a")))
+
+	awaitReturn(t, runInBackground(context.Background(), inst), "after installing")
+	assertInstalls(t, runner, inst.vsix, newest)
+}
+
+// With servers in both roots the attempt goes through the Remote server root's: every server under
+// the home reads the one extensions dir, so one install serves both.
+func TestInstallerLooksInTheRemoteRootFirst(t *testing.T) {
+	home := t.TempDir()
+	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
+	fabricateRelease(t, home, commit("a"))
+	remote := fabricateServer(t, home, "cli/servers/Stable-abc123/server")
+
+	awaitReturn(t, runInBackground(context.Background(), inst), "after installing")
+	assertInstalls(t, runner, inst.vsix, remote)
 }
 
 // A failed install still spends the pod's attempt — one attempt per pod, success or not, with an
@@ -309,18 +393,31 @@ func TestInstallerFallsBackToGlobOrderWithoutUsableRecency(t *testing.T) {
 	}
 }
 
-// Nothing persistent guards the install: a later pod over the same home tier installs again, which is
-// what makes an environment restart the recovery from an extension removed on the VS Code side.
+// Nothing persistent guards the install: a later pod over the same home tier installs again, through a
+// Remote-SSH server or an editor release kept from before, which is what makes an environment restart
+// the recovery from an extension removed on the VS Code side.
 func TestInstallerInstallsAgainOnTheNextPod(t *testing.T) {
-	home := t.TempDir()
-	first, firstRunner := installerOver(t, home, "PK\x03\x04 vsix one")
-	server := fabricateServer(t, home, "cli/servers/Stable-abc123/server")
-	awaitReturn(t, runInBackground(context.Background(), first), "after installing")
-	assertInstalls(t, firstRunner, first.vsix, server)
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, home string) string
+	}{
+		{"Remote-SSH server", func(t *testing.T, home string) string {
+			return fabricateServer(t, home, "cli/servers/Stable-abc123/server")
+		}},
+		{"editor release", func(t *testing.T, home string) string { return fabricateRelease(t, home, commit("a")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			first, firstRunner := installerOver(t, home, "PK\x03\x04 vsix one")
+			server := tc.plant(t, home)
+			awaitReturn(t, runInBackground(context.Background(), first), "after installing")
+			assertInstalls(t, firstRunner, first.vsix, server)
 
-	second, secondRunner := installerOver(t, home, "PK\x03\x04 vsix one")
-	awaitReturn(t, runInBackground(context.Background(), second), "after installing on the next pod")
-	assertInstalls(t, secondRunner, second.vsix, server)
+			second, secondRunner := installerOver(t, home, "PK\x03\x04 vsix one")
+			awaitReturn(t, runInBackground(context.Background(), second), "after installing on the next pod")
+			assertInstalls(t, secondRunner, second.vsix, server)
+		})
+	}
 }
 
 // A dev `go build` ships no vsix, so Run returns at once rather than polling for an install of
@@ -348,10 +445,11 @@ func TestInstallerRunReturnsOnCancellation(t *testing.T) {
 }
 
 // Every test above shortens the cadence, so this asserts the shipped one: main.go's installer polls
-// the home tier's Remote server root on the ruled interval.
+// the home tier's Remote server root, then the editor's release folder, on the ruled interval.
 func TestNewInstallerCarriesTheProductionCadence(t *testing.T) {
 	setExecutable(t, func() (string, error) { return "", errors.New("executable: not available") })
-	cfg := &config.Config{Home: t.TempDir()}
+	home := t.TempDir()
+	cfg := &config.Config{Home: home, VscodeDataDir: cliData(home)}
 	runner := newFakeRunner()
 
 	inst := NewInstaller(cfg, runner)
@@ -359,10 +457,28 @@ func TestNewInstallerCarriesTheProductionCadence(t *testing.T) {
 	if inst.interval != InstallInterval {
 		t.Errorf("interval = %v, want InstallInterval (%v)", inst.interval, InstallInterval)
 	}
-	if inst.root != cfg.VscodeRemoteDir() {
-		t.Errorf("root = %q, want the Remote server root %q", inst.root, cfg.VscodeRemoteDir())
-	}
+	assertRoots(t, inst, cfg.VscodeRemoteDir(), cfg.ServeWebDir())
 	if inst.run != runner {
 		t.Error("NewInstaller does not hold the runner it was given")
+	}
+}
+
+// With no CLI data dir set the CLI's own fallback is a folder of the shared home, so the installer
+// looks in the Remote server root alone.
+func TestNewInstallerLooksForNoReleaseWithoutACliDataDir(t *testing.T) {
+	setExecutable(t, func() (string, error) { return "", errors.New("executable: not available") })
+	cfg := &config.Config{Home: t.TempDir()}
+
+	assertRoots(t, NewInstaller(cfg, newFakeRunner()), cfg.VscodeRemoteDir())
+}
+
+func assertRoots(t *testing.T, inst *Installer, want ...string) {
+	t.Helper()
+	var got []string
+	for _, root := range inst.roots {
+		got = append(got, root.dir)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("roots = %q, want %q", got, want)
 	}
 }

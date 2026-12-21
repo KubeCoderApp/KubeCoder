@@ -40,6 +40,9 @@ const (
 	// (.vscode-cli-shared). The controller mounts it as a per-env persistent overlay, so everything
 	// under it is per-env state.
 	VscodeRemoteDirname = ".vscode-server"
+	// ServeWebDirname is the folder `code serve-web` downloads its server releases into, inside the
+	// CLI data dir: one `<commit>` release per server version, beside its `lru.json` and `.locks`.
+	ServeWebDirname = "serve-web"
 	// MachineSettingsSharedDirname / MachineSettingsSharedFile name the ONE fleet-shared VS Code
 	// Machine-settings file. It sits in the shared ZFS home exactly as the tunnel's shared login
 	// does, so it must NEVER become a controller overlay dir — an overlay would make it per-env and
@@ -146,6 +149,16 @@ func (c *Config) VscodeServerDir() string {
 		return ""
 	}
 	return filepath.Join(c.Home, VscodeServerDirname)
+}
+
+// ServeWebDir is the editor's release folder inside the per-pod CLI data dir. Empty when the CLI data
+// dir is unset: the CLI then falls back to a folder of the shared home, which nothing of the worker's
+// touches.
+func (c *Config) ServeWebDir() string {
+	if c.VscodeDataDir == "" {
+		return ""
+	}
+	return filepath.Join(c.VscodeDataDir, ServeWebDirname)
 }
 
 // VscodeRemoteDir is the VS Code Remote server's own per-env data dir on the home tier

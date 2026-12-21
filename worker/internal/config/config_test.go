@@ -202,6 +202,17 @@ func TestVscodeSharedDirDerivation(t *testing.T) {
 	}
 }
 
+func TestServeWebDirDerivation(t *testing.T) {
+	// Empty when the per-pod CLI data dir is unset: the CLI's fallback is in the shared home.
+	if got := (&Config{Home: "/zfs/env/claude"}).ServeWebDir(); got != "" {
+		t.Errorf("serve-web dir = %q, want empty when VscodeDataDir unset", got)
+	}
+	cfg := &Config{Home: "/zfs/env/claude", VscodeDataDir: "/zfs/env/claude/.vscode-cli-data"}
+	if got, want := cfg.ServeWebDir(), "/zfs/env/claude/.vscode-cli-data/serve-web"; got != want {
+		t.Errorf("serve-web dir = %q, want %q", got, want)
+	}
+}
+
 func TestVscodeServerDirDerivation(t *testing.T) {
 	// Empty when the per-pod CLI data dir is unset (no redirect target).
 	if got := (&Config{Home: "/zfs/env/claude"}).VscodeServerDir(); got != "" {

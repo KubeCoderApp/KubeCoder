@@ -16,39 +16,63 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 )
 
-// keepRecent is how many of a store's most recently run server trees a prune keeps, beside the tree
-// its lru.json names first.
+// keepRecent is how many of a store's most recent server trees a prune keeps, beside the tree its
+// lru.json names first.
 const keepRecent = 2
 
 // treeName matches a finished server tree's directory name, `<quality>-<commit>`.
 var treeName = regexp.MustCompile(`^[A-Za-z]+-([0-9a-f]{40})$`)
 
+// releaseName matches a finished editor release's directory name, the bare `<commit>`.
+var releaseName = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// store is one kind of server store: the directory name a finished tree carries, and how recent a
+// tree is.
+type store struct {
+	tree    *regexp.Regexp
+	recency func(dir string, dirTime time.Time) time.Time
+}
+
+var (
+	// clientStore is a VS Code CLI servers dir: a Remote-SSH client's and the code tunnel's.
+	clientStore = store{tree: treeName, recency: lastRun}
+	// releaseStore is the editor's serve-web release folder. A release writes no run files, so its
+	// recency is its directory's own mtime: when it was unpacked.
+	releaseStore = store{tree: releaseName, recency: func(_ string, dirTime time.Time) time.Time { return dirTime }}
+)
+
 // cliBinary matches the top-level `code-<commit>` VS Code CLI binary a Remote-SSH client installs
 // into ~/.vscode-server.
 var cliBinary = regexp.MustCompile(`^code-([0-9a-f]{40})$`)
 
-// PruneStores prunes the env's two VS Code server stores, both per-env persistent overlays nothing
+// PruneStores prunes the env's three VS Code server stores, all per-env persistent overlays nothing
 // else writes while the daemon starts. In ~/.vscode-server/cli/servers, and in ~/.vscode-cli-servers
 // while the code tunnel is on (the store is then the tunnel CLI's own servers dir), it keeps the
 // keepRecent most recently run server trees plus the one lru.json names first, and deletes every
 // other server tree and every staging tree. It rewrites lru.json to the kept trees and deletes each
 // top-level ~/.vscode-server/code-<commit> binary no kept tree shares a commit with. With the tunnel
-// off it empties ~/.vscode-cli-servers and leaves the directory, an overlay mount point. Nothing else
-// in either store is touched. Every failure is collected and the prune carries on past it.
+// off it empties ~/.vscode-cli-servers and leaves the directory, an overlay mount point. The editor's
+// serve-web/ release folder in the CLI data dir is pruned by the same keep, staging and lru.json
+// rules, its keepRecent most recently unpacked releases kept; nothing beside that folder in the CLI
+// data dir is touched. Nothing else in any store is touched. Every failure is collected and the prune
+// carries on past it.
 //
-// It must finish before sshd and the setup chain start: a client or the tunnel running a server out
-// of a store mid-prune would lose the tree under it.
+// It must finish before sshd, the editor and the setup chain start: a client, the tunnel or the
+// editor running a server out of a store mid-prune would lose the tree under it.
 func PruneStores(cfg *config.Config) error {
 	p := &pruner{}
 	remote := cfg.VscodeRemoteDir()
-	if kept, listed := p.servers(filepath.Join(remote, "cli", "servers")); listed {
+	if kept, listed := p.servers(filepath.Join(remote, "cli", "servers"), clientStore); listed {
 		p.cliBinaries(remote, kept)
 	}
 	tunnel := filepath.Join(cfg.Home, config.VscodeServerDirname)
 	if cfg.TunnelEnabled() {
-		p.servers(tunnel)
+		p.servers(tunnel, clientStore)
 	} else {
 		p.empty(tunnel)
+	}
+	if releases := cfg.ServeWebDir(); releases != "" {
+		p.servers(releases, releaseStore)
 	}
 	return errors.Join(p.errs...)
 }
@@ -57,16 +81,16 @@ type pruner struct {
 	errs []error
 }
 
-// tree is one finished server tree and the time it last ran.
+// tree is one finished server tree and its recency.
 type tree struct {
-	name    string
-	lastRun time.Time
+	name   string
+	recent time.Time
 }
 
-// servers prunes one servers dir and returns the names of the trees it keeps, most recently run
-// first and the lru.json front last. listed is false when the dir could not be read, so what it
-// keeps is unknown; a missing dir keeps nothing.
-func (p *pruner) servers(dir string) (kept []string, listed bool) {
+// servers prunes one store of kind s and returns the names of the trees it keeps, most recent first
+// and the lru.json front last. listed is false when the dir could not be read, so what it keeps is
+// unknown; a missing dir keeps nothing.
+func (p *pruner) servers(dir string, s store) (kept []string, listed bool) {
 	entries, err := p.list(dir)
 	if err != nil {
 		return nil, false
@@ -78,12 +102,12 @@ func (p *pruner) servers(dir string) (kept []string, listed bool) {
 		}
 		name := e.Name()
 		if staged, staging := stagedTree(name); staging {
-			if treeName.MatchString(staged) {
+			if s.tree.MatchString(staged) {
 				p.remove(filepath.Join(dir, name))
 			}
 			continue
 		}
-		if !treeName.MatchString(name) {
+		if !s.tree.MatchString(name) {
 			continue
 		}
 		info, err := e.Info()
@@ -91,10 +115,10 @@ func (p *pruner) servers(dir string) (kept []string, listed bool) {
 			p.errs = append(p.errs, err)
 			continue
 		}
-		trees = append(trees, tree{name: name, lastRun: lastRun(filepath.Join(dir, name), info.ModTime())})
+		trees = append(trees, tree{name: name, recent: s.recency(filepath.Join(dir, name), info.ModTime())})
 	}
 	slices.SortFunc(trees, func(a, b tree) int {
-		return cmp.Or(b.lastRun.Compare(a.lastRun), cmp.Compare(a.name, b.name))
+		return cmp.Or(b.recent.Compare(a.recent), cmp.Compare(a.name, b.name))
 	})
 
 	for _, t := range trees[:min(keepRecent, len(trees))] {
