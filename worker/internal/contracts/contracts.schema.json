@@ -41,6 +41,10 @@
           "title": "Opens",
           "type": "string"
         },
+        "port": {
+          "title": "Port",
+          "type": "integer"
+        },
         "state": {
           "$ref": "#/$defs/EditorState"
         }
@@ -49,6 +53,21 @@
         "state"
       ],
       "title": "EditorStatus",
+      "type": "object"
+    },
+    "EditorToken": {
+      "additionalProperties": false,
+      "description": "`GET /capabilities/editor/token` \u2014 the environment's editor token, which the editor's gate\nchecks in the `X-Editor-Token` header.",
+      "properties": {
+        "token": {
+          "title": "Token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "title": "EditorToken",
       "type": "object"
     },
     "EnvActivity": {
@@ -392,6 +411,8 @@
         "path-outside-work",
         "not-a-file",
         "not-a-directory",
+        "editor-token-refused",
+        "editor-unreachable",
         "internal"
       ],
       "type": "string"

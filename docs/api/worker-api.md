@@ -71,7 +71,8 @@ never holds the env back and leaves this `ReadyzReport` shape and its `status` v
                   "url": "vscode://vscode-remote/ssh-remote+ubuntu@pvginkel-designassistant-a3efb1.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
                   "certificateNotAfter": "2026-06-23T18:25:10Z" },   // the delivered host certificate's expiry; null when none is in play
   "editor":     { "state": "running",        // starting | running | failed — see the editor capability below
-                  "opens": "/work/DesignAssistant/DesignAssistant.code-workspace" },   // present iff `state` is `running`
+                  "opens": "/work/DesignAssistant/DesignAssistant.code-workspace",     // present iff `state` is `running`
+                  "port": 44558 },                                                     // the gate's port; present iff `state` is `running`
   "sessions": [                               // the env's WHOLE session set, both kinds; key ABSENT when empty
     { "name": "claude", "title": "Reviewing the deploy chart", "state": "running",
       "mode": "interactive", "cwd": "/work/DesignAssistant",
@@ -235,7 +236,9 @@ wait doubling up to 30 seconds while it keeps failing and reset by a run whose s
 
 It listens on a Unix socket in the pod's worker-scratch folder, `/run/kubecoder/editor.sock`, with VS
 Code's own connection token off, and nothing of it listens on a TCP port; before each start the
-worker removes a socket file an earlier run left, which `serve-web` will not start over. It serves
+worker removes a socket file an earlier run left, which `serve-web` will not start over. The worker
+publishes it on the pod's address through [its gate](#the-editors-gate), which admits only the
+environment's editor token. It serves
 under the base path `/code/<envId>`. A frame that names no folder opens the env's launch folder,
 `/work/<cwd>` — or, where exactly one `.code-workspace` file sits at that folder's top level, that
 workspace: the rule the tunnel and Remote-SSH deep links share, applied at each start. The editor
@@ -243,15 +246,63 @@ starts with the server licence accepted and telemetry off, under the worker's ow
 tunnel's CLI does, and its server keeps its data in the env's `~/.vscode-server`. It downloads its
 server on the first request it gets, and nothing of the worker's sends it one.
 
-`/status`'s `editor` block is always present, and there is no route of its own:
+`/status`'s `editor` block is always present:
 ```jsonc
 { "state": "running",                                                  // starting | running | failed
-  "opens": "/work/DesignAssistant/DesignAssistant.code-workspace" }    // the folder or workspace file on disk; present iff `state` is `running`
+  "opens": "/work/DesignAssistant/DesignAssistant.code-workspace",     // the folder or workspace file on disk; present iff `state` is `running`
+  "port": 44558 }                                                      // the gate's port on the pod's address; present iff `state` is `running`
 ```
-`starting` holds from the editor's start until its socket accepts a connection — a connection closed
-with nothing sent, which starts no download — and `running` from then until it exits. `failed`
-follows every exit and every start that did not happen, and alternates with `starting` while the
-worker retries. Every transition pokes `status-changed`.
+Each start reads the environment's editor token, or makes it, then binds the gate, then starts the
+editor, and the gate closes once the editor has exited. `starting` holds from the editor's start
+until its socket accepts a connection — a connection closed with nothing sent, which starts no
+download — and `running` from then until it exits, so the gate is bound for as long as `running`
+holds. `failed` follows every exit and every start that did not happen — a token that cannot be read
+or written, or a gate port taken in the pod, starts no editor — and alternates with `starting` while
+the worker retries. Every transition pokes `status-changed`.
+
+### The editor's gate
+The gate listens on `44558`, beside the worker's own ports, on the **pod IP** — `http://<pod-ip>:44558`
+— and on none of the env's outside ways in: the env's LoadBalancer Service does not publish it. It is
+not surface ③: it serves no route of the worker's, and the control token means nothing to it.
+
+- **The check.** Every request, and every WebSocket's upgrade, carries the environment's editor token
+  in `X-Editor-Token`. Exactly one such header equal to the token is admitted; anything else — no
+  header, a wrong or empty value, two values, the token anywhere else — is refused before the editor
+  sees it, the upgrade included, with `401` `application/problem+json` of type `editor-token-refused`.
+  VS Code answers nothing in problem+json, so a caller tells the gate's refusal from any answer of the
+  editor's by its content type and `type`.
+- **What passes.** An admitted request reaches the editor without `X-Editor-Token` and otherwise as
+  sent: the method, the path and the query byte for byte (VS Code's `reconnectionToken` and the empty
+  `tkn=` its page appends among them), `Host`, the cookies, the body, and whatever `Forwarded` and
+  `X-Forwarded-*` headers the caller sent — the gate adds none of its own, since VS Code builds its
+  absolute addresses from `X-Forwarded-Host`, or else `Host`. The editor's answers come back as it
+  sent them, headers included — its `Content-Security-Policy: frame-ancestors 'self'`,
+  `X-Frame-Options: SAMEORIGIN` and `Set-Cookie`s among them. Either way the hop-by-hop headers
+  (`Connection`, `Keep-Alive`, `Transfer-Encoding` and the like) are the gate's own, set per
+  connection as any proxy sets them.
+- **WebSockets.** The upgrade passes and its `101` comes back with the editor's headers; the gate
+  holds the WebSocket for as long as either end keeps it. Nothing of the gate times out but the read
+  of a request's headers.
+- **An editor that does not answer.** A socket that refuses the gate's connection — the editor
+  starting, restarting or gone — is `502` `application/problem+json` of type `editor-unreachable`.
+- **No sign-in, no logging of the token.** The gate signs nobody in; the caller does that before a
+  request reaches it. Nothing of the token, nor of any value a caller sent in its header, is logged.
+
+### The editor token
+One per environment: 32 random bytes, hex-encoded, which the worker makes the first time the editor
+starts in the environment and keeps `0600` in the env's own CLI data folder,
+`~/.vscode-cli-data/kubecoder-editor-token` — never the shared home. A stop, a start, a restart and a
+new release keep it; a Reset empties the folder, and the next start makes a new one. It is on no
+command line and in no environment the editor gets.
+
+### `GET /capabilities/editor/token`
+`200` → the token, in the body alone:
+```jsonc
+{ "token": "9f2c4e7a1b3d5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4" }
+```
+It answers what the editor's supervisor last read or made. An editor that holds none — a start still
+ahead, or a token that cannot be written — answers `409 capability-unavailable`. Nothing of the token
+is logged.
 
 ---
 
@@ -861,13 +912,13 @@ malformed/empty body reads as `""` — a clear):
 ## Status-code summary
 | Code | When |
 |---|---|
-| `200` | read; tunnel state; sshd status; session list; session start op result; status snapshot; session log; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
+| `200` | read; tunnel state; sshd status; the editor token; session list; session start op result; status snapshot; session log; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
 | `202` | headless turn accepted (`…/messages`) — no body |
 | `204` | tunnel stopped; session ended; turn interrupted; env-name updated/cleared; sshd host identity accepted |
 | `400` | `validation-error` — a headless create whose `env` carries a `KUBECODER_`-prefixed NAME, or whose sandbox scope the worker refuses; a headless `response` stream whose `format` is neither `condensed` nor `raw` |
 | `401` | bad/absent per-env control token (every route except the two probes) |
 | `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops); unknown project `{verb}` or component |
-| `409` | capability not enabled (`capability-unavailable`), a boxed headless create on a pod without the sandbox profile among them; a headless send the session refuses ([Send a turn](#send-a-turn); `session-busy`) |
+| `409` | capability not enabled (`capability-unavailable`), an editor that holds no token among them, a boxed headless create on a pod without the sandbox profile among them; a headless send the session refuses ([Send a turn](#send-a-turn); `session-busy`) |
 | `503` | not ready (worker gating setup in progress) — on `/readyz` |
 | `500` | `internal` (incl. a malformed `.kubecoder/project.yaml` on the project route) |
 

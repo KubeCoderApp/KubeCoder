@@ -120,8 +120,10 @@ own slug catalog and the rules for writing a problem are in
 `not-found`, `environment-unreadable`, `validation-error`, `namespace-not-whitelisted`,
 `admission-blocked`, `conflict`, `name-conflict`, `worker-unreachable`,
 `github-unreachable`, `secret-catalog-unavailable`, `capability-unavailable`,
-`session-busy`, `file-too-large`, `path-outside-work`, `not-a-file`, `not-a-directory`, `internal` —
-the `ProblemType` enum, projected to Go with the rest of the closure.
+`session-busy`, `file-too-large`, `path-outside-work`, `not-a-file`, `not-a-directory`,
+`editor-token-refused`, `editor-unreachable`, `internal` — the `ProblemType` enum, projected to Go
+with the rest of the closure. The two `editor-` slugs are the worker's editor gate's, which is not
+surface ③ ([`worker-api.md`](worker-api.md#the-editors-gate)).
 Extension members are documented where each `type` is used.
 
 A `validation-error` carries an `errors` extension — the list of failing fields as

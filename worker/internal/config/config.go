@@ -69,6 +69,12 @@ const (
 	// the per-pod /run/kubecoder emptyDir, which no service sidecar, the image builder or samba
 	// mounts, and nothing of the editor listens on a TCP port.
 	DefaultEditorSocket = "/run/kubecoder/editor.sock"
+	// DefaultEditorGatePort is the port the web editor's gate listens on, on the pod's address: high
+	// and beside the worker's own (44555–44557), and in none of the env Service's ports.
+	DefaultEditorGatePort = 44558
+	// EditorTokenFilename is the environment's editor token, inside the per-pod CLI data dir beside
+	// `serve-web/`. The name is KubeCoder's, so it cannot collide with a file of the CLI's own.
+	EditorTokenFilename = "kubecoder-editor-token"
 )
 
 // Config is the fully-resolved runtime input: the mounted contract + the pod env bits.
@@ -118,6 +124,9 @@ type Config struct {
 	// to a single-literal-source const (DefaultEditorSocket); the capability reads THIS field so tests
 	// override it to a t.TempDir() path.
 	EditorSocket string
+	// EditorGatePort is the port the web editor's gate binds on the pod's address, defaulted in Load
+	// to DefaultEditorGatePort; tests set 0 for a port of the kernel's choosing.
+	EditorGatePort int
 }
 
 // ResolveLaunchCwd is the SINGLE cwd-normalization rule every resolution seam applies, per D091 —
@@ -167,6 +176,15 @@ func (c *Config) ServeWebDir() string {
 		return ""
 	}
 	return filepath.Join(c.VscodeDataDir, ServeWebDirname)
+}
+
+// EditorTokenPath is the environment's editor token file in the per-pod CLI data dir. Empty when the
+// CLI data dir is unset: the token is never kept in the shared home.
+func (c *Config) EditorTokenPath() string {
+	if c.VscodeDataDir == "" {
+		return ""
+	}
+	return filepath.Join(c.VscodeDataDir, EditorTokenFilename)
 }
 
 // VscodeRemoteDir is the VS Code Remote server's own per-env data dir on the home tier
@@ -261,6 +279,7 @@ func Load(environ map[string]string) (*Config, error) {
 		ManagedClaudeMdDir: DefaultManagedClaudeMdDir,
 		SshdDir:            DefaultSshdDir,
 		EditorSocket:       DefaultEditorSocket,
+		EditorGatePort:     DefaultEditorGatePort,
 	}, nil
 }
 

@@ -2,10 +2,13 @@ package capability
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -52,11 +55,34 @@ const (
 	standInHangs
 )
 
+// serveWebCookies are the two cookies `code serve-web` 1.151.0 set on every answer through its socket,
+// a WebSocket's 101 included, with its own connection token off.
+var serveWebCookies = []string{
+	"vscode-secret-key-path=/code/probe/_vscode-cli/mint-key; SameSite=Strict; Path=/",
+	"vscode-cli-secret-half=9oTWMP2F1YRiaAB6XPdqZ6-OEIE5UqJoD9MVhaNUAeY=; SameSite=Strict; HttpOnly; Max-Age=2592000; Path=/",
+}
+
+// standInPage is the body of the stand-in's page.
+const standInPage = "<!DOCTYPE html><html><head><title>Visual Studio Code</title></head></html>\n"
+
+// seenRequest is one request as it reached the stand-in.
+type seenRequest struct {
+	method     string
+	requestURI string
+	host       string
+	header     http.Header
+	body       string
+}
+
 // standInEditor stands in for `code serve-web` behind the editor's spawn seam, shaped from the real
 // one probed in the dev container (code 1.151.0): it prints the licence banner, refuses to listen over
 // a socket file an earlier run left and exits with serve-web's own line, and otherwise listens on the
-// socket from its start and leaves the file behind when it exits. Every connection it accepts is read
-// until the caller closes it, so a test sees what the supervisor sent the editor.
+// socket from its start and leaves the file behind when it exits. It serves HTTP and WebSockets on the
+// socket as serve-web answered a page load and two upgrades through it: the two cookies, VS Code's
+// framing headers and a policy naming the address it builds from X-Forwarded-Host, or else Host, on a
+// page; a 101 carrying the same cookies and framing headers on an upgrade, after which it echoes what
+// it is sent. It counts the bytes each connection brings, so a test sees what the supervisor sent the
+// editor, and records every request it answers.
 type standInEditor struct {
 	args, env []string
 
@@ -74,6 +100,8 @@ type standInEditor struct {
 	closed   int
 	received int
 	reaps    int
+	conns    []net.Conn
+	requests []seenRequest
 }
 
 func startStandIn(mode standInMode, socket string, args, env []string) *standInEditor {
@@ -120,25 +148,106 @@ func startStandIn(mode standInMode, socket string, args, env []string) *standInE
 	return p
 }
 
-// serve accepts connections until the listener closes, counting the bytes each carries.
+// serve answers HTTP on the socket until the listener closes.
 func (p *standInEditor) serve(ln *net.UnixListener) {
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		p.mu.Lock()
-		p.accepted++
-		p.mu.Unlock()
-		go func() {
-			n, _ := io.Copy(io.Discard, conn)
-			_ = conn.Close()
-			p.mu.Lock()
-			p.received += int(n)
-			p.closed++
-			p.mu.Unlock()
-		}()
+	_ = http.Serve(&countingListener{Listener: ln, p: p}, http.HandlerFunc(p.answer))
+}
+
+// countingListener counts what every connection the stand-in accepts brings and when it closes.
+type countingListener struct {
+	net.Listener
+	p *standInEditor
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
 	}
+	l.p.mu.Lock()
+	l.p.accepted++
+	l.p.conns = append(l.p.conns, conn)
+	l.p.mu.Unlock()
+	return &countedConn{Conn: conn, p: l.p}, nil
+}
+
+type countedConn struct {
+	net.Conn
+	p    *standInEditor
+	once sync.Once
+}
+
+func (c *countedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.p.mu.Lock()
+	c.p.received += n
+	c.p.mu.Unlock()
+	return n, err
+}
+
+func (c *countedConn) Close() error {
+	c.once.Do(func() {
+		c.p.mu.Lock()
+		c.p.closed++
+		c.p.mu.Unlock()
+	})
+	return c.Conn.Close()
+}
+
+// answer answers one request as serve-web answered it through its socket.
+func (p *standInEditor) answer(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	p.mu.Lock()
+	p.requests = append(p.requests, seenRequest{
+		method: r.Method, requestURI: r.RequestURI, host: r.Host, header: r.Header.Clone(), body: string(body),
+	})
+	p.mu.Unlock()
+	h := w.Header()
+	for _, cookie := range serveWebCookies {
+		h.Add("Set-Cookie", cookie)
+	}
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		h.Add("Content-Security-Policy", "frame-ancestors 'self'")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		p.upgrade(w, r)
+		return
+	}
+	host := r.Header.Get("X-Forwarded-Host")
+	if host == "" {
+		host = r.Host
+	}
+	h.Add("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-eval' http://"+host+"; connect-src 'self' ws: wss: https:;")
+	h.Add("Content-Security-Policy", "frame-ancestors 'self'")
+	h.Set("X-Frame-Options", "SAMEORIGIN")
+	h.Set("Content-Type", "text/html")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, standInPage)
+}
+
+// upgrade switches to a WebSocket and echoes what it is sent until either end closes. The bytes
+// after the 101 are passed as they are: the gate frames nothing, so neither does the stand-in.
+func (p *standInEditor) upgrade(w http.ResponseWriter, r *http.Request) {
+	conn, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	accept := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	_, _ = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n",
+		base64.StdEncoding.EncodeToString(accept[:]))
+	_ = w.Header().Write(rw)
+	_, _ = rw.WriteString("\r\n")
+	if rw.Flush() != nil {
+		return
+	}
+	_, _ = io.Copy(conn, rw.Reader)
+}
+
+// seen returns the requests the stand-in has answered.
+func (p *standInEditor) seen() []seenRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]seenRequest(nil), p.requests...)
 }
 
 func (p *standInEditor) Output() io.Reader     { return p.out }
@@ -151,13 +260,16 @@ func (p *standInEditor) Reap() {
 
 func (p *standInEditor) say(line string) { _, _ = io.WriteString(p.w, line+"\n") }
 
-// exit ends the stand-in: its socket stops listening (the file stays), its output closes and it
-// reads as exited. Idempotent.
+// exit ends the stand-in: its socket stops listening (the file stays), every connection it holds
+// closes, its output closes and it reads as exited. Idempotent.
 func (p *standInEditor) exit() {
 	p.once.Do(func() {
 		p.mu.Lock()
 		if p.ln != nil {
 			_ = p.ln.Close()
+		}
+		for _, conn := range p.conns {
+			_ = conn.Close()
 		}
 		close(p.done)
 		p.mu.Unlock()
@@ -173,8 +285,9 @@ func (p *standInEditor) counts() (accepted, closed, received, reaps int) {
 
 // -- harness --
 
-// newTestEditor builds an Editor over a t.TempDir() work root and socket, with no real sleeps and a
-// short probe interval. Its launch folder is <work root>/proj.
+// newTestEditor builds an Editor over a t.TempDir() work root, CLI data folder and socket, with its
+// gate on a port of the kernel's choosing, no real sleeps and a short probe interval. Its launch
+// folder is <work root>/proj.
 func newTestEditor(t *testing.T) *Editor {
 	t.Helper()
 	root := t.TempDir()
@@ -183,10 +296,13 @@ func newTestEditor(t *testing.T) *Editor {
 		Home:       filepath.Join(root, "home"),
 		VscodeData: filepath.Join(root, "home", ".vscode-cli-data"),
 	})
-	if err := os.MkdirAll(cfg.LaunchCwd(), 0o755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{cfg.LaunchCwd(), cfg.VscodeDataDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cfg.EditorSocket = filepath.Join(root, "editor.sock")
+	cfg.EditorGatePort = 0
 	e := NewEditor(cfg)
 	e.sleep = func(ctx context.Context, _ time.Duration) bool { return ctx.Err() == nil }
 	e.probeInterval = time.Millisecond
@@ -425,8 +541,11 @@ func TestEditorStartsWithTheTunnelsEnvironment(t *testing.T) {
 
 func TestEditorIsStartingBeforeItsFirstStart(t *testing.T) {
 	e := NewEditor(internaltest.MakeConfig(internaltest.SettingsOpts{}))
-	if got := e.Status(); got.State != contracts.EditorStateStarting || got.Opens != nil {
-		t.Errorf("status = %+v, want starting with no opens", got)
+	if got := e.Status(); got.State != contracts.EditorStateStarting || got.Opens != nil || got.Port != nil {
+		t.Errorf("status = %+v, want starting with no opens and no port", got)
+	}
+	if token, ok := e.Token(); ok {
+		t.Errorf("token = %q before the first start, want none", token)
 	}
 }
 
@@ -449,8 +568,8 @@ func TestEditorRunsOnceItsSocketAcceptsAConnection(t *testing.T) {
 	if len(got) != 2 || got[0].State != contracts.EditorStateStarting || got[1].State != contracts.EditorStateRunning {
 		t.Fatalf("poked states = %+v, want starting then running", got)
 	}
-	if got[0].Opens != nil {
-		t.Errorf("a starting editor reports opens %q", *got[0].Opens)
+	if got[0].Opens != nil || got[0].Port != nil {
+		t.Errorf("a starting editor reports opens or a port: %+v", got[0])
 	}
 
 	// The check behind `running` is a connection closed with nothing sent: any HTTP request starts
@@ -498,8 +617,8 @@ func TestEditorExitReadsFailedAndItsLeftoversAreReaped(t *testing.T) {
 
 	p.exit()
 	status := waitForEditorState(t, e, contracts.EditorStateFailed)
-	if status.Opens != nil {
-		t.Errorf("a failed editor reports opens %q", *status.Opens)
+	if status.Opens != nil || status.Port != nil {
+		t.Errorf("a failed editor reports opens or a port: %+v", status)
 	}
 	if _, _, _, reaps := p.counts(); reaps != 1 {
 		t.Errorf("reaps = %d, want 1 once the editor exited", reaps)
@@ -746,5 +865,233 @@ func TestEditorReapOfAnEmptyGroupReturnsAtOnce(t *testing.T) {
 	p.Reap()
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("reap took %v with nothing left in the group", took)
+	}
+}
+
+// -- the gate --
+
+// gateGet sends one request through the editor's published gate with the given token.
+func gateGet(t *testing.T, port int, token string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/code/ns-proj-abc123/", port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(EditorTokenHeader, token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, res.Body)
+	res.Body.Close()
+	return res
+}
+
+// A running editor is published on its gate's port, which `/status` names; once the editor exits the
+// gate is closed with it, and the editor reads failed.
+func TestEditorPublishesItsGateWhileItRuns(t *testing.T) {
+	e := newTestEditor(t)
+	recordSleeps(e, 1)
+	procs, release := scriptedEditors(e, func(int) standInMode { return standInServes })
+	superviseEditor(t, e, release)
+	p := nextStandIn(t, procs)
+
+	status := waitForEditorState(t, e, contracts.EditorStateRunning)
+	if status.Port == nil || *status.Port == 0 {
+		t.Fatalf("a running editor reports port %v, want its gate's", status.Port)
+	}
+	port := *status.Port
+	token, ok := e.Token()
+	if !ok {
+		t.Fatal("a running editor has no token")
+	}
+	if res := gateGet(t, port, token); res.StatusCode != http.StatusOK {
+		t.Errorf("through the gate with the token: %d, want the editor's 200", res.StatusCode)
+	}
+	if res := gateGet(t, port, "wrong"); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("through the gate with a wrong token: %d, want 401", res.StatusCode)
+	}
+	seen := p.seen()
+	if len(seen) != 1 {
+		t.Fatalf("the editor saw %d requests, want the admitted one", len(seen))
+	}
+	if _, ok := seen[0].header[EditorTokenHeader]; ok {
+		t.Errorf("the editor saw %s", EditorTokenHeader)
+	}
+
+	p.exit()
+	waitForEditorState(t, e, contracts.EditorStateFailed)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			break
+		}
+		_ = conn.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("the gate still listens after the editor exited")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A token that cannot be written leaves the editor unpublished and unstarted, reading failed, and
+// retried on the backoff.
+func TestEditorWhoseTokenCannotBeWrittenReadsFailedAndStartsNothing(t *testing.T) {
+	e := newTestEditor(t)
+	file := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.VscodeDataDir = filepath.Join(file, ".vscode-cli-data")
+	sleeps := recordSleeps(e, 3)
+	var spawns, binds int
+	var mu sync.Mutex
+	e.spawn = func([]string, []string) (editorProc, error) {
+		mu.Lock()
+		spawns++
+		mu.Unlock()
+		return nil, errors.New("not reached")
+	}
+	listen := e.listen
+	e.listen = func() (net.Listener, error) {
+		mu.Lock()
+		binds++
+		mu.Unlock()
+		return listen()
+	}
+	superviseEditor(t, e, func() {})
+
+	waitForSleeps(t, sleeps, 3)
+	if got := e.Status(); got.State != contracts.EditorStateFailed {
+		t.Errorf("state = %q, want failed", got.State)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if spawns != 0 || binds != 0 {
+		t.Errorf("spawns %d, gate binds %d without a token, want none", spawns, binds)
+	}
+	if token, ok := e.Token(); ok {
+		t.Errorf("token = %q, want none", token)
+	}
+}
+
+// A port taken in the pod leaves the editor unstarted and reading failed; once the port is free the
+// next start publishes it there.
+func TestEditorWhoseGatePortIsTakenReadsFailedUntilItIsFree(t *testing.T) {
+	e := newTestEditor(t)
+	taken, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = taken.Close() })
+	e.cfg.EditorGatePort = taken.Addr().(*net.TCPAddr).Port
+	states := recordStates(e)
+	var spawnsWhileTaken int
+	procs, release := scriptedEditors(e, func(int) standInMode { return standInServes })
+	spawn := e.spawn
+	freed := make(chan struct{})
+	e.spawn = func(a, env []string) (editorProc, error) {
+		select {
+		case <-freed:
+		default:
+			spawnsWhileTaken++
+		}
+		return spawn(a, env)
+	}
+	var once sync.Once
+	e.sleep = func(ctx context.Context, _ time.Duration) bool {
+		once.Do(func() {
+			_ = taken.Close()
+			close(freed)
+		})
+		return ctx.Err() == nil
+	}
+	superviseEditor(t, e, release)
+
+	nextStandIn(t, procs)
+	status := waitForEditorState(t, e, contracts.EditorStateRunning)
+	if spawnsWhileTaken != 0 {
+		t.Errorf("the editor started %d times while its port was taken", spawnsWhileTaken)
+	}
+	if got := states(); len(got) < 1 || got[0].State != contracts.EditorStateFailed {
+		t.Errorf("poked states = %+v, want failed first", got)
+	}
+	if status.Port == nil || *status.Port != e.cfg.EditorGatePort {
+		t.Errorf("port = %v, want %d", status.Port, e.cfg.EditorGatePort)
+	}
+}
+
+// The token is made at the editor's first start in the environment, in its own CLI data folder, and
+// every later start — the editor's own restart or a new pod's — reads the same one.
+func TestEditorTokenIsKeptAcrossRestartsAndPods(t *testing.T) {
+	e := newTestEditor(t)
+	recordSleeps(e, 2)
+	procs, release := scriptedEditors(e, func(int) standInMode { return standInServes })
+	stop := superviseEditor(t, e, release)
+	up := nextStandIn(t, procs)
+	waitForEditorState(t, e, contracts.EditorStateRunning)
+	first, _ := e.Token()
+	onDisk, err := os.ReadFile(e.cfg.EditorTokenPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(onDisk) != first || filepath.Dir(e.cfg.EditorTokenPath()) != e.cfg.VscodeDataDir {
+		t.Errorf("token = %q, its file %s holds %q", first, e.cfg.EditorTokenPath(), onDisk)
+	}
+
+	up.exit()
+	nextStandIn(t, procs)
+	waitForEditorState(t, e, contracts.EditorStateRunning)
+	if token, _ := e.Token(); token != first {
+		t.Errorf("token after the editor's restart = %q, want %q", token, first)
+	}
+	stop()
+
+	pod := NewEditor(e.cfg)
+	pod.sleep = e.sleep
+	pod.probeInterval = time.Millisecond
+	_, podRelease := scriptedEditors(pod, func(int) standInMode { return standInServes })
+	superviseEditor(t, pod, podRelease)
+	waitForEditorState(t, pod, contracts.EditorStateRunning)
+	if token, _ := pod.Token(); token != first {
+		t.Errorf("token in a new pod = %q, want %q", token, first)
+	}
+}
+
+// The pod shares one process namespace, so the token is on no command line and in no environment the
+// editor gets: the editor never holds it.
+func TestEditorTokenIsOnNoCommandLine(t *testing.T) {
+	e := newTestEditor(t)
+	procs, release := scriptedEditors(e, func(int) standInMode { return standInServes })
+	superviseEditor(t, e, release)
+	p := nextStandIn(t, procs)
+	waitForEditorState(t, e, contracts.EditorStateRunning)
+	token, _ := e.Token()
+	for _, arg := range append(append([]string(nil), p.args...), p.env...) {
+		if strings.Contains(arg, token) {
+			t.Errorf("the editor's start carries the token: %q", arg)
+		}
+	}
+}
+
+// Nothing of the token is logged across the editor's start, an admitted request and a refused one.
+func TestEditorSupervisionLogsNothingOfTheToken(t *testing.T) {
+	logs := captureEditorLogs(t)
+	e := newTestEditor(t)
+	procs, release := scriptedEditors(e, func(int) standInMode { return standInServes })
+	superviseEditor(t, e, release)
+	nextStandIn(t, procs)
+	status := waitForEditorState(t, e, contracts.EditorStateRunning)
+	token, _ := e.Token()
+	gateGet(t, *status.Port, token)
+	gateGet(t, *status.Port, "wrong")
+
+	out := logs.String()
+	if strings.Contains(out, token) {
+		t.Errorf("the log carries the token:\n%s", out)
+	}
+	if !strings.Contains(out, "made the editor's token") || !strings.Contains(out, "the editor's gate is serving") {
+		t.Errorf("the log is missing the token's making or the gate's start:\n%s", out)
 	}
 }

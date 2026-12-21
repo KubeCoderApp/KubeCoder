@@ -36,6 +36,10 @@ class ProblemType(StrEnum):
     path_outside_work = "path-outside-work"
     not_a_file = "not-a-file"
     not_a_directory = "not-a-directory"
+    # The editor's gate (worker-api.md, *Capability: editor*): a request without the environment's
+    # editor token, and an editor whose socket does not answer.
+    editor_token_refused = "editor-token-refused"
+    editor_unreachable = "editor-unreachable"
     internal = "internal"
 
 

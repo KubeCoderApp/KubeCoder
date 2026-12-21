@@ -7,6 +7,7 @@
   { "method": "GET", "path": "/capabilities/sshd", "status": 200 },
   { "method": "PUT", "path": "/capabilities/sshd/host-identity", "status": 204,
     "body": { "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n", "certificate": null } },
+  { "method": "GET", "path": "/capabilities/editor/token", "status": 200 },
   { "method": "GET", "path": "/sessions", "status": 200 },
   { "method": "POST", "path": "/sessions", "status": 200 },
   { "method": "GET", "path": "/sessions/{name}", "status": 200 },

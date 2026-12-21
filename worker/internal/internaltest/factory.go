@@ -155,6 +155,7 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		ManagedClaudeMdDir: managedClaudeMdDir,
 		SshdDir:            sshdDir,
 		EditorSocket:       config.DefaultEditorSocket,
+		EditorGatePort:     config.DefaultEditorGatePort,
 	}
 }
 
@@ -191,12 +192,15 @@ func (f *FakeSshd) SetHostIdentity(id contracts.SshdHostIdentity) error {
 	return f.IdentityErr
 }
 
-// FakeEditor is a scripted Editor capability: Status returns Report.
+// FakeEditor is a scripted Editor capability: Status returns Report, and Token returns EditorToken,
+// held when it is non-empty.
 type FakeEditor struct {
-	Report contracts.EditorStatus
+	Report      contracts.EditorStatus
+	EditorToken string
 }
 
 func (f *FakeEditor) Status() contracts.EditorStatus { return f.Report }
+func (f *FakeEditor) Token() (string, bool)          { return f.EditorToken, f.EditorToken != "" }
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
 // ListReport; ListLocal returns ListLocalReport (the localhost list, most-recently-active first); Status
@@ -689,8 +693,9 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	// Default the sshd capability so every route/status call site is drivable; a test that inspects
 	// the pushes or scripts a rejection injects its own FakeSshd.
 	rt.Sshd = &FakeSshd{IsEnabled: opts.Sshd, Report: contracts.SshdStatus{State: contracts.SshdStateDisabled}}
-	// Default the web editor so /status is drivable; a test that scripts it injects its own FakeEditor.
-	rt.Editor = &FakeEditor{Report: contracts.EditorStatus{State: contracts.EditorStateStarting}}
+	// Default the web editor so /status and the editor's token route are drivable; a test that
+	// scripts it injects its own FakeEditor.
+	rt.Editor = &FakeEditor{Report: contracts.EditorStatus{State: contracts.EditorStateStarting}, EditorToken: "editor-token"}
 	// Default the environment's use so /status is drivable; a test that scripts it injects its own.
 	rt.EnvUse = &FakeEnvUse{}
 	return rt

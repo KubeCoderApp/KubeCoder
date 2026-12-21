@@ -154,6 +154,7 @@ from .setup_status import SetupStatus, SetupStep, SetupStepStatus
 from .worker_api import (
     EditorState,
     EditorStatus,
+    EditorToken,
     EnvActivity,
     ReadyStep,
     ReadyzReport,
@@ -327,6 +328,7 @@ __all__ = [
     # worker_api
     "EditorState",
     "EditorStatus",
+    "EditorToken",
     "EnvActivity",
     "ReadyStep",
     "ReadyzReport",

@@ -94,6 +94,15 @@ class EditorStatus(CamelModel):
     # the folder on disk the editor opens for a frame that names none, or the one
     # `.code-workspace` file at that folder's top level; present iff `state` is `running`
     opens: str | None = None
+    # the port the editor's gate listens on, on the pod's address; present iff `state` is `running`
+    port: int | None = None
+
+
+class EditorToken(CamelModel):
+    """`GET /capabilities/editor/token` — the environment's editor token, which the editor's gate
+    checks in the `X-Editor-Token` header."""
+
+    token: str
 
 
 class StepStatus(StrEnum):

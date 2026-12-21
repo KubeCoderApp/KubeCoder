@@ -117,6 +117,23 @@ func New(rt *runtime.Runtime) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
+	// The environment's editor token, which the editor's gate checks: the controller reads it here
+	// for the one caller its own route serves. The token rides the body alone and nothing logs it. An
+	// editor whose supervisor has not read or made it — none yet, or one that cannot be written —
+	// answers 409.
+	mux.HandleFunc("GET /capabilities/editor/token", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
+		editorToken, ok := rt.Editor.Token()
+		if !ok {
+			problem.Write(w, problem.New(
+				http.StatusConflict,
+				contracts.ProblemTypeCapabilityUnavailable,
+				"the editor has no token",
+			))
+			return
+		}
+		writeJSON(w, http.StatusOK, contracts.EditorToken{Token: editorToken})
+	}))
+
 	// The UNIFIED cross-kind list (slice 075): both the tmux and the headless sessions, each entry
 	// carrying its `mode`. It goes through the Drive coordinator (which merges the two kinds) rather
 	// than rt.Sessions.List (interactive-only).

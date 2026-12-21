@@ -46,6 +46,7 @@ from kubecoder_contracts import (
     CreateEnvironmentRequest,
     EditorState,
     EditorStatus,
+    EditorToken,
     EnrollClientRequest,
     EnvActivity,
     Environment,
@@ -120,6 +121,7 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     TunnelStatus,
     SshdStatus,
     SshdHostIdentity,
+    EditorToken,
     WorkerStatus,
     WorkerEnvConfig,
     Problem,
@@ -230,7 +232,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     "EditorStatus": EditorStatus(
         state=EditorState.running,
         opens="/work/DesignAssistant/DesignAssistant.code-workspace",
+        port=44558,
     ),
+    "EditorToken": EditorToken(token="9f2c4e7a1b3d5f60718293a4b5c6d7e8"),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
@@ -249,6 +253,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         editor=EditorStatus(
             state=EditorState.running,
             opens="/work/DesignAssistant/DesignAssistant.code-workspace",
+            port=44558,
         ),
         setup=SetupStatus(
             overall=SetupStepStatus.succeeded,
@@ -566,8 +571,9 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     ),
     # Required-only: `inUse` is required, so its `false` stays on the wire.
     "EnvActivity": EnvActivity(in_use=False),
-    # Required-only: the `starting` slug, `opens` absent (omitted).
+    # Required-only: the `starting` slug, `opens` and `port` absent (omitted).
     "EditorStatus": EditorStatus(state=EditorState.starting),
+    "EditorToken": EditorToken(token="9f2c4e7a1b3d5f60718293a4b5c6d7e8"),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",

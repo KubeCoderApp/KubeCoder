@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     DeclaredRepo,
     EditorState,
     EditorStatus,
+    EditorToken,
     Endpoints,
     EnvActivity,
     Environment,
@@ -2668,6 +2669,7 @@ def _sample_worker_status(
         editor=EditorStatus(
             state=EditorState.running,
             opens="/work/DesignAssistant/DesignAssistant.code-workspace",
+            port=44558,
         ),
         setup=setup,
         setup_final=setup_final,
@@ -2793,23 +2795,34 @@ def test_editor_state_vocabulary_is_closed() -> None:
 
 
 def test_worker_status_editor_is_required_and_round_trips() -> None:
-    # `/status` always carries the editor's entry, and `opens` is a present null while
-    # the editor is not running. A payload omitting the entry is rejected.
+    # `/status` always carries the editor's entry, and `opens` and the gate's `port` are present
+    # nulls while the editor is not running. A payload omitting the entry is rejected.
     status = _sample_worker_status()
     wire = status.model_dump(by_alias=True, mode="json")
     assert wire["editor"] == {
         "state": "running",
         "opens": "/work/DesignAssistant/DesignAssistant.code-workspace",
+        "port": 44558,
     }
     assert WorkerStatus.model_validate(wire) == status
     assert EditorStatus(state=EditorState.starting).model_dump(by_alias=True) == {
         "state": "starting",
         "opens": None,
+        "port": None,
     }
 
     del wire["editor"]
     with pytest.raises(ValidationError):
         WorkerStatus.model_validate(wire)
+
+
+def test_editor_token_round_trips_and_is_required() -> None:
+    # The token route's body is the token alone; a body without it is rejected.
+    token = EditorToken(token="9f2c4e7a1b3d5f60")
+    assert token.model_dump(by_alias=True) == {"token": "9f2c4e7a1b3d5f60"}
+    assert EditorToken.model_validate({"token": "9f2c4e7a1b3d5f60"}) == token
+    with pytest.raises(ValidationError):
+        EditorToken.model_validate({})
 
 
 def test_sshd_status_certificate_absent_is_a_present_null() -> None:
@@ -3981,6 +3994,8 @@ def test_problem_type_closure_is_additive() -> None:
         "path-outside-work",
         "not-a-file",
         "not-a-directory",
+        "editor-token-refused",
+        "editor-unreachable",
         "internal",
     ]
 

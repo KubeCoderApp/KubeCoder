@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,19 +56,25 @@ type editorProc interface {
 
 // Editor is the environment's web editor, `code serve-web`, which the worker runs from the pod's
 // start in every environment and supervises for the pod's life, restarting it on exit. It listens on
-// a Unix socket with VS Code's own connection token off, and never on a TCP port. It is not a setup
-// step and never gates /readyz.
+// a Unix socket with VS Code's own connection token off, and never on a TCP port: the worker publishes
+// it on the pod's address through its gate (newEditorGate), which admits only the environment's
+// editor token. It is not a setup step and never gates /readyz.
 //
-// The supervisor sends the editor no HTTP request: any request to a fresh `serve-web` starts the
-// server's download, so `running` means its socket accepted a connection, which downloads nothing.
+// Each run reads the token, or makes it, then binds the gate, then starts the editor, and closes the
+// gate once the editor has exited, so `running` holds only while both stand. The supervisor sends the
+// editor no HTTP request: any request to a fresh `serve-web` starts the server's download, so
+// `running` means its socket accepted a connection, which downloads nothing.
 type Editor struct {
 	cfg *config.Config
 
 	mu     sync.Mutex
 	status contracts.EditorStatus
+	// token is the environment's editor token as the last run read or made it; empty until then.
+	token string
 
 	// seams (overridable in tests)
 	spawn         func(args, env []string) (editorProc, error)
+	listen        func() (net.Listener, error)
 	sleep         func(ctx context.Context, d time.Duration) bool
 	probeInterval time.Duration
 
@@ -86,6 +94,7 @@ func NewEditor(cfg *config.Config) *Editor {
 		statusSignal:  func() {},
 	}
 	e.spawn = e.osSpawn
+	e.listen = e.listenGate
 	return e
 }
 
@@ -100,6 +109,13 @@ func (e *Editor) Status() contracts.EditorStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.status
+}
+
+// Token returns the environment's editor token, false until a run has read or made it.
+func (e *Editor) Token() (string, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.token, e.token != ""
 }
 
 func (e *Editor) set(status contracts.EditorStatus) {
@@ -136,10 +152,37 @@ func (e *Editor) Run(ctx context.Context) {
 	}
 }
 
-// runOnce runs one editor to completion, reporting whether its socket ever answered — the signal
-// that resets the restart backoff.
+// runOnce runs one editor to completion behind its gate, reporting whether its socket ever answered
+// — the signal that resets the restart backoff. A token that cannot be read or made, or a gate that
+// cannot bind, starts no editor.
 func (e *Editor) runOnce(ctx context.Context) (bool, error) {
+	token, err := ensureEditorToken(e.cfg.EditorTokenPath())
+	if err != nil {
+		return false, fmt.Errorf("the editor's token: %w", err)
+	}
+	e.mu.Lock()
+	e.token = token
+	e.mu.Unlock()
+
 	socket := e.cfg.EditorSocket
+	ln, err := e.listen()
+	if err != nil {
+		return false, fmt.Errorf("the editor's gate: %w", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	gate := newEditorGateServer(token, socket, editorGateHeaderTimeout)
+	go func() {
+		if err := gate.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("the editor's gate stopped serving", "error", err)
+		}
+	}()
+	// Close the listener here too, not only through Serve, so the port is free before the next run
+	// binds it.
+	defer func() {
+		_ = gate.Close()
+		_ = ln.Close()
+	}()
+
 	// `serve-web` will not listen over a socket file an earlier run left, even with nothing holding
 	// it, and the folder outlives both the editor's exits and a restart of the dev container.
 	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -156,7 +199,8 @@ func (e *Editor) runOnce(ctx context.Context) (bool, error) {
 
 	reachedRunning := e.awaitAnswer(ctx, proc, socket)
 	if reachedRunning {
-		e.set(contracts.EditorStatus{State: contracts.EditorStateRunning, Opens: &opens})
+		slog.Info("the editor's gate is serving", "port", port)
+		e.set(contracts.EditorStatus{State: contracts.EditorStateRunning, Opens: &opens, Port: &port})
 	}
 	<-proc.Done()
 	proc.Reap()
@@ -250,6 +294,11 @@ func (p *osEditorProc) Reap() {
 		time.Sleep(100 * time.Millisecond)
 	}
 	_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+}
+
+// listenGate binds the gate's port on every address of the pod.
+func (e *Editor) listenGate() (net.Listener, error) {
+	return net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", e.cfg.EditorGatePort))
 }
 
 func (e *Editor) osSpawn(args, env []string) (editorProc, error) {

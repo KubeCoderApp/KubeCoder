@@ -39,10 +39,13 @@ type Sshd interface {
 	SetHostIdentity(contracts.SshdHostIdentity) error
 }
 
-// Editor is the web editor's surface: its read-only status. Like sshd it has no start/stop pair —
-// the worker runs it in every environment for the pod's life.
+// Editor is the web editor's surface: its read-only status and the environment's editor token its
+// gate checks. Like sshd it has no start/stop pair — the worker runs it in every environment for the
+// pod's life.
 type Editor interface {
 	Status() contracts.EditorStatus
+	// Token is the editor token the supervisor last read or made; false until it has one.
+	Token() (string, bool)
 }
 
 // Notifier is the notification-hub surface: the single seam shared by the MCP tool handlers

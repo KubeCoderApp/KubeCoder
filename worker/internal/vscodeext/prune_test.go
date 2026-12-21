@@ -398,9 +398,9 @@ func TestPruneKeepsTheEditorsTwoNewestReleasesAndItsListFront(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(releases, "lru.json"), lruOf(commit("1"), commit("2"), commit("4"), commit("3")))
 	beside := map[string]string{
-		"serve-web-key-half": "half",
-		"editor-token":       "token",
-		"code_tunnel.json":   `{"name":"ns-proj-abc123"}`,
+		"serve-web-key-half":       "half",
+		config.EditorTokenFilename: "token",
+		"code_tunnel.json":         `{"name":"ns-proj-abc123"}`,
 	}
 	for name, content := range beside {
 		writeFile(t, filepath.Join(cfg.VscodeDataDir, name), content)

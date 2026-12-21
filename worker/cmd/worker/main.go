@@ -329,8 +329,9 @@ func run() error {
 	sshd := capability.NewSshd(cfg)
 	sshd.SetStatusSignal(sig)
 	rt.Sshd = sshd
-	// The web editor: `code serve-web` on a Unix socket, supervised for the pod's life in
-	// every environment. Hoisted into a local for sshd's reason.
+	// The web editor: `code serve-web` on a Unix socket, published on the pod's address behind its
+	// token gate and supervised with it for the pod's life in every environment. Hoisted into a local
+	// for sshd's reason.
 	editor := capability.NewEditor(cfg)
 	editor.SetStatusSignal(sig)
 	rt.Editor = editor

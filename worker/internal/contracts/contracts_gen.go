@@ -37,8 +37,19 @@ type EditorStatus struct {
 	// Opens corresponds to the JSON schema field "opens".
 	Opens *string `json:"opens,omitempty"`
 
+	// Port corresponds to the JSON schema field "port".
+	Port *int `json:"port,omitempty"`
+
 	// State corresponds to the JSON schema field "state".
 	State EditorState `json:"state"`
+}
+
+// `GET /capabilities/editor/token` — the environment's editor token, which the
+// editor's gate
+// checks in the `X-Editor-Token` header.
+type EditorToken struct {
+	// Token corresponds to the JSON schema field "token".
+	Token string `json:"token"`
 }
 
 // The environment's use as the worker sees it (slice 243).
@@ -360,6 +371,8 @@ type ProblemType string
 const ProblemTypeAdmissionBlocked ProblemType = "admission-blocked"
 const ProblemTypeCapabilityUnavailable ProblemType = "capability-unavailable"
 const ProblemTypeConflict ProblemType = "conflict"
+const ProblemTypeEditorTokenRefused ProblemType = "editor-token-refused"
+const ProblemTypeEditorUnreachable ProblemType = "editor-unreachable"
 const ProblemTypeEnvironmentUnreadable ProblemType = "environment-unreadable"
 const ProblemTypeFileTooLarge ProblemType = "file-too-large"
 const ProblemTypeForbidden ProblemType = "forbidden"

@@ -1,8 +1,10 @@
 package server_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -671,16 +673,17 @@ func TestPostSessions_WithoutInitialPrompt_StartsUnseeded(t *testing.T) {
 }
 
 // /status carries the web editor's entry exactly as the editor reports it — always present, and
-// `opens` on the wire while it runs and absent while it does not.
+// `opens` and the gate's `port` on the wire while it runs and absent while it does not.
 func TestStatusCarriesTheEditor(t *testing.T) {
 	opens := "/work/proj/proj.code-workspace"
+	port := 44558
 	for _, tc := range []struct {
 		name   string
 		report contracts.EditorStatus
 		want   string
 	}{
-		{"running", contracts.EditorStatus{State: contracts.EditorStateRunning, Opens: &opens},
-			`"editor":{"opens":"/work/proj/proj.code-workspace","state":"running"}`},
+		{"running", contracts.EditorStatus{State: contracts.EditorStateRunning, Opens: &opens, Port: &port},
+			`"editor":{"opens":"/work/proj/proj.code-workspace","port":44558,"state":"running"}`},
 		{"failed", contracts.EditorStatus{State: contracts.EditorStateFailed}, `"editor":{"state":"failed"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -694,5 +697,64 @@ func TestStatusCarriesTheEditor(t *testing.T) {
 				t.Errorf("body is missing %s: %s", tc.want, rec.Body.String())
 			}
 		})
+	}
+}
+
+// The controller reads the environment's editor token on a route of its own, under the control token;
+// the token rides the body alone.
+func TestEditorTokenRouteGivesTheToken(t *testing.T) {
+	rt := readyRuntime(defaultOpts())
+	rt.Editor = &internaltest.FakeEditor{EditorToken: "4f1c9a2e7b3d5f60"}
+	rec := do(t, server.New(rt), "GET", "/capabilities/editor/token", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("content type = %q, want application/json", got)
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"token":"4f1c9a2e7b3d5f60"}` {
+		t.Errorf("body = %s, want the token alone", got)
+	}
+}
+
+func TestEditorTokenRouteNeedsTheControlToken(t *testing.T) {
+	rt := readyRuntime(defaultOpts())
+	rt.Editor = &internaltest.FakeEditor{EditorToken: "4f1c9a2e7b3d5f60"}
+	for _, bearer := range []string{"", "wrong"} {
+		rec := do(t, server.New(rt), "GET", "/capabilities/editor/token", bearer)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("bearer %q: status = %d, want 401", bearer, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "4f1c9a2e7b3d5f60") {
+			t.Errorf("bearer %q: the refusal carries the token: %s", bearer, rec.Body.String())
+		}
+	}
+}
+
+// An editor whose supervisor holds no token — none read or made yet, or one that cannot be written —
+// answers 409 capability-unavailable.
+func TestEditorTokenRouteWithoutATokenIsCapabilityUnavailable(t *testing.T) {
+	rt := readyRuntime(defaultOpts())
+	rt.Editor = &internaltest.FakeEditor{}
+	rec := do(t, server.New(rt), "GET", "/capabilities/editor/token", authToken)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"type":"capability-unavailable"`) {
+		t.Errorf("body = %s, want capability-unavailable", rec.Body.String())
+	}
+}
+
+// The route logs nothing of the token.
+func TestEditorTokenRouteLogsNothingOfTheToken(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	rt := readyRuntime(defaultOpts())
+	rt.Editor = &internaltest.FakeEditor{EditorToken: "4f1c9a2e7b3d5f60"}
+	do(t, server.New(rt), "GET", "/capabilities/editor/token", authToken)
+	if strings.Contains(logs.String(), "4f1c9a2e7b3d5f60") {
+		t.Errorf("the log carries the token:\n%s", logs.String())
 	}
 }

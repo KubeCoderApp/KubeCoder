@@ -70,6 +70,10 @@ func TestLoadsContractAndPodEnv(t *testing.T) {
 	if cfg.EditorSocket != "/run/kubecoder/editor.sock" {
 		t.Errorf("editor socket = %q, want /run/kubecoder/editor.sock", cfg.EditorSocket)
 	}
+	// Its gate takes the port beside the worker's three.
+	if cfg.EditorGatePort != 44558 {
+		t.Errorf("editor gate port = %d, want 44558", cfg.EditorGatePort)
+	}
 	if cfg.ControlPort != 9100 {
 		t.Errorf("control port = %d, want 9100 (env var wins)", cfg.ControlPort)
 	}
@@ -214,6 +218,17 @@ func TestServeWebDirDerivation(t *testing.T) {
 	cfg := &Config{Home: "/zfs/env/claude", VscodeDataDir: "/zfs/env/claude/.vscode-cli-data"}
 	if got, want := cfg.ServeWebDir(), "/zfs/env/claude/.vscode-cli-data/serve-web"; got != want {
 		t.Errorf("serve-web dir = %q, want %q", got, want)
+	}
+}
+
+func TestEditorTokenPathDerivation(t *testing.T) {
+	// Empty when the per-pod CLI data dir is unset: the token is never kept in the shared home.
+	if got := (&Config{Home: "/zfs/env/claude"}).EditorTokenPath(); got != "" {
+		t.Errorf("editor token path = %q, want empty when VscodeDataDir unset", got)
+	}
+	cfg := &Config{Home: "/zfs/env/claude", VscodeDataDir: "/zfs/env/claude/.vscode-cli-data"}
+	if got, want := cfg.EditorTokenPath(), "/zfs/env/claude/.vscode-cli-data/kubecoder-editor-token"; got != want {
+		t.Errorf("editor token path = %q, want %q", got, want)
 	}
 }
 
