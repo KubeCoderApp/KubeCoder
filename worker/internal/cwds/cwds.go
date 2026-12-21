@@ -2,15 +2,16 @@
 // `CLAUDE.md` across every git repo the env can see — the configured repo dirs first, then every
 // other git repo sitting one level under the work root (D104). The work root is re-listed on every
 // discovery, so a repo cloned into a running pod becomes a candidate without a restart. Each
-// candidate is rendered `/work`-relative (D087, via internal/workpath) so the in-pod picker and the
-// controller proxy render them identically. The response carries the env's configured launch folder
-// beside them, in that same display form. The scan is cached PER repo folder, keyed by that
-// folder's `git rev-parse HEAD`, so an unchanged HEAD reuses the cached candidate list without
-// re-running the more expensive `git ls-files`, and a Sync that moves HEAD lazily re-scans only that
-// folder.
+// candidate is rendered `/work`-relative (D087, via internal/workpath), the form the controller's
+// own list renders: the controller computes the same list off the storage share by the same rule,
+// and contracts_fixtures/launch_cwds.json holds both to it. The response carries the env's
+// configured launch folder beside them, in that same display form. The scan is cached PER repo
+// folder, keyed by that folder's `git rev-parse HEAD`, so an unchanged HEAD reuses the cached
+// candidate list without re-running the more expensive `git ls-files`, and a Sync that moves HEAD
+// lazily re-scans only that folder.
 //
-// The cache is daemon-private in-memory state served by both the surface-③ `GET /sessions/cwds`
-// and the localhost `GET /local/sessions/cwds` endpoints, so the whole scan runs under a mutex.
+// The cache is daemon-private in-memory state served by the localhost `GET /local/sessions/cwds`,
+// whose requests may run concurrently, so the whole scan runs under a mutex.
 package cwds
 
 import (

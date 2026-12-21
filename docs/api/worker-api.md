@@ -295,29 +295,6 @@ re-serializes the proxied read through its own models, which never drop an unset
 ([D083](../../../KubeCoderSpecs/decisions.md#d083)), so the same empty answer reaches surface ① as `{"sessions": []}`
 (see [`controller-api.md`](controller-api.md)).
 
-### List launch-cwd candidates
-`GET /sessions/cwds`. `200` → the candidate launch
-directories the picker offers, and beside them the env's configured launch folder. A candidate is
-every folder holding a **tracked `CLAUDE.md`** in a git repo the env can see, each a
-**`/work`-relative** display path (the D087 form). Ordered configured repo dirs first
-(primary repo, then each extra in configured order), then every *other* git repo one level under the
-work root by directory name — compared **case-insensitively**, with runs of ASCII digits read as
-**numbers** (`aRepo` before `Zed`, `env2` before `env10`) and ties broken on bytes so the order is
-total — and within a repo in `git ls-files` order. The work root is re-listed
-per call, so a repo cloned into a running pod becomes a candidate without a restart; an empty
-discovery yields an empty list.
-```jsonc
-{ "cwds": ["DesignAssistant", "DesignAssistant/docs"], "configuredCwd": "DesignAssistant" }
-```
-`configuredCwd` is the folder a body-less `POST /sessions` launches in — the worker's resolved launch
-cwd (D091) — in the same D087 display form, so a consumer compares it against `cwds` as a plain
-string. It is **required**: present on this surface and on the loopback, in every state, whether
-or not it is among the candidates.
-
-The empty discovery drops `cwds` alone: the Go projection carries `omitempty` on the list, so the
-body is `{"configuredCwd": "…"}` here and on the loopback — the `cwds` key **absent**, never `null`
-and never `[]`.
-
 ### Start a session
 `POST /sessions` with an **optional** body carrying the operator's chosen launch `cwd`
 ([D104](../../../KubeCoderSpecs/decisions.md#d104)) — a **`/work`-relative or absolute** path the worker resolves through
@@ -358,7 +335,7 @@ Alongside the interactive tmux sessions, the worker drives **headless** sessions
 status machine that runs one turn at a time. The **status/end/list** ops are **unified** across
 both kinds (`GET /sessions/{name}`, `DELETE /sessions/{name}`, `GET /sessions`); the headless-only
 drive ops carry a literal `headless` path segment (`/sessions/headless/…`), which keeps precedence
-over the `{name}` parameter (as `/sessions/cwds` already does). Same per-env **bearer auth** and
+over the `{name}` parameter. Same per-env **bearer auth** and
 RFC 9457 problem+json as the rest of ③, and every `{name}` drive op answers `404 not-found` for a
 name that is not a live headless session.
 
@@ -589,8 +566,8 @@ hooks'. Each route below names its own caller.
   **most-recently-active first** (③ sorts by name) so the in-pod picker renders in list order from
   one call. A reader that needs one kind filters on `mode` itself (a headless session has no tmux to
   attach).
-- `GET /local/sessions/cwds` — the **same** launch-cwd shape as surface ③: the candidates plus
-  the required `configuredCwd`.
+- `GET /local/sessions/cwds` — the env's [launch-cwd candidates](#launch-cwd-candidates) beside
+  the required `configuredCwd`; `kc session`'s in-pod picker reads it.
 - `GET`/`DELETE /local/sessions/{name}` — the same kind-agnostic status snapshot and end; for an
   interactive session `attached` comes from daemon-side tmux-attach detection.
 - `/local/sessions/headless/…` — the headless drive ops (create, `messages` send, `response` SSE,
@@ -601,6 +578,26 @@ hooks'. Each route below names its own caller.
   "mode": "interactive", "cwd": "/work/DesignAssistant",
   "lastActivityAt": "2026-06-16T18:40:11Z", "working": false }
 ```
+
+### Launch-cwd candidates
+`GET /local/sessions/cwds` → `200` the candidate launch directories the in-pod picker offers, and
+beside them the env's configured launch folder. A candidate is every folder holding a **tracked
+`CLAUDE.md`** in a git repo the env can see, each a **`/work`-relative** display path (the D087
+form); a repo with no commit offers none. Ordered configured repo dirs first (primary repo, then
+each extra in configured order), then every *other* git repo one level under the work root by
+directory name — compared **case-insensitively**, with runs of ASCII digits read as **numbers**
+(`aRepo` before `Zed`, `env2` before `env10`) and ties broken on bytes so the order is total — and
+within a repo in `git ls-files` order. The work root is re-listed per call, so a repo cloned into a
+running pod becomes a candidate without a restart.
+```jsonc
+{ "cwds": ["DesignAssistant", "DesignAssistant/docs"], "configuredCwd": "DesignAssistant" }
+```
+`configuredCwd` is the folder a create with no `cwd` launches in — the worker's resolved launch cwd
+(D091) — in the same D087 display form, so a consumer compares it against `cwds` as a plain string.
+It is **required**: present in every state, whether or not it is among the candidates.
+
+An empty discovery drops `cwds` alone: the Go projection carries `omitempty` on the list, so the
+body is `{"configuredCwd": "…"}` — the `cwds` key **absent**, never `null` and never `[]`.
 
 ### Viewer-presence claim channel ([D202](../../../KubeCoderSpecs/decisions.md#d202))
 **`POST /local/viewers`** — one VS Code window's snapshot of the tmux client PIDs of the session

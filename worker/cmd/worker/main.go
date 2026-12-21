@@ -11,10 +11,10 @@
 //
 // As the daemon, the worker loads the per-env input, kicks off setup in the background, serves the
 // control API on the private control port (surface ③) plus the unauthenticated localhost sub-path
-// (127.0.0.1:44556) plus the loopback MCP server, and holds the pod open until SIGTERM/SIGINT. Both
-// the surface-③ and the localhost sub-path expose the launch-cwd candidate list (the folders
-// carrying a tracked CLAUDE.md across the configured repo dirs plus every other git repo one level
-// under the work root) from a shared HEAD-keyed discoverer (D104). The `worker` invocation name is
+// (127.0.0.1:44556) plus the loopback MCP server, and holds the pod open until SIGTERM/SIGINT. The
+// localhost sub-path exposes the launch-cwd candidate list (the folders carrying a tracked
+// CLAUDE.md across the configured repo dirs plus every other git repo one level under the work
+// root) from a HEAD-keyed discoverer (D104). The `worker` invocation name is
 // the ONLY one that serves — it does not parse subcommands and it never prints help.
 //
 // The `kc` commands are short-lived foreground CLIs that exit their own code: the `session`
@@ -314,8 +314,7 @@ func run() error {
 	headlessEngine.SetStatusSignal(sig)
 	// The launch-cwd discoverer (D104): scans the configured repo dirs, then the other git repos one
 	// level under the work root, for tracked-CLAUDE.md candidates over the same git runner, caching
-	// per folder by HEAD; served by both candidate endpoints (surface-③ GET /sessions/cwds +
-	// localhost GET /local/sessions/cwds).
+	// per folder by HEAD; served by the localhost GET /local/sessions/cwds.
 	cwdLister := cwds.New(cfg, runner)
 	// Hoist the tunnel into a local so its status-changed setter can be wired: the runtime.CodeTunnel
 	// interface deliberately does not expose SetStatusSignal (a production-only seam, like the

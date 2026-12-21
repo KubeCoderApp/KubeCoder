@@ -123,14 +123,6 @@ func New(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, http.StatusOK, rt.Drive.List())
 	}))
 
-	// The launch-cwd candidate list (D104): the folders carrying a tracked CLAUDE.md across the
-	// configured repo dirs and the other git repos one level under the work root, rendered
-	// /work-relative. The same list the localhost GET /local/sessions/cwds returns; the controller
-	// proxies this one on surface ①.
-	mux.HandleFunc("GET /sessions/cwds", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, rt.Cwds.Cwds())
-	}))
-
 	mux.HandleFunc("POST /sessions", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
 		// Surface-③ start accepts an OPTIONAL launch cwd (D104 amends D4): the body is the generated
 		// SessionStartRequest, decoded FORGIVINGLY — a nil/absent/empty/malformed/extra-field body
@@ -174,9 +166,9 @@ func New(rt *runtime.Runtime) http.Handler {
 
 	// UNIFIED status (slice 075): one StatusSnapshot for either kind, dispatched by the Drive
 	// coordinator. Optional wake-on-idle waitMs (clamped to the 10 s ceiling). The literal
-	// /sessions/cwds and /sessions/headless (and the nested /sessions/headless/{name}/…) take
-	// precedence over this {name} pattern (Go 1.22 most-specific-wins); auto-assigned names are
-	// claude/claude-N so there is no real collision.
+	// /sessions/headless (and the nested /sessions/headless/{name}/…) take precedence over this
+	// {name} pattern (Go 1.22 most-specific-wins); auto-assigned names are claude/claude-N so there
+	// is no real collision.
 	mux.HandleFunc("GET /sessions/{name}", requireToken(token, statusUnified(rt)))
 
 	// The headless-drive primitive (surface z, slice 075). Headless-only ops carry `headless` in the

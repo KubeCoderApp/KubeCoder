@@ -131,23 +131,47 @@ func TestLocalListUnifiedBothKinds(t *testing.T) {
 	}
 }
 
-// TS-04-01 (WK-05): GET /local/sessions/cwds returns the SAME response as surface-③ — one
-// discoverer, so the candidates and the configured launch folder land on both surfaces together —
+// TS-04-01 (WK-05): GET /local/sessions/cwds returns the discoverer's candidate list, in its order,
+// PLUS the env's configured launch folder (asserted on the decoded struct, not raw bytes) —
 // unauthenticated (no token).
-func TestLocalSessionsCwds_Unauthenticated_SameList(t *testing.T) {
+func TestLocalSessionsCwds_Unauthenticated_ReturnsCandidates(t *testing.T) {
 	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, &internaltest.FakeSessions{})
-	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{"Repo"}, ConfiguredCwd: "Elsewhere"}}
+	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{
+		Cwds:          []string{"Repo", "Repo/docs"},
+		ConfiguredCwd: "Elsewhere",
+	}}
 	rec := do(t, server.NewLocal(rt), "GET", "/local/sessions/cwds", "") // no token
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	var resp contracts.SessionCwdsResponse
 	decode(t, rec, &resp)
-	if len(resp.Cwds) != 1 || resp.Cwds[0] != "Repo" {
-		t.Errorf("Cwds = %v, want [Repo]", resp.Cwds)
+	want := []string{"Repo", "Repo/docs"}
+	if len(resp.Cwds) != 2 || resp.Cwds[0] != want[0] || resp.Cwds[1] != want[1] {
+		t.Errorf("Cwds = %v, want %v", resp.Cwds, want)
 	}
 	if resp.ConfiguredCwd != "Elsewhere" {
 		t.Errorf("ConfiguredCwd = %q, want Elsewhere", resp.ConfiguredCwd)
+	}
+}
+
+// An empty discovery answers the configured launch folder alone: `cwds` drops on empty (the Go
+// projection's omitempty), `configuredCwd` carries no omitempty and is always on the wire, so the
+// body is never a bare {}.
+func TestLocalSessionsCwds_EmptyList(t *testing.T) {
+	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, &internaltest.FakeSessions{})
+	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}, ConfiguredCwd: "proj"}}
+	rec := do(t, server.NewLocal(rt), "GET", "/local/sessions/cwds", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp contracts.SessionCwdsResponse
+	decode(t, rec, &resp)
+	if len(resp.Cwds) != 0 {
+		t.Errorf("Cwds = %v, want empty", resp.Cwds)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"configuredCwd":"proj"`) || strings.Contains(body, `"cwds"`) {
+		t.Errorf("body = %s, want the configured folder present and the empty cwds key absent", body)
 	}
 }
 

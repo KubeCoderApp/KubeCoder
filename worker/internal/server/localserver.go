@@ -35,9 +35,9 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, http.StatusOK, rt.Drive.ListLocal())
 	})
 
-	// GET /local/sessions/cwds -> the SAME launch-cwd candidate list as surface-③ GET /sessions/cwds
-	// (D104), unauthenticated (the bind is the boundary, D071). Mounted ONLY here, so a request
-	// against the surface-③ pod-IP mux is 404. Its in-pod client (the picker) lands in slice 050.
+	// GET /local/sessions/cwds -> the launch-cwd candidate list (D104) beside the env's configured
+	// launch folder, unauthenticated (the bind is the boundary, D071). Mounted ONLY here, so a request
+	// against the surface-③ pod-IP mux is 404. Its client is `kc session`'s in-pod picker.
 	mux.HandleFunc("GET /local/sessions/cwds", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, rt.Cwds.Cwds())
 	})

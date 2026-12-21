@@ -586,7 +586,7 @@ func (f *FakeOpenSignaler) ForwardsSnapshot() []opensession.Signal {
 
 // FakeCwds is a scripted runtime.CwdLister: Cwds returns the (non-nil) Report verbatim. Set Report
 // per test for custom candidate lists. The factory defaults a FakeCwds so the existing MakeRuntime*
-// call sites keep compiling untouched; the few server/localhost tests that need custom candidates
+// call sites keep compiling untouched; the localhost-route tests that need custom candidates
 // set rt.Cwds = &internaltest.FakeCwds{...} after construction (Runtime.Cwds is a public field).
 type FakeCwds struct {
 	Report contracts.SessionCwdsResponse
