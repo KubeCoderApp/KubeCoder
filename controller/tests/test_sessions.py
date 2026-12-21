@@ -13,7 +13,6 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     HeadlessStatus,
-    SessionCwdsResponse,
     SessionListResponse,
     SessionLogResponse,
     SessionMode,
@@ -94,10 +93,6 @@ class FakeWorker:
                 )
             ]
         )
-
-    async def list_cwds(self, pod_ip: str, token: str) -> SessionCwdsResponse:
-        self._do("cwds", pod_ip, token, None)
-        return SessionCwdsResponse(cwds=["DA", "DA/packages", "Other"], configured_cwd="DA")
 
     async def start_session(
         self, pod_ip: str, token: str, request: SessionStartRequest | None = None
@@ -223,19 +218,6 @@ def test_start_proxies_to_worker(
     assert worker.calls == [("start", "10.0.0.7", TOKEN, None)]
 
 
-def test_list_cwds_proxies_to_worker(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    worker = FakeWorker()
-    svc = _service(config, settings, metadata_store, worker)
-
-    result = asyncio.run(svc.list_cwds(ENV_ID))
-
-    assert result.cwds == ["DA", "DA/packages", "Other"]
-    assert result.configured_cwd == "DA"  # the configured folder proxies through unchanged
-    assert worker.calls == [("cwds", "10.0.0.7", TOKEN, None)]
-
-
 def test_start_forwards_the_body_to_the_worker(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -325,34 +307,6 @@ def test_sessions_502_when_worker_unreachable(
     svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
     with pytest.raises(ProblemException) as exc:
         asyncio.run(svc.start(ENV_ID))
-    assert exc.value.problem.status == 502
-    assert exc.value.problem.type == "worker-unreachable"
-
-
-def test_cwds_404_when_unknown_env(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    svc = _service(config, settings, metadata_store, FakeWorker())
-    with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list_cwds("does-not-exist-000000"))
-    assert exc.value.problem.status == 404
-
-
-def test_cwds_409_when_not_running(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
-    with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list_cwds(ENV_ID))
-    assert exc.value.problem.status == 409
-
-
-def test_cwds_502_when_worker_unreachable(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
-    with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list_cwds(ENV_ID))
     assert exc.value.problem.status == 502
     assert exc.value.problem.type == "worker-unreachable"
 

@@ -474,9 +474,9 @@ type RuntimeState struct {
 // that same display
 // rule, so a consumer compares it against “cwds“ as a plain string and offers it
 // beside them.
-// One response answers both the render and the compare. Returned by the worker's
-// surface-③ +
-// localhost candidate endpoints and proxied by the controller on surface ①.
+// One response answers both the render and the compare. Served by the worker's
+// in-pod candidate
+// endpoints, and computed by the controller itself on surface ①.
 type SessionCwdsResponse struct {
 	// ConfiguredCwd corresponds to the JSON schema field "configuredCwd".
 	ConfiguredCwd string `json:"configuredCwd"`

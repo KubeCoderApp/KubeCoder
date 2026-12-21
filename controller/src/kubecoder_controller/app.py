@@ -721,7 +721,8 @@ def create_app(context: ControllerContext) -> FastAPI:
         dependencies=operator_only,
     )
     async def list_session_cwds(env_id: str) -> SessionCwdsResponse:
-        return await context.session_service.list_cwds(env_id)
+        # Not a proxy: the controller computes the list off the share, in every env status.
+        return await context.launch_cwd_service.list(env_id)
 
     @app.post(
         "/environments/{env_id}/sessions",

@@ -1157,10 +1157,10 @@ surface ③: the pod IP and the per-env control token are re-resolved per call a
 no state of its own. Every route in them runs the same env gate, in this order — `404 not-found` if
 the env is unknown, then `409 conflict` if its status is not `running`, then `502 worker-unreachable`
 if the pod has no IP yet, the control token is unreadable, or the proxied call fails at the
-transport. Past the gate a route answers on its own terms, stated at the route or at its family. Two
-routes are outside the gate: `GET …/tunnel/open`, which is unauthenticated and collapses every
-non-redirect outcome to a bare `404`, and `GET …/projects`, which the controller answers itself, in
-every env status, without calling the worker.
+transport. Past the gate a route answers on its own terms, stated at the route or at its family.
+Three routes are outside the gate: `GET …/tunnel/open`, which is unauthenticated and collapses every
+non-redirect outcome to a bare `404`; and `GET …/projects` and `GET …/sessions/cwds`, which the
+controller answers itself, in every env status, without calling the worker.
 
 ---
 
@@ -1245,7 +1245,8 @@ worker's, so the link needs no client-side `Host` stanza.
 
 ## Sessions (per environment)
 The controller proxies the per-env Claude **session** operations to the worker (surface ③) —
-proxy-gated as above. KubeCoder tracks **many** sessions per env, of two kinds; the list and the
+proxy-gated as above — save the launch-cwd list, which it answers itself. KubeCoder tracks **many**
+sessions per env, of two kinds; the list and the
 status snapshot are unified across both. Every shape here is the surface-③ shape and carries the
 same fields `worker-api.md` states — but not byte-for-byte: a proxied read the controller
 re-serializes through its own models carries an unset optional present-but-`null` and an empty list
@@ -1283,15 +1284,31 @@ conversation the session is bound to — headless-only, and the meaning
 the empty body altogether.
 
 ### `GET /environments/{envId}/sessions/cwds` — list launch-cwd candidates
-`200` → the ordered set of candidate launch directories (each a **`/work`-relative** display path,
-the D087 form; config-ordered), plus `configuredCwd` — the folder a cwd-less start launches in, in
-that same display form, forwarded from the worker unchanged:
+Answered by the controller from the ZFS share, in **every** env status — no pod and no worker call
+is involved, and it is outside the shared proxy gate. `404 not-found` → unknown env. `200` → the
+candidate launch directories the picker offers, plus `configuredCwd` — the folder a cwd-less start
+launches in — each a **`/work`-relative** display path (the D087 form):
 ```jsonc
 { "cwds": ["DesignAssistant", "DesignAssistant/docs"], "configuredCwd": "DesignAssistant" }
 ```
-`configuredCwd` is **required** and need not be among the candidates. An empty discovery answers
-`{"cwds": [], "configuredCwd": "…"}` — the `cwds` key is present here too, where the worker's own
-surface drops it.
+A candidate is every folder holding a **tracked `CLAUDE.md`** — a file `git ls-files` lists under
+that exact name — in a git repo the env can see; a repo with no commit offers none. Ordered
+configured repo dirs first (primary repo, then each extra in configured order), then every *other*
+git repo one level under `/work` by directory name — compared **case-insensitively**, with runs of
+ASCII digits read as **numbers** (`aRepo` before `Zed`, `env2` before `env10`) and ties broken on
+bytes so the order is total — and within a repo in `git ls-files` order. It is the rule the
+worker's in-pod picker applies, read live on every call: a commit, or a `CLAUDE.md` only staged,
+shows on the next read with no restart.
+
+Which repos are read, and which folder is `configuredCwd`, follows the status. A `running` env
+answers for its pod as composed: the repos and launch folder it started with. Any other env answers
+for its next start: `config.yaml` as it stands, its `cwd` defaulting to the primary repo's folder,
+or the primary repo alone in recovery mode or when the file is absent or invalid. Only what the pod
+sees under `/work` is read, so a checkout whose git directory lies outside `/work` offers nothing.
+
+`configuredCwd` is **required** and need not be among the candidates. An env with no checkout yet,
+or an empty discovery, answers `{"cwds": [], "configuredCwd": "…"}` — the `cwds` key is present
+here too, where the worker's own surface drops it.
 
 ### `POST /environments/{envId}/sessions` — start a session
 **Optional** request body carrying the operator's chosen launch `cwd`

@@ -11,17 +11,20 @@ is purely additive.
 The controller ships :func:`kubecoder_controller.testing.build_controller_app` in ``src`` for
 exactly this: Mode B (``root=tmp_path``) synthesizes store + config + settings carrying the named
 surface-① clients, of which the ``bot`` client's credential is ``test-token`` — the bearer this test
-presents. The five worker-proxied methods (tunnel + sessions) reach the worker over surface
-③, which is absent in-process, so their controller service methods are stubbed at ``built.context``
-— the same targeted seam the controller's own api tests use (never a new fake class).
+presents. The worker-proxied methods (tunnel + sessions) reach the worker over surface ③, which is
+absent in-process, so their controller service methods are stubbed at ``built.context`` — the same
+targeted seam the controller's own api tests use (never a new fake class). The launch-folder list is
+no proxy: the controller computes it off the share with real git, so it runs unstubbed.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import httpx
+import pytest
 
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
 from kubecoder_contracts import (
@@ -29,7 +32,6 @@ from kubecoder_contracts import (
     CreateEnvironmentTimerRequest,
     EnvStatus,
     RepoItem,
-    SessionCwdsResponse,
     SessionOpResult,
     SessionStartRequest,
     SessionState,
@@ -38,7 +40,12 @@ from kubecoder_contracts import (
 )
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp
-from kubecoder_controller.testing import SAMPLE_MANIFEST, build_controller_app, write_env
+from kubecoder_controller.testing import (
+    SAMPLE_MANIFEST,
+    build_controller_app,
+    git_checkout,
+    write_env,
+)
 
 BASE = "http://testserver"
 TOKEN = "test-token"
@@ -253,21 +260,24 @@ def test_start_tunnel_round_trip(tmp_path: Path) -> None:
     assert status.url is not None and status.url.startswith("https://")
 
 
-# --- sessions (worker-proxied — service stubbed at built.context) -----------------------
+# --- sessions ---------------------------------------------------------------------------
 
 
-def test_list_session_cwds_round_trip(tmp_path: Path) -> None:
+def test_list_session_cwds_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The controller's own answer, off a real checkout on the temp share: git runs with the host's
+    # global and system config kept out.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     built = build_controller_app(root=tmp_path)
     write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    checkout = built.metadata_store.env_dir(ENV_ID) / "work" / "DesignAssistant"
+    git_checkout(checkout, commit=["CLAUDE.md", "docs/CLAUDE.md"])
 
-    async def _cwds(_env_id: str) -> SessionCwdsResponse:
-        return SessionCwdsResponse(
-            cwds=["DesignAssistant", "DesignAssistant/docs"], configured_cwd="DesignAssistant"
-        )
-
-    built.context.session_service.list_cwds = _cwds
     cwds = _drive(built, lambda c: c.list_session_cwds(ENV_ID))
     assert cwds == ["DesignAssistant", "DesignAssistant/docs"]
+
+
+# --- worker-proxied sessions (service stubbed at built.context) ----------------------------
 
 
 def test_start_session_round_trip(tmp_path: Path) -> None:

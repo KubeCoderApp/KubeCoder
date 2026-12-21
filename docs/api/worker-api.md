@@ -296,7 +296,7 @@ re-serializes the proxied read through its own models, which never drop an unset
 (see [`controller-api.md`](controller-api.md)).
 
 ### List launch-cwd candidates
-`GET /sessions/cwds` (proxied by the controller on surface ①). `200` → the candidate launch
+`GET /sessions/cwds`. `200` → the candidate launch
 directories the picker offers, and beside them the env's configured launch folder. A candidate is
 every folder holding a **tracked `CLAUDE.md`** in a git repo the env can see, each a
 **`/work`-relative** display path (the D087 form). Ordered configured repo dirs first
@@ -311,13 +311,12 @@ discovery yields an empty list.
 ```
 `configuredCwd` is the folder a body-less `POST /sessions` launches in — the worker's resolved launch
 cwd (D091) — in the same D087 display form, so a consumer compares it against `cwds` as a plain
-string. It is **required**: present on this surface, on the loopback and through the controller
-proxy, in every state, whether or not it is among the candidates.
+string. It is **required**: present on this surface and on the loopback, in every state, whether
+or not it is among the candidates.
 
 The empty discovery drops `cwds` alone: the Go projection carries `omitempty` on the list, so the
 body is `{"configuredCwd": "…"}` here and on the loopback — the `cwds` key **absent**, never `null`
-and never `[]` — and `{"cwds": [], "configuredCwd": "…"}` through the controller proxy on
-surface ①.
+and never `[]`.
 
 ### Start a session
 `POST /sessions` with an **optional** body carrying the operator's chosen launch `cwd`

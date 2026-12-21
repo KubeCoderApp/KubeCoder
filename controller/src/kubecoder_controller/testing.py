@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import re
+import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -453,6 +456,47 @@ def write_session_registry(store: MetadataStore, env_id: str, rows: list[Session
         encoding="utf-8",
     )
     return path
+
+
+# The author and committer of every scratch commit :func:`git_checkout` makes.
+_GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "KubeCoder Test",
+    "GIT_AUTHOR_EMAIL": "test@kubecoder.invalid",
+    "GIT_COMMITTER_NAME": "KubeCoder Test",
+    "GIT_COMMITTER_EMAIL": "test@kubecoder.invalid",
+}
+
+
+def git_checkout(repo: Path, *, commit: Sequence[str] = (), stage: Sequence[str] = ()) -> None:
+    """A real git repo at ``repo``, made if it is none yet: each ``commit`` path written unless
+    already there (a link stays a link), added and committed — no ``commit`` makes no commit — then
+    each ``stage`` path written and added. The paths are repo-relative and read literally,
+    never as globs. git runs with this process's environment, so a caller that keeps the host's git
+    config out of the code under test keeps it out of the layout too; a missing git raises."""
+    repo.mkdir(parents=True, exist_ok=True)
+    if not os.path.lexists(repo / ".git"):
+        _git(repo, "init", "-q")
+    for paths, then in ((commit, ("commit", "-q", "-m", "seed")), (stage, ())):
+        if not paths:
+            continue
+        for rel in paths:
+            path = repo / rel
+            if not os.path.lexists(path):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n", encoding="utf-8")
+        _git(repo, "--literal-pathspecs", "add", "--", *paths)
+        if then:
+            _git(repo, *then)
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), *args],
+        env={**os.environ, **_GIT_IDENTITY},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=True,
+    )
 
 
 def _api_exception(
@@ -1018,6 +1062,7 @@ def make_context(
     from kubecoder_controller.file_service import FileService
     from kubecoder_controller.fleet_stream import FleetStreamHub
     from kubecoder_controller.image_digests import ImageDigestResolver
+    from kubecoder_controller.launch_cwds import LaunchCwdService
     from kubecoder_controller.notification_cursors import NotificationCursorStore
     from kubecoder_controller.notifications import NotificationSubscriptionManager
     from kubecoder_controller.pod_alive import PodAliveObserver
@@ -1155,6 +1200,7 @@ def make_context(
     session_service = SessionService(
         store, cache, k8s, worker_client, open_response_stream(httpx.AsyncClient())
     )
+    launch_cwd_service = LaunchCwdService(config, store, cache, k8s, storage)
     # 076 — the project proxy rides a DEDICATED long-read-timeout worker client (a build/test/setup
     # blocks for minutes, past the shared 15 s client), mirroring the production composition root.
     project_worker_http_client = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
@@ -1349,6 +1395,7 @@ def make_context(
         image_digests=image_digests,
         tunnel_service=tunnel_service,
         session_service=session_service,
+        launch_cwd_service=launch_cwd_service,
         project_service=project_service,
         project_worker_http_client=project_worker_http_client,
         rename_service=rename_service,

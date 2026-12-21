@@ -13,9 +13,9 @@ A present checkout is **never** pulled/fetched/reset on **any** path — create 
 ``/start`` alike (D045/D090): the ZFS folder is durable and may hold in-flight work, so the
 controller only ever clones what is **missing** and leaves a present checkout exactly as it was.
 
-``git`` is shelled out and the runner is injectable, so the unit tests never need a real git
-(the CI image has none). The runner returns the captured stdout; a non-zero exit raises
-:class:`GitError`.
+``git`` is shelled out through an injectable runner, which the unit tests replace to record the
+commands rather than clone over the network. The runner returns the captured stdout; a non-zero
+exit raises :class:`GitError`.
 """
 
 from __future__ import annotations

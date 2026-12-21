@@ -20,7 +20,6 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     ProjectCommandResult,
-    SessionCwdsResponse,
     SessionListResponse,
     SessionLogResponse,
     SessionOpResult,
@@ -92,10 +91,6 @@ class WorkerClient:
     async def list_sessions(self, pod_ip: str, token: str) -> SessionListResponse:
         resp = await self._request("GET", pod_ip, "/sessions", token)
         return SessionListResponse.model_validate(resp.json())
-
-    async def list_cwds(self, pod_ip: str, token: str) -> SessionCwdsResponse:
-        resp = await self._request("GET", pod_ip, "/sessions/cwds", token)
-        return SessionCwdsResponse.model_validate(resp.json())
 
     async def start_session(
         self, pod_ip: str, token: str, request: SessionStartRequest | None = None

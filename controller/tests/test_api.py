@@ -66,6 +66,7 @@ from .conftest import (
     _api_exception,
     drive_sse,
     fake_secret_catalog,
+    git_checkout,
     make_context,
     parked_watch,
     sample_digest,
@@ -1558,12 +1559,43 @@ def test_session_routes_are_wired(
     client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
     for resp in (
         client.get("/environments/pvginkel-da-abc/sessions", headers=AUTH),
-        client.get("/environments/pvginkel-da-abc/sessions/cwds", headers=AUTH),
         client.post("/environments/pvginkel-da-abc/sessions", headers=AUTH),
         client.delete("/environments/pvginkel-da-abc/sessions/claude", headers=AUTH),
     ):
         assert resp.status_code == 409
         assert resp.json()["type"] == "conflict"
+
+
+def test_session_cwds_route_is_outside_the_proxy_gate(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The controller answers the launch-folder list itself, off the share: an env that is not
+    # running answers 200 with its folders — the `cwds` key present even when empty — and an
+    # unknown one 404.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
+    url = "/environments/pvginkel-da-abc/sessions/cwds"
+
+    assert client.get(url, headers=AUTH).json() == {"cwds": [], "configuredCwd": "DesignAssistant"}
+
+    checkout = metadata_store.env_dir("pvginkel-da-abc") / "work" / "DesignAssistant"
+    git_checkout(checkout, commit=["CLAUDE.md", "docs/CLAUDE.md"])
+    resp = client.get(url, headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "cwds": ["DesignAssistant", "DesignAssistant/docs"],
+        "configuredCwd": "DesignAssistant",
+    }
+
+    unknown = client.get("/environments/pvginkel-zz-000000/sessions/cwds", headers=AUTH)
+    assert unknown.status_code == 404 and unknown.json()["type"] == "not-found"
 
 
 def test_headless_drive_routes_are_wired(
@@ -2253,7 +2285,7 @@ def test_start_session_body_is_optional(
     _assert_validation_problem(junk)
 
     cwds = client.get("/environments/pvginkel-da-abc/sessions/cwds", headers=AUTH)
-    assert cwds.status_code == 409 and cwds.json()["type"] == "conflict"
+    assert cwds.status_code == 200 and cwds.json()["configuredCwd"] == "DesignAssistant"
 
 
 def test_start_session_route_hands_the_service_the_parsed_body(

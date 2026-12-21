@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
 
-from kubecoder_contracts import EnvMode
+from kubecoder_contracts import EnvMode, Manifest
 
 from .config import ControllerConfig
 from .manifest_reader import (
@@ -364,11 +364,15 @@ def pod_view(
         return PodView(mounts)
     except ManifestInvalid as exc:
         raise SharedReposUnknown(str(exc)) from exc
-    for repo_path, slug, _url, _ref in normalized_shared_repos(manifest, config.github.clone_host):
-        mounts.append(
-            Mount(
-                PurePosixPath(shared_repo_mount_path(repo_path)),
-                storage.shared_repo_dir(env_id, slug),
-            )
-        )
-    return PodView(mounts)
+    return PodView(mounts + shared_repo_mounts(storage, env_id, manifest, config.github.clone_host))
+
+
+def shared_repo_mounts(
+    storage: StorageManager, env_id: str, manifest: Manifest, clone_host: str
+) -> list[Mount]:
+    """Each shared repo ``manifest`` declares, at its pod path over the env's clone of it. Assumes
+    the set already validated by :func:`podcomposer.validate_shared_repos`."""
+    return [
+        Mount(PurePosixPath(shared_repo_mount_path(path)), storage.shared_repo_dir(env_id, slug))
+        for path, slug, _url, _ref in normalized_shared_repos(manifest, clone_host)
+    ]

@@ -28,6 +28,7 @@ from .fleet_stream import FleetStreamHub
 from .gitclient import GitClient
 from .image_digests import ImageDigestResolver
 from .k8s import K8sClient
+from .launch_cwds import LaunchCwdService
 from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
 from .notification_cursors import NotificationCursorStore
@@ -142,6 +143,7 @@ class ControllerContext:
     image_digests: ImageDigestResolver | None = None
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
+    launch_cwd_service: LaunchCwdService | None = None
     project_service: ProjectService | None = None
     project_worker_http_client: httpx.AsyncClient | None = None
     rename_service: RenameService | None = None
@@ -280,6 +282,8 @@ def build_context(
     session_service = SessionService(
         store, cache, k8s, worker_client, open_response_stream(sessions_stream_http_client)
     )
+    # 260 — the env's launch-folder list, computed off the share in every status (no worker call).
+    launch_cwd_service = LaunchCwdService(config, store, cache, k8s, storage)
     # 076 — the env's project list (read off the share) and the project-command proxy that runs
     # `kc project <verb>` in the pod. The proxy is stateless like the tunnel/session proxies, but on
     # a DEDICATED worker client whose long read timeout (PROJECT_COMMAND_TIMEOUT) outlives a
@@ -490,6 +494,7 @@ def build_context(
         image_digests=image_digests,
         tunnel_service=tunnel_service,
         session_service=session_service,
+        launch_cwd_service=launch_cwd_service,
         project_service=project_service,
         project_worker_http_client=project_worker_http_client,
         rename_service=rename_service,

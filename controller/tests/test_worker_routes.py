@@ -46,7 +46,6 @@ _SESSION_LIST_BODY = {
         }
     ]
 }
-_CWDS_BODY = {"cwds": ["DA", "DA/packages", "Other"], "configuredCwd": "DA"}
 _OP_RESULT_BODY = {"name": "claude-2", "state": "running", "sessionId": "8c1f"}
 _STATUS_SNAPSHOT_BODY = {
     "name": "claude",
@@ -79,8 +78,6 @@ def _canned_response(method: str, path: str) -> httpx.Response:
         return httpx.Response(204)
     if path == "/sessions" and method == "GET":
         return httpx.Response(200, json=_SESSION_LIST_BODY)
-    if path == "/sessions/cwds":
-        return httpx.Response(200, json=_CWDS_BODY)
     if path == "/sessions" and method == "POST":
         return httpx.Response(200, json=_OP_RESULT_BODY)
     if path == "/sessions/headless" and method == "POST":  # create-headless
@@ -125,7 +122,6 @@ def _record_client_routes() -> set[tuple[str, str]]:
         await client.stop_tunnel(_POD_IP, _TOKEN)
         await client.get_status(_POD_IP, _TOKEN)
         await client.list_sessions(_POD_IP, _TOKEN)
-        await client.list_cwds(_POD_IP, _TOKEN)
         await client.start_session(_POD_IP, _TOKEN)
         await client.stop_session(_POD_IP, _TOKEN, _NAME)
         await client.set_env_name(_POD_IP, _TOKEN, _NAME)

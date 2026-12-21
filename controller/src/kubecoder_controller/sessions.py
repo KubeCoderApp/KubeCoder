@@ -43,7 +43,6 @@ from kubecoder_contracts import (
     HeadlessSendRequest,
     Problem,
     ProblemType,
-    SessionCwdsResponse,
     SessionListResponse,
     SessionLogResponse,
     SessionOpResult,
@@ -153,9 +152,6 @@ class SessionService:
 
     async def list(self, env_id: str) -> SessionListResponse:
         return await self._proxy(env_id, self._worker.list_sessions)
-
-    async def list_cwds(self, env_id: str) -> SessionCwdsResponse:
-        return await self._proxy(env_id, self._worker.list_cwds)
 
     async def start(
         self, env_id: str, request: SessionStartRequest | None = None
