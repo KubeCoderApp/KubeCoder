@@ -1838,9 +1838,8 @@ class SessionVerbs {
 
     const candidates = await this.access.call((config) => listSessionCwds(config, env.envId));
     if (candidates.outcome !== 'ok') {
-      // The candidate read and the start sit behind the same gate, so a refusal here is one the
-      // start would meet too: reporting it and stopping says more than launching in a folder the
-      // operator was never offered.
+      // Reporting a refused read and stopping says more than launching in a folder the operator
+      // was never offered.
       vscode.window.showErrorMessage(
         'KubeCoder: could not start a session in ' +
           displayName(env) +

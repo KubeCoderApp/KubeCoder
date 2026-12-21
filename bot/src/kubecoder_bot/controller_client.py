@@ -237,8 +237,7 @@ class ControllerClient:
 
     async def list_session_cwds(self, env_id: str) -> list[str]:
         """The env's launch-cwd candidates — ordered ``/work``-relative path strings (primary
-        repo first), proxied from the worker on surface ①. Unwraps the response envelope to a
-        plain list."""
+        repo first). Unwraps the response envelope to a plain list."""
         resp = await self._request("GET", f"/environments/{env_id}/sessions/cwds")
         return SessionCwdsResponse.model_validate(resp.json()).cwds
 

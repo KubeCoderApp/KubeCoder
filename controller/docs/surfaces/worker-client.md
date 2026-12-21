@@ -48,9 +48,9 @@ present, so a bodyless op stays byte-for-byte the wire the worker's no-body path
 
 ## Sessions
 
-The session proxy mirrors the worker's session ops one-for-one, including the launch-cwd read
-(`GET /sessions/cwds`, the candidates and the env's configured launch folder, forwarded unchanged)
-and session start. Start is a **whole-model** passthrough: the parsed `SessionStartRequest` is dumped
+The session proxy mirrors the worker's session ops one-for-one, session start among them; the
+launch-cwd list is no proxy — the controller computes it off the share
+([launch-cwds.md](launch-cwds.md)). Start is a **whole-model** passthrough: the parsed `SessionStartRequest` is dumped
 by alias with its unset fields dropped and posted as it stands, so nothing on the way down enumerates
 a field and a body the route accepted reaches the worker verbatim. A start given no body sends none;
 one given an empty body sends an empty body. The controller validates neither half of it — the

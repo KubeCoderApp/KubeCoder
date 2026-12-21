@@ -336,6 +336,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   every env status, no worker call: a running env walks the repos its pod was composed with (the env
   ConfigMap's `repoDirs`, shared clones found through the pod's mounts), every other env its declared
   repos, and a `project.yaml` reader that follows `kc`'s.
+- [surfaces/launch-cwds.md](surfaces/launch-cwds.md) — `GET …/sessions/cwds` computed off the share
+  in every env status, no worker call, by the worker's rule (D309): the inputs per status as the
+  project list reads them, a repository found in pod-path space and never outside `/work`, and git
+  run on the git directory found that way, its fsmonitor off and each run under a timeout.
 - [surfaces/env-files.md](surfaces/env-files.md) — an env's `/work` read, listed, found, written and
   deleted straight off the share, never through the worker, so a stopped env answers alike (D288):
   the pod's view built from pod composition's own mount derivation and the on-disk manifest, links

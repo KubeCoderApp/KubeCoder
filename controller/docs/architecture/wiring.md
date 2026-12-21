@@ -60,7 +60,8 @@ parked enrollment requests, process state); the timers `timers.py` (`TimerServic
 (`StandaloneRunService`) over `standalone_run_store.py` (their in-flight files on the share), and
 `prompt_run.py` (`PromptRunner`), the one run both they and the timers go through;
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the env files `file_service.py`
-(`FileService`) over `pod_paths.py` (an env's `/work` as its pod sees it, on the share); the state derivations `store.py` (the
+(`FileService`) and the launch-cwd list `launch_cwds.py` (`LaunchCwdService`), both over
+`pod_paths.py` (an env's `/work` as its pod sees it, on the share); the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
 `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,

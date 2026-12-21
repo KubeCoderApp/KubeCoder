@@ -7,7 +7,9 @@ doc — [test-harness.md](test-harness.md); the production idioms tests are writ
 
 "A feature without a test is incomplete." The suite runs with **no cluster and no network**: an
 in-memory k8s API, a temp directory standing in for the ZFS share, and fakes at the GitHub and
-worker boundaries. Never reach for a live cluster, real GitHub or a real worker from a test.
+worker boundaries. Never reach for a live cluster, real GitHub or a real worker from a test. git
+itself is real where the controller runs it over a checkout: the launch-cwd tests drive it over
+scratch repositories and fail where it is missing.
 
 ## One test module per source module
 

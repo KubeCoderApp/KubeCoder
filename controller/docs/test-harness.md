@@ -87,6 +87,11 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   env folder whose `metadata.json` does not validate. `raw` is written verbatim so a test picks which
   half of the fault it drives — bytes that still parse as JSON, which the repair salvages identity
   from, or bytes that do not.
+- **`git_checkout(repo, *, commit=, stage=)`** makes a real git repository at `repo`, or adds to
+  one: each `commit` path written unless already there, added and committed under a fixed identity
+  — no `commit`, no commit — then each `stage` path written and added. Paths are repo-relative and
+  never globs. git runs with the test's own environment, so a test that keeps the host's git
+  config out of the code under test keeps it out of the layout too; a missing git raises.
 - **`session_entry(name, *, title=, status=, cwd=, session_id=, last_activity_at=)`** and
   **`write_session_registry(store, env_id, rows)`** are the other side of the session set: they
   build rows of the worker's own `runtime-state.json` and write the file where the worker would, so

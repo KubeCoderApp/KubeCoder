@@ -36,7 +36,6 @@ the same fixture. Add a route there, not only here.
 | `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`/`format`); see below |
 | `GET /sessions/headless/{name}/log` | bearer | condensed-log `head`/`tail` (condensed lines only) |
 | `POST /sessions/headless/{name}/interrupt` | bearer | interrupt the in-flight turn → **204 no body** |
-| `GET /sessions/cwds` | bearer | the launch-cwd candidates **and** the env's configured launch folder (proxied by the controller on surface ①) |
 | `POST /projects/{verb}` | bearer | run `kc project <verb>` across the env's repos; `404` unknown verb/component, `500` malformed manifest |
 | `POST /env-name` | bearer | the live-rename push: rewrite/remove the per-pod env-name file (204) |
 | `GET /notifications` | bearer | the SSE notification stream |
@@ -67,8 +66,8 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
   present `initialPrompt` reaches the launched Claude as that session's first user turn
   ([../sessions/first-instruction.md](../sessions/first-instruction.md)); an
   absent/empty/malformed/extra-field body defaults to the env's cwd, seeds nothing and never 4xxs
-  (D104). The candidate cwds come from the
-  [launch-cwd discovery routine](../sessions/launch-cwd-discovery.md). Its **response** is the pure
+  (D104). The candidates a picker offers follow the
+  [launch-cwd rule](../sessions/launch-cwd-discovery.md). Its **response** is the pure
   session result with `deliverable` stripped — that field belongs to the localhost create, whose caller
   has a window to route to ([localhost-subpath.md](localhost-subpath.md)); the controller has none.
 - **The live-rename push (`POST /env-name`).** The controller pushes the env's new display name here
@@ -112,8 +111,8 @@ mount the **same** handlers over the one cross-kind Drive coordinator (`internal
 headless-only ops carry `headless` in the path; **status / end / list are unified across both kinds**
 on the kind-agnostic path. A name lives in exactly one kind (the single
 [cross-kind name authority](../sessions/registry-and-tmux.md)), so every `{name}` op dispatches by
-which kind owns it. Route precedence is Go 1.22 most-specific-wins: the literal `/sessions/cwds` and
-`/sessions/headless…` take precedence over `/sessions/{name}`, and auto-assigned names are
+which kind owns it. Route precedence is Go 1.22 most-specific-wins: the literal
+`/sessions/headless…` takes precedence over `/sessions/{name}`, and auto-assigned names are
 `claude`,`claude-N`, so there is no real collision.
 
 - **`send` → 202 no body; `interrupt` → 204 no body.** No endpoint returns another endpoint's shape.

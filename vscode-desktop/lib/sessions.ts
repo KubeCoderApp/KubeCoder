@@ -209,9 +209,8 @@ export interface LaunchFolderPick {
   cwd: string;
 }
 
-// The picker's rows: the candidates in the order the controller listed them (config-ordered,
-// primary first — the only order that surface states), preceded by the environment's configured
-// launch folder where that surface did not already list it.
+// The picker's rows: the candidates in the order the controller listed them, preceded by the
+// environment's configured launch folder where that surface did not already list it.
 //
 // Each path is its own label VERBATIM: the route answers `/work`-relative display paths already,
 // the D087 form the session rows render (api/controller-api.md,

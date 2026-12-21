@@ -80,7 +80,9 @@ thing surface ① offers is this redirect and the `capabilities.sshd` block on t
 
 ## Sessions
 
-Every route here is a stateless proxy to the worker; `mode` rides through the response models, so
+Every route here but the launch-cwd list is a stateless proxy to the worker; that one the controller
+computes off the share, in every env status ([launch-cwds.md](../surfaces/launch-cwds.md)). `mode`
+rides through the response models, so
 interactive and headless sessions share the list, status and end operations. An env's session **set**
 also reaches fleet-wide clients without a route at all, on the fleet stream's
 [session channel](../surfaces/fleet-stream.md#the-session-channel-d233).

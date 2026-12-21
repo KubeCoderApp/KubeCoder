@@ -111,7 +111,10 @@ real thing, one throwaway instance per test:
   `t.TempDir()`. Git's global scope is two files and `$XDG_CONFIG_HOME`/`$GIT_CONFIG_GLOBAL` outrank
   `HOME`, so the fixture neutralises those too and asserts every key it reads came from the scratch
   file; a stranded `~/.gitconfig.lock` is what produces a genuine write failure, real git refusing to
-  write through one while reading past it.
+  write through one while reading past it. Launch-cwd discovery runs real git over a `t.TempDir()`
+  work root, each case of the shared launch-folder fixture laid out there with the host's global and
+  system config kept out
+  ([sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md#one-rule-two-implementations-d309)).
 - **the cexec transport, its shell and its terminal** — the production socket path runs over an
   in-process exec daemon; the assembled command bodies run under the host's real `bash`, so quoting
   and the interaction between a natively applied environment and a login profile are checked against
@@ -252,10 +255,10 @@ Fake only what we do not control
 ([real-implementation-testing.md](../../docs/conventions/real-implementation-testing.md)). Both test
 homes carry what that demands, and they are the **same image**: CI's Go stage runs the container the
 local `go` toolchain sidecar runs, so tmux and git are present in both and the suite drives one tmux
-version rather than two ([ci-gates.md](../../docs/operations/ci-gates.md)). Only tmux
-is guarded: a missing tmux fails the run rather than skipping it (`internal/tmuxtest`), while the
-real-git tests skip themselves when the binary is absent (`internal/cwds`), so a home without git
-goes green having covered less. Where a fake of a controlled tool survives — the
+version rather than two ([ci-gates.md](../../docs/operations/ci-gates.md)). Both are guarded: a
+missing tmux fails the run rather than skipping it (`internal/tmuxtest`), and so does a missing git,
+through the shared launch-folder fixture's runner (`internal/cwds`), while the two real-git
+end-to-end tests beside it skip themselves. Where a fake of a controlled tool survives — the
 advisory steps' subprocess runner, the `code` CLI — the interim floor holds: a change that composes
 or parses that tool's CLI must probe the real binary ad hoc and shape its fixtures from captured
 output, because imagined fixtures are how four tmux-class defects escaped to prod. Truly external

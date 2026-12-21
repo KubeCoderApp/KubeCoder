@@ -84,15 +84,14 @@ row, in its reserved slot, and is on a `running` row and no other.
 what clears a stopped row too. A `not-found` is silence, as the environment delete's is; every
 other refusal is relayed, including the `409` a stopped environment answers.
 
-**Create** reads the launch folders first; a refused read reports and starts nothing, since both
-routes share one gate. **Zero candidates skip the picker** and start with no folder at all — that
-test reads `cwds`, not the rows the picker would draw.
+**Create** reads the launch folders first; a refused read reports and starts nothing, rather than
+launching in a folder the operator was never offered. **Zero candidates skip the picker** and start
+with no folder at all — that test reads `cwds`, not the rows the picker would draw.
 
 The one cwds read answers both halves of the list, so the picker costs one call
 (`api/controller-api.md`, `GET /environments/{envId}/sessions/cwds`):
 
-- the **candidates**, in the order the controller listed them (config-ordered, primary first — the
-  only order that surface states);
+- the **candidates**, in the order the controller listed them;
 - the environment's **configured launch folder** (`configuredCwd`, the folder a body-less start
   resolves to), **prepended** where the candidate list does not already hold it, and nowhere at all
   where it does.

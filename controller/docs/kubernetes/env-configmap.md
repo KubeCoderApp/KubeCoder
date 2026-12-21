@@ -16,7 +16,10 @@ and nothing here re-spells it. What composition resolves rather than copies:
 - **`repoDirs`** — the primary repo's directory name followed by each extra's `path`, in clone order.
   It is the worker's `kc project` fan-out set outright, and the *ordered head* of its launch-cwd
   candidate list, which also picks up repos the controller never cloned
-  ([launch-cwd-discovery.md](../../../worker/docs/sessions/launch-cwd-discovery.md)). The primary
+  ([launch-cwd-discovery.md](../../../worker/docs/sessions/launch-cwd-discovery.md)). The controller
+  reads it back off a running env's ConfigMap, for the [project list](../surfaces/project-list.md)
+  and, with `cwd`, the [launch-cwd list](../surfaces/launch-cwds.md), so both answer for the pod as
+  composed. The primary
   entry — first, and relied on as such — comes from `repo_dir_name`, the same
   single derivation the controller actually clones into, so it cannot drift from the on-disk
   checkout. The worker still never clones (D045).
