@@ -240,7 +240,7 @@ class SessionCwdsResponse(CamelModel):
     start resolves to — the worker's own ``config.LaunchCwd()`` — rendered through that same display
     rule, so a consumer compares it against ``cwds`` as a plain string and offers it beside them.
     One response answers both the render and the compare. Served by the worker's in-pod candidate
-    endpoints, and computed by the controller itself on surface ①.
+    endpoint, and computed by the controller itself on surface ①.
     """
 
     cwds: list[str] = Field(default_factory=list)

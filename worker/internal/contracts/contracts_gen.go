@@ -476,7 +476,7 @@ type RuntimeState struct {
 // beside them.
 // One response answers both the render and the compare. Served by the worker's
 // in-pod candidate
-// endpoints, and computed by the controller itself on surface ①.
+// endpoint, and computed by the controller itself on surface ①.
 type SessionCwdsResponse struct {
 	// ConfiguredCwd corresponds to the JSON schema field "configuredCwd".
 	ConfiguredCwd string `json:"configuredCwd"`
