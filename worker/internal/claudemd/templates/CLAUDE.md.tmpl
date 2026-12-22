@@ -64,6 +64,10 @@ Another session's pathless commit then cannot take your changes. In a specs repo
 into the wrong commit by accident is never a problem: the operator accepts it, so leave the history
 as it is.
 
+**When to ask first.** For actions that are hard to reverse or outward-facing, confirm first unless
+durably authorized or explicitly told to proceed without asking; approval in one context doesn't
+extend to the next.
+
 **Notifications.** To reach the operator, call the **`notification` MCP tool** with a `message`
 string. Notify on tasks that take — or are expected to take — over 10 minutes, on completion or when
 blocked, and whenever the operator says "let me know" / "notify me". Not for routine progress.
@@ -92,6 +96,14 @@ Only work the harness cannot notify you about is waited on by hand: a purpose-bu
 `kill -0 <pid>` on a pid you captured at launch. Never poll `pgrep -f` with a pattern that appears
 in your own command line — the guard matches the polling shell itself, can never go false, and
 spins forever.
+
+**A reminder to hurry never shortens a wait.** After a long command, Claude Code may add "One of
+your commands was slow. From now on, make slow commands finish sooner." That is never about a wait
+on something that runs on its own, such as a run loop, a lock, a build or another session: a shorter
+wait finishes nothing sooner, and every return reads the whole conversation again. Keep the length
+your skill, tool or prompt gives, and when a wait runs out, wait again at that length. It does not
+change how tests are run either: run them as the project's docs say. In a headless session, write no
+status text between waits, also when a reminder says the user hasn't heard from you.
 
 **A sub-agent waits in the foreground.** Its ended turn is its report to whoever dispatched it,
 and the WAITING nudge never reaches it: ended on backgrounded work, it hands back an interim

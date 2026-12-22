@@ -395,6 +395,17 @@ func TestCommitAndNotificationNote(t *testing.T) {
 				t.Errorf("shared working tree tip missing %q (ctx %+v)", want, ctx)
 			}
 		}
+		// The confirmation rule: Claude Code's own system prompt carries this sentence for some models
+		// only, so the preamble is what gives it to every session.
+		for _, want := range []string{
+			"hard to reverse or outward-facing, confirm first unless\ndurably authorized",
+			"explicitly told to proceed without asking",
+			"approval in one context doesn't\nextend to the next.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("confirm-first rule missing %q (ctx %+v)", want, ctx)
+			}
+		}
 		// The mechanism: the worker-hosted MCP tool.
 		if !strings.Contains(out, "`notification` MCP tool") {
 			t.Errorf("notification MCP tool guidance missing (ctx %+v)", ctx)
@@ -469,6 +480,20 @@ func TestWaitingOnWork(t *testing.T) {
 		// The failure mode that earned the rule.
 		if !strings.Contains(out, "pgrep -f") {
 			t.Errorf("pgrep self-match warning missing (ctx %+v)", ctx)
+		}
+		// The reminder Claude Code adds after a slow command, quoted so a session knows it: it
+		// shortens no wait and changes no test run.
+		for _, want := range []string{
+			"A reminder to hurry never shortens a wait.",
+			"make slow commands finish sooner.",
+			"every return reads the whole conversation again",
+			"when a wait runs out, wait again at that length",
+			"run them as the project's docs say",
+			"write no\nstatus text between waits",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("hurry-reminder rule missing %q (ctx %+v)", want, ctx)
+			}
 		}
 		// The reader the first paragraph does not fit: a sub-agent's ended turn is its report.
 		for _, want := range []string{

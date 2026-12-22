@@ -123,8 +123,10 @@ unprompted behaviour on the same footing, in the environments that render it):
 - **`## Commits & notifications`** — the commit strategy, a tip for a working tree another session
   may share (stage nothing until the commit, commit by path, so a pathless commit cannot take staged
   changes), the ruling that a change swept into the wrong commit in a specs repo is never a problem,
-  plus how and when to reach the operator. The
-  mechanism is the worker-hosted **`notification` MCP tool** (see [../api/mcp-server.md](../api/mcp-server.md)),
+  when to ask before acting, plus how and when to reach the operator. Claude Code's own system prompt
+  carries the ask-first sentence for some models and not for others, so the preamble states it for
+  every session. The mechanism is the worker-hosted **`notification` MCP tool** (see
+  [../api/mcp-server.md](../api/mcp-server.md)),
   never the host-only `send_message` script, which does not exist in a pod. Mechanism and trigger rule
   are stated together: an agent that knows *how* to notify but not *when* either never notifies or spams.
 - **`## Sub-agents`** — the mechanics every session that dispatches one needs: a sub-agent's
@@ -149,7 +151,13 @@ unprompted behaviour on the same footing, in the environments that render it):
   pid — and is what keeps the ban from being improvised around: a prohibition with no legitimate wait
   beside it is how the `pgrep -f` self-match spin got written. The first is a **category** rather
   than a command name — which waiters an environment has is its own configuration — while `kill -0`
-  needs nothing and is true everywhere. The fourth paragraph is for the reader the first does not fit,
+  needs nothing and is true everywhere. The fourth paragraph answers the reminder Claude Code adds
+  after a slow command, and quotes it so a session knows which one is meant. The reminder asks for
+  slow commands to finish sooner and for test suites to be split and run at the same time. Sessions
+  that took it to be about a wait on a run loop or a lock cut that wait from most of an hour to ten
+  seconds, each return a full read of the conversation; one that takes it to be about tests runs
+  suites side by side in a project that serialises them. The fifth paragraph is for the reader the
+  first does not fit,
   a sub-agent: its ended turn is its report and the WAITING nudge never reaches it, so it runs a long
   command in the foreground under `timeout(1)` rather than fall back, as one with a backgrounded
   Playwright run did, on the hand-built waiter the third paragraph forbids. This is the **single** copy of a rule that used to be
