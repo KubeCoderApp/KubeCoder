@@ -26,8 +26,8 @@ full module, so there is no reason to run the plain form.
   `SettingsOpts`.
 - **`MakeRuntime(opts)`** and its variants → a wired `*runtime.Runtime` with the fake capabilities,
   used by anything needing the capabilities tied together.
-- Fakes for every injected seam: code-tunnel, sshd, sessions, drive, notifier, open-signaler, cwds
-  and projects.
+- Fakes for every injected seam: code-tunnel, sshd, the editor, sessions, drive, notifier,
+  open-signaler, cwds and projects.
 
 Prefer extending these factories over hand-constructing config inline. Pass real `t.TempDir()`
 directories whenever a test touches the filesystem, and **assume no host path exists beyond the one
@@ -150,6 +150,14 @@ What stays faked is what sits *above* those binaries, or outside the pod:
   are driven without OpenSSH. The rendered `sshd_config` and `authorized_keys` are asserted as real
   files under a `t.TempDir()` the config's `SshdDir` points at, and the open-session count reads a
   `/proc` fixture laid out under one, a process tree in OpenSSH 10.0's layout.
+- **the editor** — `code serve-web` is a stand-in on both sides of the gate. Supervision runs a
+  stand-in process behind the `Editor.spawn` seam that serves, crashes or hangs, so the starts, the
+  restart backoff and the states are driven without VS Code; the gate fronts a stand-in HTTP and
+  WebSocket server listening for real on a Unix socket under a `t.TempDir()` the config's
+  `EditorSocket` points at. Each mimics what a probe of the real `serve-web` showed — the refusal
+  over a leftover socket file, the headers a page load answers with, the policy built from
+  `X-Forwarded-Host` or `Host`, the WebSockets held open — and the reap is proved on a real `sh` in
+  its own process group that leaves a background process behind, as `serve-web` leaves its server.
 - **the headless engine's spawn seam**, for the interleavings a real process cannot be asked for — a
   cancel landing inside the spawn, an orphaned turn, a torn line. Those tests drive a fake process,
   and that fake **honours the turn context exactly as the real spawn does**: it installs the
@@ -232,7 +240,8 @@ against a real tmux server included.
 The boundary is what no test home supplies: the real `claude` and `code` binaries are baked into the
 dev image alone, and `code tunnel`'s stdout comes from Microsoft's relay. Behaviour that depends on
 them — that a real Claude accepts the argv the worker composes, writes the artefacts the worker reads
-and honours `--resume`; live tunnel parsing — still needs the operator's live-cluster validation and
+and honours `--resume`; live tunnel parsing; the real editor behind the real gate, a browser's
+workbench and its WebSockets through it — still needs the operator's live-cluster validation and
 must not be claimed as sandbox-verified. Two halves of the launch path have left the set: **tmux**,
 whose chain, targeting and attach query are proved here against a real server, and the launched
 process itself, which is the shim running under that same real tmux. The shim is a reimplementation,

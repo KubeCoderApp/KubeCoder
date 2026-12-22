@@ -1,7 +1,7 @@
 # Shipping and installing the VS Code extension
 
-The worker ships KubeCoder's VS Code extension and installs it into the VS Code server an operator
-attaches to the pod, so that window can see the environment and reach its verbs (D095) — most
+The worker ships KubeCoder's VS Code extension and installs it into the VS Code servers a window on
+the pod runs on, so that window can see the environment and reach its verbs (D095) — most
 visibly, the already-restored Claude sessions coming back as terminal panels. This page is the
 worker's side of the feature: packaging, delivery, resolution and the two installs. What the
 extension then does is the [vscode-extension](../../vscode-extension/docs/index.md) subproject's.
@@ -24,26 +24,31 @@ absent rather than crashing.
 A composed env pod puts the file there; a dev `go build` does not, so `present` is false there. Both
 install paths gate on that one bool.
 
-## Two servers, two install paths
+## Three servers, two install paths
 
-There are two VS Code servers an operator can end up attached to, and only one of them has an
-install hook.
+There are three VS Code servers a window can end up on — the tunnel's, a Remote-SSH client's and the
+[web editor](capabilities/editor.md)'s — and only the tunnel's has an install hook.
 
 **Over the tunnel**, the CLI owns the server, so the tunnel start path appends
 `--install-extension <path>` to the `code tunnel` argv **only when the vsix is present** — absent
 omits the flag entirely with a loud warning, so the flag and the file can never diverge
 ([capabilities/code-tunnel.md](capabilities/code-tunnel.md)).
 
-**Over Remote-SSH**, the *client* downloads its own server into `~/.vscode-server` and there is no
-such hook — `remote.SSH.defaultExtensions` takes marketplace ids only. The two paths install into
-**disjoint server trees**: the tunnel's servers live under the per-pod CLI data dir (redirected to
+**Over Remote-SSH and in the editor**, the server is downloaded by someone else — a Remote-SSH
+*client* downloads its own into `~/.vscode-server`, the editor its release into the CLI data dir's
+`serve-web/` on the first request it gets — and there is no such hook:
+`remote.SSH.defaultExtensions` takes marketplace ids only. The two paths install into **disjoint
+server trees**: the tunnel's servers live under the per-pod CLI data dir's `servers` (redirected to
 `~/.vscode-cli-servers`), so the globs below can never select one. What is *not* disjoint is where
 an installed extension ends up — `~/.vscode-server/extensions/` is one shared per-home directory
-every server under that home reads, so a tunnel window's copy and a Remote-SSH window's copy are the
-same files. So `vscodeext.Installer` waits instead: every 30s (`InstallInterval`) it globs both
-Remote server layouts (`cli/servers/*/server/bin/code-server` and the legacy `bin/*/bin/code-server`)
-under `~/.vscode-server` until one matches, runs that server's own `code-server --install-extension
-<vsix> --force`, and returns. It globs once before its first tick, so a pod that comes back to a
+every server under that home reads, the editor's included, since it runs with no `--server-data-dir`
+of its own — so a copy installed through any of the three is the same files. So
+`vscodeext.Installer` waits instead: every 30s (`InstallInterval`) it looks under two roots until one
+holds a server — `~/.vscode-server`, for both Remote server layouts
+(`cli/servers/*/server/bin/code-server` and the legacy `bin/*/bin/code-server`), then the editor's
+`serve-web/`, for `<commit>/bin/code-server` — runs that server's own `code-server
+--install-extension <vsix> --force`, and returns. The editor's root is looked in only where the CLI
+data dir is set (`cfg.ServeWebDir()`). It globs once before its first tick, so a pod that comes back to a
 server the home tier kept does not wait out an interval; it runs off the readiness path — an env is
 Ready whether or not a window ever connects ([startup-and-lifecycle.md](startup-and-lifecycle.md)).
 An absent vsix makes it return at once. The operator installs nothing either way.
@@ -62,8 +67,11 @@ and a restart is an acceptable price for the rarer fault. An extension that leav
 dir therefore comes back when the environment is next restarted, not on its own.
 
 The attempt is spent **once, success or not**: a failed install is logged and not retried inside the
-pod. Two rules decide which server it is spent on, and both read the tree's own directory name —
-what `serverLayouts` carries a `depth` for.
+pod. The Remote root is searched first, so an editor release is the target only where the home holds
+no installable Remote server; a server from either root installs into the same extensions folder, so
+the order only picks which binary runs. Within a root, two rules decide which server the attempt is
+spent on, and both read the tree's own directory name — what each `serverLayout` carries a `depth`
+for.
 
 - **A staging tree is never the target.** `<name>.staging` (CLIs before 1.137) and
   `<name>.staging-<uuid>` (1.137 on) mark a server tree the VS Code CLI is still unpacking, so it is
@@ -72,9 +80,10 @@ what `serverLayouts` carries a `depth` for.
   abandoned ones ([vscode-server-stores.md](vscode-server-stores.md)). Nothing here says such a tree
   could not install — a home tier holding nothing but staging trees simply means the installer keeps
   waiting for a real one.
-- **The newest tree wins, where the CLI says which that is.** `cli/servers/lru.json` is the CLI's
+- **The newest tree wins, where the CLI says which that is.** Each root's `lru.json` —
+  `cli/servers/lru.json` under the Remote root, `lru.json` at the top of `serve-web/` — is the CLI's
   own recency index, a JSON array of tree names most-recent-first, and the first of its names present
-  among the globbed trees is the one installed through. It is an undocumented CLI internal that can
+  among that root's globbed trees is the one installed through. It is an undocumented CLI internal that can
   change shape without notice, so it is a **preference and never a gate**: absent, unreadable,
   unparseable, or naming none of the trees on disk, the pod still spends its attempt, on glob order.
   The legacy `bin/<commit>/` layout carries no such file and never did.

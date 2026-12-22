@@ -78,6 +78,17 @@ The transport carries no guarded route at all: it is deployment-wide with no sta
 thing surface ① offers is this redirect and the `capabilities.sshd` block on the env snapshot
 ([redirect-routes.md](redirect-routes.md), [ssh-host-identity.md](../state/ssh-host-identity.md)).
 
+## Web editor
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /environments/{envId}/editor/token` | the env's editor token, read from its worker on every call | operator | `200` `EditorToken` |
+
+The editor has no start, stop or open route: the worker runs it in every env, and surface ① offers
+its token here and where it is in the `capabilities.editor` block on the env snapshot
+([worker-client.md](../surfaces/worker-client.md)). Operator-only, so the env's own self-action token
+is refused it.
+
 ## Sessions
 
 Every route here but the launch-cwd list is a stateless proxy to the worker; that one the controller

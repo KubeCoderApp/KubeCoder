@@ -3,8 +3,8 @@
 An env pod runs the dev container beside whatever sidecars the manifest and config select — catalog
 **service** sidecars, **tool**/**toolchain** sidecars, an optional **image-builder** sidecar, an
 optional **Samba** sidecar — plus init containers, all sharing one network namespace and one PID
-namespace. This is who inside that pod is trusted with what, and why the three residuals that leaves
-are accepted rather than closed (D136).
+namespace. This is who inside that pod is trusted with what, who reaches the env's web editor, and
+why the three residuals that leaves are accepted rather than closed (D136).
 
 ## The premise: single-operator trust
 
@@ -92,8 +92,9 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   same request against the pod IP is a 404 (D071/D074); what it does not buy is isolation of the dev
   container from its sidecars. The **sshd** listener on `44522` is the deliberate exception to the
   bind rule rather than to the trust rule: it binds the pod IP and the env Service publishes it on
-  port 22, so it is reachable off-pod — and it is the one in-pod listener that authenticates its
-  caller ([ssh-transport.md](ssh-transport.md)). Neither surface hands back a projected secret — the session routes
+  port 22, so it is reachable off-pod — and it authenticates its caller
+  ([ssh-transport.md](ssh-transport.md)). The web editor's gate on `44558` listens on the pod IP
+  too and checks a token ([below](#the-web-editor)). Neither surface hands back a projected secret — the session routes
   return session and cwd data, the MCP tools answer with fixed status strings — but a co-pod
   caller can drive session lifecycle, claim tmux clients as VS Code viewers (which decides whether
   the phantom-attach reaper may detach them, and holds the environment in use for as long as it keeps
@@ -120,6 +121,31 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   mounts, and its daemon serves one thing — the kaniko executor, whatever the request said — so the
   grant it hands out is "run a build" rather than a root shell
   ([image-builder-daemon.md](../../worker/docs/image-builder-daemon.md)).
+
+## The web editor
+
+The env's web editor, `code serve-web`, runs with VS Code's own connection token off (D310,
+[the editor capability](../../worker/docs/capabilities/editor.md)), so whoever reaches it unchecked
+gets a terminal as the environment's user, in the dev container, under the worker's own environment —
+every secret of the dev container's row above included. There are three ways to it:
+
+- **The gate**, on `44558` of the pod's address, admits only the environment's editor token. The pod
+  IP is reachable from every co-pod container and from every pod in the cluster, and the env Service
+  publishes no port onto the gate, so the token is the whole lock there. It reaches a caller through
+  the controller's operator-only route, which refuses the env's own self-action token
+  ([controller-api.md](../api/controller-api.md#get-environmentsenvideditortoken--the-editors-token)).
+- **The sockets**, with no token: `/run/kubecoder/editor.sock`, and the `/tmp/code-<uuid>` socket of
+  the server a first request starts. `/run/kubecoder` is mounted on the dev container and, read-only,
+  on every tool and toolchain sidecar, and a read-only mount still lets a process connect to a socket
+  in it; the shared `/tmp` reaches the same containers
+  ([mounts.md](../../controller/docs/kubernetes/mounts.md)).
+- **The token file**, `~/.vscode-cli-data/kubecoder-editor-token`, `0600` in a per-env home overlay
+  every tool and toolchain sidecar mounts with the rest of the home stack.
+
+The sockets and the token file reach exactly the containers that already hold the environment's
+home, `/work` and `KUBECODER_*` tokens. A catalog service sidecar, the image builder and Samba mount none of
+`/run/kubecoder`, the shared `/tmp` or the home, which is why the editor listens on a socket there:
+on a loopback port the shared network namespace would hand each of them the tokenless editor.
 
 ## The three accepted residuals
 
@@ -205,6 +231,9 @@ these are its known ways out:
 - **The unauthenticated loopback surfaces.** The worker's session and MCP listeners answer a boxed
   caller like any co-pod one, so it can drive any session in the environment and start an unboxed
   one.
+- **The web editor.** Its socket under `/run/kubecoder` and its token file in the home are both in a
+  boxed process's reach, and the box adds no network namespace, so the gate is too. A terminal the
+  editor opens runs unboxed ([above](#the-web-editor)).
 - **What the scope keeps writable.** `$HOME` and `/tmp` are writable roots in every box, and
   unboxed processes read the same home: a file a boxed session leaves there that an unboxed one
   later loads or runs — a shell profile, a Claude settings file — acts unboxed.

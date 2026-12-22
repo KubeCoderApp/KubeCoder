@@ -98,9 +98,10 @@ belong to the scopes named:
    `/opt/kubecoder/share`, on the **dev container only** (D121,
    `controller/docs/kubernetes/worker-delivery.md`). Tool sidecars do not get it.
 4. The worker resolves the file relative to its own executable and installs it into the VS Code
-   server an operator attaches to (D095) — over the tunnel by passing `--install-extension` on the
-   `code tunnel` argv, and over Remote-SSH by waiting for a server to appear under `~/.vscode-server`
-   and running that one server's `code-server --install-extension … --force`, once per pod.
+   servers a window on the pod runs on (D095) — over the tunnel by passing `--install-extension` on
+   the `code tunnel` argv, and for Remote-SSH and the web editor by waiting for a server to appear
+   under `~/.vscode-server` or among the editor's releases and running that one server's
+   `code-server --install-extension … --force`, once per pod.
 
 The worker binaries arrive on a *separate* ImageVolume, mounted as the sibling `/opt/kubecoder/bin`,
 which is why the extension can launch `kc` as a bare `PATH` name

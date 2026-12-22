@@ -34,6 +34,7 @@ it is compared, belongs to the scope that enforces it.
 | MCP client → mcp-server (`/mcp`) | a static inbound bearer, or a JWT from an optional authorization server with the subject allow-listed — one gate decides, never two ([authorization.md](../../mcp-server/docs/authorization.md)). A `fleetAdmin` env pod's Claude is one such client, holding the static bearer ([fleet-admin.md](../platform/fleet-admin.md)) |
 | operator → bot | no token — a Telegram user-id allowlist (D040) |
 | in-pod caller → worker loopback listeners | none; the `127.0.0.1` bind is the boundary ([pod-internal-trust.md](../platform/pod-internal-trust.md)) |
+| in-cluster caller → an env's web editor gate | the env's **editor token**, in `X-Editor-Token` on every request — read off ① by a named client, never by the self-action token ([worker-api.md](../api/worker-api.md#the-editors-gate), [pod-internal-trust.md](../platform/pod-internal-trust.md#the-web-editor)) |
 | operator → env pod's sshd | the operator's **own SSH key**, listed deployment-wide in `controllerConfig.sshd.authorizedKeys`; the host authenticates back with a controller-signed host certificate ([ssh-transport.md](../platform/ssh-transport.md)) |
 
 ## Why a controller API at all
@@ -92,6 +93,12 @@ installs all use (D071/D103,
 the one that is deliberately *not* loopback-bound: the env Service publishes it on port 22 and the
 operator reaches it from their workstation, authenticated by key
 ([ssh-transport.md](../platform/ssh-transport.md)).
+
+The web editor's **gate** on `44558` is the worker's too, and is not surface ③ either: it serves no
+route of the worker's, the control token means nothing to it, and it passes a request carrying the
+env's editor token to VS Code's own web server unchanged. It listens on the pod IP, which only the
+cluster reaches, and its contract is a section of the worker's
+([worker-api.md](../api/worker-api.md#the-editors-gate)).
 
 The MCP adapter's own north-facing tool surface is **not** one of the `docs/api/*.md` contracts. It
 is defined by the code — the tool signatures' type hints *are* its schema — and documented in

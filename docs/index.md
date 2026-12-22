@@ -23,7 +23,8 @@ working in.
   nudge), and which component samples, records, projects and carries it.
 - [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the two wire surfaces (① and ③)
   split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod
-  channels that are additions to the worker surface rather than new ones.
+  channels that are additions to the worker surface rather than new ones, the web editor's gate
+  among them.
 
 `architecture/kubecoder.yaml` is not a topic doc: it is the hand-authored architecture artifact
 (component identities, wire surfaces, dependency edges) that `Jenkinsfile.architecture` validates and
@@ -43,13 +44,15 @@ the implementing phase's own branch
 - [api/controller-api.md](api/controller-api.md) — surface ①, the controller REST API: the
   `Environment` resource, the environment routes and the opt-in `wait` that holds five of them open
   until the environment is there, the fleet state stream, the worker-proxied
-  families behind one gate (code-tunnel, SSH transport, sessions, project runs), the project list
+  families behind one gate (code-tunnel, SSH transport, the web editor's token, sessions, project
+  runs), the project list
   and an environment's files under `/work`, both answered off the share, repo discovery,
   profiles and capacity, the named-client credential lifecycle, the per-project timers with their
   record and reasons and a run's log, prompt runs and the webhook their outcome is delivered to, the
   catalog, the logs redirect, and the status-code summary.
 - [api/worker-api.md](api/worker-api.md) — surface ③, the worker REST API: reachability and
-  auth, health and status, the code-tunnel and sshd capabilities, sessions and headless sessions,
+  auth, health and status, the code-tunnel, sshd and web editor capabilities (the editor's gate, its
+  token and the route that reads it), sessions and headless sessions,
   the unauthenticated localhost sub-path, projects, the notifications stream, the in-pod MCP
   server, env name, the status-code summary, and the mounted worker input contract.
 
@@ -103,7 +106,8 @@ Code and product conventions:
   than exempt from it.
 - [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake only
   what we don't control: real tmux, real git, real services, with scripted setup/teardown, the
-  availability rule that follows, and the `claude` shim as the external-binary case of it.
+  availability rule that follows, the `claude` shim as the external-binary case of it, and the
+  standing exceptions, the `code` CLI behind the tunnel and the web editor among them.
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
   (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, the
   sentinel origin the image stamps per instance at container start (D261) and what that forbids a
@@ -131,8 +135,8 @@ Code and product conventions:
   in the shared `~/.claude` tier (D162); KubeCoder ships no delivery seam, and that is the design.
 - [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — who inside an env pod is trusted
   with what (D136): why no container holds a Kubernetes credential, the shared network + PID
-  namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, the
-  three accepted residuals, and where a sandboxed headless session's box sits against them, with its
+  namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, who
+  reaches the web editor with and without its token (D310), the three accepted residuals, and where a sandboxed headless session's box sits against them, with its
   known ways out.
 - [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba sidecar
   exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), and the
@@ -164,7 +168,8 @@ Code and product conventions:
   hardlinks, free-space checks), the single-node coupling, and the three hazards on the
   PVC-instead-of-hostPath route.
 - [platform/image-requirements.md](platform/image-requirements.md) — what KubeCoder requires of the
-  images it does not own (D217): the dev container's binaries and their switches, the toolchain
+  images it does not own (D217): the dev container's binaries and their switches (`code` for the
+  web editor in every environment among them), the toolchain
   sidecar and local-home contracts, and the two ImageVolume rules — how one must be laid out, and
   that no image may depend on writing into `.local`.
 - [platform/homelab-implementation.md](platform/homelab-implementation.md) — what the operator's

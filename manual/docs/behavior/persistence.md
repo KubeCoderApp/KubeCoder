@@ -61,10 +61,10 @@ KubeCoder builds in four, and every environment gets all of them:
 
 | Directory | What it holds |
 | --- | --- |
-| `.vscode-server` | the VS Code Remote server a [Remote-SSH](ssh.md) window downloads (the big one), so reconnecting does not re-fetch it, trimmed at every start (below) — your Machine settings are *not* in here, see above |
+| `.vscode-server` | the VS Code Remote server a [Remote-SSH](ssh.md) window downloads (the big one), so reconnecting does not re-fetch it, trimmed at every start (below), and the extensions every VS Code server of the environment reads — your Machine settings are *not* in here, see above |
 | `.vscode-cli-servers` | the servers a [VS Code tunnel](tunnel.md) runs — trimmed at every start, and emptied where your deployment runs no tunnel |
 | `.vscode-remote-containers` | the VS Code remote-containers state |
-| `.vscode-cli-data` | the identity of a tunnel the environment runs, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one |
+| `.vscode-cli-data` | the identity of a tunnel the environment runs, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one; and the [web editor](web-editor.md)'s downloaded servers, trimmed at every start (below), and its token, which a Reset replaces |
 
 Three other sources add to that list, and all four are merged and de-duplicated:
 
@@ -91,12 +91,13 @@ yours to write in, empty until something writes to it, and seen by every other e
 not overlay it. It is not a window into the environment that declared the overlay: that environment
 sees its own directory mounted over this one.
 
-The two VS Code server directories are **trimmed at every start**. Each keeps at most three
-servers — the ones the environment used most recently — and loses every older server and every
-download left half-finished, so a window from a VS Code version the environment has not run lately
-downloads its server again. Where your deployment runs no [tunnel](tunnel.md), `.vscode-cli-servers`
-is emptied instead. The rest of `.vscode-server` is left alone: its extensions and VS Code's own data
-stay.
+The VS Code server directories — the two above and the web editor's downloads in
+`.vscode-cli-data` — are **trimmed at every start**. Each keeps at most three servers — the ones the
+environment used most recently — and loses every older server and every download left half-finished,
+so a window from a VS Code version the environment has not run lately downloads its server again.
+Where your deployment runs no [tunnel](tunnel.md), `.vscode-cli-servers` is emptied instead. The
+rest of `.vscode-server` is left alone — its extensions and VS Code's own data stay — and so is the
+rest of `.vscode-cli-data`, the tunnel's identity and the web editor's token among it.
 
 ### Per-pod: `~/.local` and `~/.kube`
 

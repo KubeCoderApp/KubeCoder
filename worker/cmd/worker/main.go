@@ -408,9 +408,10 @@ func run() error {
 	go editor.Run(bgCtx)
 
 	// The extension installer (slice 170): a Remote-SSH client downloads its OWN VS Code server under
-	// ~/.vscode-server, so the worker waits for one to appear, installs the shipped vsix through it,
-	// and stops — one attempt per pod. Like the supervisor above it is no setup step — an env is Ready
-	// whether or not a window ever connects.
+	// ~/.vscode-server, and the editor its release into the CLI data dir's serve-web/, so the worker
+	// waits for one to appear, installs the shipped vsix through it, and stops — one attempt per pod.
+	// Like the supervisors above it is no setup step — an env is Ready whether or not a window ever
+	// connects.
 	go vscodeext.NewInstaller(cfg, runner).Run(bgCtx)
 
 	// The headless idle reaper tears down a headless session idle for ≥1h (process + list entry +

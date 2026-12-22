@@ -22,7 +22,7 @@ Seven mounts, in the order the composer emits them, plus three conditional ones 
 | `/etc/kubecoder` | the env ConfigMap | the worker input contract ([env-configmap.md](env-configmap.md), D003) |
 | `/work` | `work` hostPath | the source tree |
 | `/var/lib/kubecoder-worker` | `state` hostPath | worker-private durable state (D099) |
-| `/run/kubecoder` (writable) | per-pod `emptyDir` | the worker writes `env-name` here (D113) |
+| `/run/kubecoder` (writable) | per-pod `emptyDir` | the worker writes `env-name` here (D113), and the web editor listens on `editor.sock` in it ([the editor capability](../../../worker/docs/capabilities/editor.md)) |
 | `/etc/claude-code` (read-only) | per-pod `emptyDir` | the managed Claude policy the policy-render init writes — the preamble, the managed settings and the hook scripts they register, and in a `fleetAdmin` env the MCP adapter registration (D137, [home-and-overlays.md](home-and-overlays.md)) |
 
 `/opt/kubecoder` itself is not a mount — it is an ordinary directory of the dev image holding those

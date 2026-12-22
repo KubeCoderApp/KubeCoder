@@ -27,6 +27,7 @@ the same fixture. Add a route there, not only here.
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
 | `GET /capabilities/sshd` | bearer | the sshd capability's `SshdStatus` |
 | `PUT /capabilities/sshd/host-identity` | bearer | the controller's host key + certificate push → 204 |
+| `GET /capabilities/editor/token` | bearer | the environment's editor token (`EditorToken`); **409 `capability-unavailable`** while the editor holds none |
 | `POST /sessions` | bearer | start an interactive session at an optional `cwd`, with an optional first instruction |
 | `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) — the same set `/status` carries |
 | `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
@@ -46,10 +47,11 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
 
 ## Conventions
 
-- **Capability shape.** A capability is a runtime interface (`CodeTunnel`, `Sshd`, `Sessions`)
-  fronted by a thin route; each capability's routes first call their own enablement
-  check — `requireTunnelEnabled`, `requireSshdEnabled` — which 409s `capability-unavailable` when
-  the env config carries no such block.
+- **Capability shape.** A capability is a runtime interface (`CodeTunnel`, `Sshd`, `Editor`,
+  `Sessions`) fronted by a thin route; each switchable capability's routes first call their own
+  enablement check — `requireTunnelEnabled`, `requireSshdEnabled` — which 409s
+  `capability-unavailable` when the env config carries no such block. The editor has no switch, so
+  its token route has no such check: it 409s only while the editor holds no token yet.
 - **Idempotent mutations.** `DELETE /sessions/{name}` returns 204 even for an unknown/already-stopped
   name, and tunnel `stop` is a no-op when inactive — mirroring the controller's idempotent-lifecycle
   contract.

@@ -70,7 +70,7 @@ folder; and the worker's private state — and then rebuilds the environment fro
 same identity: fresh clones from GitHub, setup hooks, the lot. A reset is a clean re-provision:
 what comes back is what your configuration asks for *now*, empty.
 
-Two consequences follow from that, and neither is obvious:
+Three consequences follow from that, and none is obvious:
 
 - the environment comes back with **no sessions** — the interactive registry is part of the private
   state that is wiped;
@@ -78,7 +78,9 @@ Two consequences follow from that, and neither is obvious:
   the same tunnel is one of those per-environment directories, so a Reset takes it, and the
   environment registers a fresh reservation on the way back up — which means it is subject to the
   reservation limit exactly as a Start is
-  ([the tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit)).
+  ([the tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit));
+- its [web editor](web-editor.md) comes back with a **new token**, so the old one opens nothing,
+  and the next open downloads VS Code's server again.
 
 What Reset keeps: the environment's id and display name, its address, its secrets, and the shared
 repository clones — those belong to the project rather than to this environment, and live outside
@@ -167,15 +169,15 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   copies left behind, the bot also sends an alert about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
   has gone bad since the pod was built, ownership that could not be applied, an outdated worker, a
-  setup command that failed, a tool container that restarted, an image builder or fleet reach the
-  deployment does not have.
+  setup command that failed, a tool container that restarted, a web editor that is not answering, an
+  image builder or fleet reach the deployment does not have.
   Warnings show on a running environment, which is the point of having them: the status alone would
   not.
 
   "Running" is not the same as "doing what you asked for", and the warning is the only thing that
   says so.
 
-Seven warnings ask something specific of you:
+Eight warnings ask something specific of you:
 
 - **the environment's manifest is invalid** — the environment was built from a `config.yaml`
   KubeCoder accepted, and the copy on disk has gone bad since, so it is reported with **no services
@@ -226,6 +228,11 @@ Seven warnings ask something specific of you:
   the tail of their output is on the environment's card in Telegram,
   and all of it is in the pod's log. **Fix the file the failing command lives in — `config.yaml` or
   that checkout's `project.yaml` — then restart**, which is what runs setup again.
+- **the environment's web editor is down** — VS Code's server for the browser, which every
+  environment runs ([the web editor](web-editor.md)), has not answered for the environment's first
+  two minutes, or has stopped answering since. Everything else about the environment is unaffected,
+  and the environment restarts the editor on its own while this shows. **Check the environment's
+  logs, then restart the environment.** The warning goes by itself the moment the editor answers.
 
 **One error asks something of you on an environment that is running.** *The environment is in
 recovery mode* means KubeCoder would not build from your `.kubecoder/config.yaml` at all, so it

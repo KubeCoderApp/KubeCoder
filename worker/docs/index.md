@@ -36,8 +36,9 @@ the root [`docs/`](../../docs/index.md).
   sites, what the CLI sends, and the tmux-only missing-dir fallback.
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
   the three families of shape deliberately kept worker-local.
-- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the eight background
-  goroutines, the three listeners, and the SIGTERM shutdown order (no preStop).
+- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the nine background
+  goroutines, the three listeners and the editor's gate beside them, and the SIGTERM shutdown order
+  (no preStop).
 - [env-use.md](env-use.md) — the environment-use monitor behind `/status`'s `activity` (D287): the
   window, SSH and turn halves, the 5 s sample that pokes only on a flip, the login poke, why `/status`
   serves the sample, and why `lastUsedAt` is process memory.
@@ -96,15 +97,17 @@ the root [`docs/`](../../docs/index.md).
   off an embedded zone database.
 - [vscode-extension.md](vscode-extension.md) — the `.vsix` as an image file resolved relative to the
   executable (never Go-embedded), the two ways it reaches a VS Code server (the tunnel's argv flag and
-  the Remote-SSH install the worker spends once per pod, on the newest non-staging server tree), and
-  the packaging script the image build needs.
+  the install the worker spends once per pod through a Remote-SSH server or an editor release — the
+  Remote root first, the newest non-staging tree in it), and the packaging script the image build
+  needs.
 - [vscode-machine-settings.md](vscode-machine-settings.md) — the Remote server's Machine
   `settings.json` symlinked onto one fleet-shared file: the two home tiers that make it work, the
   seed-only-when-absent rule, and why the establish is ungated and non-fatal.
-- [vscode-server-stores.md](vscode-server-stores.md) — the pod-start prune of the env's two VS Code
-  server stores (D278): the two most recently run server trees plus `lru.json`'s front kept, staging
-  trees and unkept `code-<commit>` binaries deleted, `lru.json` rewritten in the CLI's order, the
-  tunnel store emptied while the tunnel is off, and why it runs before sshd and the setup chain.
+- [vscode-server-stores.md](vscode-server-stores.md) — the pod-start prune of the env's three VS Code
+  server stores (D278): the two most recent server trees plus `lru.json`'s front kept — run-recency
+  for a client's trees, unpack time for the editor's releases — staging trees and unkept
+  `code-<commit>` binaries deleted, `lru.json` rewritten in the CLI's order, the tunnel store emptied
+  while the tunnel is off, and why it runs before sshd, the editor and the setup chain.
 
 ## HTTP surfaces (`api/`)
 
@@ -113,8 +116,9 @@ the root [`docs/`](../../docs/index.md).
   validated instead, and the remote project surface's deliberately `repoDirs`-only fan-out (D203).
 - [api/auth.md](api/auth.md) — the constant-time per-env bearer check, why it is wrapped **per route**,
   and why it is not the self-action token.
-- [api/problem-json.md](api/problem-json.md) — the six slugs, the always-absent `detail`, and the two
-  non-2xx paths that are plain text because the worker never renders them.
+- [api/problem-json.md](api/problem-json.md) — the eight slugs, the editor gate's two among them,
+  the always-absent `detail`, and the two non-2xx paths that are plain text because the worker never
+  renders them.
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
   sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the two hook routes —
   the SessionStart report and the bodyless turn-boundary poke that folds the display fields — the VS
@@ -122,7 +126,7 @@ the root [`docs/`](../../docs/index.md).
   the open-session push channel with its
   window-id routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
-  best-effort hub, the seven producers the `status-changed` poke fires from and the one route that
+  best-effort hub, the eight producers the `status-changed` poke fires from and the one route that
   fires only where its own fold wrote nothing, and what stays reaper-sampled (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
   tools — forward-only `notification` and the pod-acting `queue_resume_nudge` — how a call's identity
@@ -239,6 +243,11 @@ the root [`docs/`](../../docs/index.md).
   machine, the rendered config and its one `SetEnv` line, the render→spawn→restart supervisor, the
   open-session count off `/proc` and the login line (OpenSSH 10.0 or later), the pushed host identity
   applied over SIGHUP, and the Remote-SSH deep link.
+- [capabilities/editor.md](capabilities/editor.md) — the web editor, `code serve-web`, in every
+  environment from the pod's start (D310): why it listens on a Unix socket, the token gate that
+  publishes it on the pod's address and is bound per run, the environment's one editor token, the
+  supervisor's sshd backoff, the answer probe that sends nothing, the process-group reap, and the
+  argv and environment it starts with.
 
 ## The `claude` shim (`claude-shim/`)
 

@@ -172,11 +172,15 @@ says what happened even when the rider is silent.
 ## Worker-derived detail is presence-based, not suppressed (D092/D099)
 
 The worker's live detail — advisory-setup progress (`setup`), whether that sequence is still running
-(`setupRunning`), tunnel state and sshd state — comes from the in-memory `WorkerStatusCache`, which
+(`setupRunning`), tunnel state, sshd state and the web editor's — comes from the in-memory
+`WorkerStatusCache`, which
 holds the last `WorkerStatus` pulled from a running env's `GET /status` (see
 [notifications.md](../surfaces/notifications.md)). The projection attaches that detail purely from
 **cache-entry presence**: a running, reachable env has an entry and projects its detail; a stopped or
-unreachable env has no entry and projects none.
+unreachable env has no entry and projects none. The web editor's block (`store.py`'s
+`_editor_capability`) is that rule with one more input: its `address` joins the pod's IP to the gate
+port the worker reports, so an env with no entry **or** no pod IP reads `none` with no address, never
+half of one, while its `basePath`, fixed by the env id, rides every read.
 
 `setupRunning` rides that same presence gate rather than carrying a third state: an entry that has
 not claimed finality is a sequence still running, and an env with no entry is running none, so the

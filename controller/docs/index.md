@@ -28,7 +28,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
   every route with its auth class and whether it answers synchronously or 202s, which five take the
   optional `wait`/`waitMs` pair, including the two state streams, the headless-drive and
-  project-command proxies, the client-credential and enrollment routes, the two timer families and
+  project-command proxies, the editor-token route, the client-credential and enrollment routes, the
+  two timer families and
   a timer's run log, the prompt-run route, the env file routes, the usage route, `kill`, `restart`,
   `manifest-check`, `rename` and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
@@ -184,7 +185,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   session set, read off the worker's own registry where no worker can answer (D234).
 - [state/issues-channel.md](state/issues-channel.md) — the controller side of the issues channel
   (D165): `error` means the environment can't start, the stored and live producers, the four
-  SSH-transport warnings and the grace that keeps bring-up quiet, how a `detail`
+  SSH-transport warnings and the web editor's one, the grace that keeps bring-up quiet, how a `detail`
   is written to the budget that clamps it and where that is measured, the
   `status == error` always-explains-itself invariant, why `errored` does not read the projected
   channel, and the clear rules.
@@ -330,7 +331,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   `wait` — and the connect refusal that tells an absent env from an unreadable record.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
-  proxy (D149/D150), the project-command proxy (D152), the two pushes and what a failed one costs,
+  proxy (D149/D150), the project-command proxy (D152), the editor-token read that keeps and logs
+  nothing of the token, the two pushes and what a failed one costs,
   and the error mapping, with the headless create's relayed refusals.
 - [surfaces/project-list.md](surfaces/project-list.md) — `GET …/projects` answered off the share in
   every env status, no worker call: a running env walks the repos its pod was composed with (the env

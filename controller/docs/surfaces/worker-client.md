@@ -1,7 +1,7 @@
 # The worker control client (surface ③, outbound)
 
 Everything the controller sends *south* into a per-env worker goes through `WorkerClient`
-(`worker_client.py`) and the five services that wrap it — `tunnel.py`, `sessions.py`,
+(`worker_client.py`) and the six services that wrap it — `tunnel.py`, `editor.py`, `sessions.py`,
 `projects.py`, `rename_service.py`, `ssh_identity.py`. The `httpx` clients it rides and their timeout regimes are
 [wiring.md](../architecture/wiring.md); the inbound ① half of the boundary is
 [api-boundary.md](../architecture/api-boundary.md).
@@ -11,9 +11,9 @@ Everything the controller sends *south* into a per-env worker goes through `Work
 The worker serves a small control API on a dedicated in-pod port (`44555` — high and reserved, so it
 never collides with a catalog or app port) on the pod IP, and every request carries the env's control
 token as a bearer (D004, D063 — [auth.md](../architecture/auth.md)). The controller reaches it
-**only** for things that must happen while the pod runs: the code-tunnel proxy, the session proxy,
-the project-command proxy, the live display-name push, the SSH host-identity push, and a `/status`
-read ([notifications.md](notifications.md)). It never tells the worker what it did with an answer:
+**only** for things that must happen while the pod runs: the code-tunnel proxy, the editor-token
+read, the session proxy, the project-command proxy, the live display-name push, the SSH
+host-identity push, and a `/status` read ([notifications.md](notifications.md)). It never tells the worker what it did with an answer:
 the surface is a read, a command and — for the two pushes — a state-delivery surface, never a
 handshake. It never polls the worker for env state — that comes from the
 [watch](../state/watch.md).
@@ -30,7 +30,7 @@ so the call graph stays single-directional and a worker never needs to know wher
 
 ## Every proxy is stateless and re-resolves per call
 
-`tunnel.py`, `sessions.py` and the project run in `projects.py` share one shape: resolve the env's
+`tunnel.py`, `editor.py`, `sessions.py` and the project run in `projects.py` share one shape: resolve the env's
 `(pod IP, control token)` **off the event loop** (`anyio.to_thread` — the read touches k8s and
 disk), then `await` the async `httpx` call. Resolution is the enforcement point: an unknown env is
 the controller's own `404`, an env that is not `running` is `409 conflict`, and a missing pod IP or
@@ -121,8 +121,12 @@ That map is the **session** proxy's. Each proxy family owns its own, because a w
 something different at each: the project proxy maps only `404` (an unknown verb or component) and
 sends everything else — a `409` included — to `500 internal`, and the tunnel proxy maps `409` to
 `409 capability-unavailable` (the deployment composed no tunnel for the env, the only error the
-worker's three tunnel routes raise) and everything else to `500 internal`. The three are
-deliberately **not** converged behind one parameterised helper; what they share is the shape —
+worker's three tunnel routes raise) and everything else to `500 internal`. The editor-token read maps
+the same way, its `409` meaning the editor holds no token yet — its start still ahead, or a token the
+worker could not write — and is the one proxy whose answer is a secret: the token rides the response
+body alone, read afresh on every call, and nothing here logs it, the `httpx` error text naming the URL
+and status and never the body. The four are deliberately **not** converged behind one parameterised
+helper; what they share is the shape —
 resolve, call, map, log the raw text under an `env=` tag. The tunnel's map is also what keeps the
 unauthenticated `tunnel/open` collapse total: that route catches `ProblemException` *specifically*,
 so an unmapped worker error would escape it as a `500`

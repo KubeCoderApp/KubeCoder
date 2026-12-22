@@ -13,16 +13,23 @@ those two as possible.
 `Detail` is never populated by any worker call site — the constructor takes no detail — so a worker
 problem document is always `{type, title, status}`.
 
-## The six slugs
+## The eight slugs
 
 | Slug | Status | When |
 | --- | --- | --- |
 | `validation-error` | 400 | a headless create whose `env` carries a `KUBECODER_`-prefixed NAME or whose sandbox scope the worker cannot hold, and a headless response stream whose `format` is neither `condensed` nor `raw` |
 | `unauthenticated` | 401 | missing, invalid, or no configured control token ([auth.md](auth.md)) |
 | `not-found` | 404 | a `{name}` op on an unknown session name, **and** an unknown project verb or component |
-| `capability-unavailable` | 409 | a tunnel route on an env with no tunnel capability, an sshd route on an env with no sshd block, or a sandboxed headless create on a pod composed without the sandbox AppArmor profile |
+| `capability-unavailable` | 409 | a tunnel route on an env with no tunnel capability, an sshd route on an env with no sshd block, the editor-token route while the editor holds no token, or a sandboxed headless create on a pod composed without the sandbox AppArmor profile |
 | `session-busy` | 409 | a headless `send` the session refuses: a plain one while a turn is in flight, an opted-in one while that turn is ending or being interrupted |
+| `editor-token-refused` | 401 | the editor's gate, on a request without exactly one `X-Editor-Token` equal to the environment's editor token |
+| `editor-unreachable` | 502 | the editor's gate, while bound, when the editor's socket does not take its connection |
 | `internal` | 500 | see below |
+
+The two `editor-` slugs are the editor's gate's, which is not surface ③ but renders through the same
+`internal/problem` ([../capabilities/editor.md](../capabilities/editor.md#the-gate)). They are slugs of
+their own so a caller tells the gate's refusal and its unreachable answer from anything VS Code
+itself sends, which is never problem+json.
 
 The 404 path uses the unknown-session sentinels — one for an interactive name, one for a headless name
 — both mapped to `not-found`, plus the project service's unknown-verb and unknown-component sentinels,

@@ -91,6 +91,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | a [tool sidecar](../kubernetes/sidecars.md) whose restart counter has moved, naming the tools and why each stopped | `warning` | any status |
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
 | the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of four, below | `warning` | a worker-status entry, plus a grace for two of them |
+| the [web editor](../../../worker/docs/capabilities/editor.md) not answering — below | `warning` | a worker-status entry, plus the same grace |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
 
 The two `running`-gated entries are gated because their prose asserts it — an env still provisioning
@@ -203,14 +204,27 @@ lifecycle, and the environment runs its workload without it. Like the setup entr
 ride the worker-status entry and take no `running` gate — so none of their prose claims a status.
 
 The two pod-start states carry a **2-minute grace anchored on the pod's `started_at`**, which every
-healthy env passes through on the way up. It and the certificate's 24h threshold are the only two
-conditions on this channel that read the clock, and both condition whether an entry derives rather
-than appearing *inside* one — the prose still carries no per-read-varying value, so the change gate
+healthy env passes through on the way up. It, the web editor's grace below and the certificate's 24h
+threshold are the only conditions on this channel that read the clock, and each conditions whether
+an entry derives rather than appearing *inside* one — the prose still carries no per-read-varying
+value, so the change gate
 (D166,
 [../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) stays quiet across repeat reads. A fault that
 appears hours later is reported on the first pass that sees it. A worker reporting `disabled` under
 an enabled deployment — a pod composed before the switch was turned on — is quiet on purpose: the
 next roll composes it, and nothing about it is degraded.
+
+**The web-editor entry follows the SSH transport's "not accepting connections" one** (`_editor_issue`).
+The worker runs the editor in every env, so there is no `disabled` and no deployment switch to
+consult: any state but `running` is one condition — VS Code's server for the browser is not
+answering — and `failed` and `starting` file one entry, which holds steady across the supervisor's
+restart loop rather than following it ([the editor capability](../../../worker/docs/capabilities/editor.md)).
+It takes the transport's 2-minute grace on the same `started_at` anchor (`_EDITOR_GRACE`), rides the
+worker-status entry the same way — so a stopped or unreachable env, and one whose worker predates
+the editor, holds none — and goes on the first read after the editor answers. It is a `warning`: the
+editor gates no readiness and no lifecycle, and everything else in the env runs without it. Its
+prose names no product that frames the editor, and closes on the remedy — the environment's logs,
+then a restart.
 
 **A restart with nothing left outstanding does not file here.** An entry on this channel stands until
 something clears it, so what earns one is a condition that still costs the operator something — not

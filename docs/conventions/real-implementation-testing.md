@@ -97,7 +97,8 @@ tracked:
   leaves the suite green, which the operator ruled accepted but undesirable, bounded by the captured
   goldens and by `kubecoder@dev` continuing to roll the real binary on every push (D243). What is
   still faked sits above these: the advisory steps' subprocess runner and the `code` CLI behind the
-  tunnel. For those the interim floor holds — a change that composes or
+  tunnel and the web editor — the editor's a stand-in process for its supervision and a stand-in
+  server behind its gate, with the real `serve-web` checked live. For those the interim floor holds — a change that composes or
   parses one of their CLIs must probe the real binary ad hoc and shape its fixtures from captured
   output.
 - **bot** ([testing.md](../../bot/docs/testing.md)) — `FakeController` fakes a component we own, and

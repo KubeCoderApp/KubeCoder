@@ -22,7 +22,7 @@ The one image the agent itself runs in. Each requirement is unconditional unless
 | `/opt/kubecoder` as an ordinary directory | two ImageVolumes mount as siblings inside it, and the kubelet will not create a mountpoint in an image | `worker/internal/execsock/daemon.go`'s `Server` (`binDir` field), [cluster-quirks.md](cluster-quirks.md) | always |
 | `/usr/sbin/sshd` | the in-pod SSH transport | `worker/internal/capability/sshd.go`'s `sshdBinary` | `sshd.enabled` |
 | OpenSSH 10.0 or later as that `sshd` | an open SSH or SFTP session holds the environment in use, and the worker counts sessions by the process layout 10.0 introduced; an older daemon's sessions are miscounted | `worker/internal/capability/sshd_sessions.go`'s `countAuthenticatedSessions` | `sshd.enabled` |
-| `code` | the VS Code tunnel, and the Remote-SSH server download | `worker/internal/capability/codetunnel.go`'s `CodeTunnel.osSpawn` | `codeTunnel.enabled` or an SSH login |
+| `code`, with `serve-web` and every flag the worker passes it | the web editor; the VS Code tunnel; and the Remote-SSH server download | `worker/internal/capability/editor.go`'s `editorArgs`, `worker/internal/capability/codetunnel.go`'s `CodeTunnel.osSpawn` | always |
 
 ## The other images
 

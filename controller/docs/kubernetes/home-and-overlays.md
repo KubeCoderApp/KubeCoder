@@ -68,7 +68,7 @@ dirname is not already present, in the order **system → profile → manifest �
    catalog, in selector-declaration order (D115).
 
 **Each list belongs to whoever ships what writes the dir (D308).** The system list holds only
-KubeCoder's own VS Code state: the three server trees and the tunnel identity below. A dir the
+KubeCoder's own VS Code state: the three server trees, and the CLI data dir below. A dir the
 dev image's own tools write is the profile's to declare, since the profile names that image, so the
 deployment that picks the image decides what of its state is per-env. A tool-specific cache belongs to
 the toolchain that owns the tool and is declared on that catalog entry, so a repo need not know what a
@@ -77,7 +77,9 @@ entries: an image built from another toolchain's image declares the same overlay
 
 `.vscode-cli-data` earns its system slot: it holds the VS Code CLI's `code_tunnel.json` tunnel
 identity, so persisting it per env means the identity survives the pod, and rooting it at the per-env
-storage root keeps two concurrent envs on distinct tunnel ids (D088).
+storage root keeps two concurrent envs on distinct tunnel ids (D088). The web editor keeps its server
+releases (`serve-web/`) and the environment's editor token in it too, so the token survives a stop
+and a Reset makes a new one ([the editor capability](../../../worker/docs/capabilities/editor.md)).
 
 This one helper is the source of truth for **both** the pod's volumes and mounts and the host-side
 `mkdir` + `chown` in `storage.ensure_env`, so the dirs the pod mounts always equal the dirs storage
