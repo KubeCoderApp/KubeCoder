@@ -1649,9 +1649,10 @@ with `403 forbidden`. A client holding [`GET /stream`](#get-stream--the-fleet-st
 pushed the reading after every poll instead ([The usage channel](#the-usage-channel)).
 
 `windows` holds one entry per window the endpoint answered with an object, `five_hour` then
-`seven_day`; a window it answered `null` for, or with a `null` `resets_at`, is left out, so either
-may be missing. `window` is the endpoint's own key. `share` is the window's use as a fraction — the
-endpoint's percent ÷ 100, unclamped, so it may pass `1`. `resetsAt` is UTC, to the whole second.
+`seven_day`; a window it answered `null` for, or with a numeric `utilization` but a `null`
+`resets_at`, is left out, so either may be missing. `window` is the endpoint's own key. `share` is
+the window's use as a fraction — the endpoint's percent ÷ 100, unclamped, so it may pass `1`.
+`resetsAt` is UTC, to the whole second.
 `windows` carries no status or severity and no per-model window. A **stale** reading keeps the
 `takenAt` and `windows` of the last answer the controller could read; with none yet, `takenAt` is
 `null` and `windows` is empty.
