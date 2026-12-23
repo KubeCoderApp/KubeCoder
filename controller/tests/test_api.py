@@ -4430,9 +4430,8 @@ def test_the_fleet_stream_carries_every_poll_s_usage_reading_as_the_route_answer
             credentials.unlink()
         polls.append(asyncio.get_running_loop().create_task(usage.poll_once()))
 
-    status, _headers, frames = asyncio.run(
-        drive_sse(built.app, "/stream", headers=AUTH, want=4, on_frame=poll_again)
-    )
+    stream = drive_sse(built.app, "/stream", headers=AUTH, want=4, on_frame=poll_again)
+    status, _headers, frames = asyncio.run(asyncio.wait_for(stream, timeout=10))
 
     assert status == 200
     stale = client.get("/usage", headers=AUTH).json()
@@ -4511,9 +4510,8 @@ def _assert_the_usage_answer_goes_out(built: Any, sent: dict[str, Any] | None) -
     def poll_again(_index: int) -> None:
         polls.append(asyncio.get_running_loop().create_task(usage.poll_once()))
 
-    status, _headers, frames = asyncio.run(
-        drive_sse(built.app, "/stream", headers=AUTH, want=2, on_frame=poll_again)
-    )
+    stream = drive_sse(built.app, "/stream", headers=AUTH, want=2, on_frame=poll_again)
+    status, _headers, frames = asyncio.run(asyncio.wait_for(stream, timeout=10))
     assert status == 200
     for frame in frames:
         head, _, payload = frame.partition(b"\ndata: ")
