@@ -77,7 +77,8 @@ _FRAME_MODELS: dict[str, type[Frame]] = {
 }
 
 # Kinds the stream carries that the bot has no use for: dropped unparsed, and without the warning a
-# kind this build does not know gets. The controller sends `usage` on every connect.
+# kind this build does not know gets. The controller sends `usage` on every connect and after every
+# usage poll.
 _IGNORED_KINDS = frozenset({"usage"})
 
 

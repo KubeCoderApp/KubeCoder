@@ -9,7 +9,8 @@ the JSON key casing, so it also decides whether a field needs an explicit alias.
 `extra="forbid"`. Fields are declared **snake_case**, parse from either form, and serialize
 **camelCase**; FastAPI serializes response models `by_alias` by default, so the wire stays camelCase
 with no per-route effort. `extra="forbid"` closes the contract — an unknown key is rejected, not
-ignored.
+ignored. `UsageReading.answer` is a plain `dict[str, Any]` holding another service's JSON, so neither
+rule reaches inside it: its keys cross the wire as that service spells them.
 
 ## `ManifestBase` — the repo-owned YAML files
 

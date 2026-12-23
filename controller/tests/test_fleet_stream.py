@@ -1007,8 +1007,8 @@ def test_a_usage_reading_rides_its_own_frame_whole_and_unidentified(tmp_path: Pa
 
 
 def test_a_subscriber_is_seeded_with_the_current_usage_reading_on_connect(tmp_path: Path) -> None:
-    # V04: the seed is the poll's reading as it stands, "no reading yet" included, before any
-    # further change.
+    # V04: the seed is the poll's reading as it stands, "no reading yet" included, before any poll's
+    # frame.
     async def scenario() -> None:
         hub = _hub(tmp_path)
         hub.current_usage = lambda: NO_READING_YET

@@ -316,12 +316,13 @@ changing. Plan-writers assemble a slice's required reading from here.
   that is env-less, coalesced by request id and seeded on connect so no parked request is stranded,
   the session channel that carries an env's whole session set on a frame of its own rather than on
   the projection (D233), the timer channel fed from the timer store's commits, and the usage channel
-  the poll feeds and gates, seeded from the poll's own reading.
+  every poll feeds, ungated, seeded from the poll's own reading.
 - [surfaces/usage.md](surfaces/usage.md) — the Claude subscription's usage poll behind `GET /usage`
   and the fleet stream's usage channel: a fixed 10-minute poll of the OAuth usage endpoint on the
   shared credential's access token, never refreshed and never from session frames (D299), what a
   poll reads of the credential and keeps out of every log, the body it accepts, the backoff and
-  `Retry-After`, and the change gate that feeds the channel.
+  `Retry-After`, and the endpoint's whole answer carried raw and sent after every poll (D311), with
+  what is done to one that would not serialise.
 - [surfaces/env-state-stream.md](surfaces/env-state-stream.md) — surface ①'s per-env pushed
   environment state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed
   from the reconciler's chokepoint and its own whole-`Environment` change gate, the rename and

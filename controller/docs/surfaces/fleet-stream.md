@@ -141,12 +141,12 @@ and notification ones.
 
 ## The usage channel
 
-The Claude subscription's usage reading, whole, whenever the [usage poll](usage.md)'s reading
-changes. It is one fleet-wide value, so it is keyed by nothing.
+The Claude subscription's usage reading, whole, after every [usage poll](usage.md) (D311). It is one
+fleet-wide value, so it is keyed by nothing.
 
-- **The poll is its feed and its gate.** `UsagePoller` calls `publish_usage` with each reading that
-  changed, so this hub keeps neither a gate nor a copy of the reading for the channel. The call
-  writes one slot per subscriber and wakes it, the O(1) shape of `publish`.
+- **The poll is its feed, and nothing gates it.** `UsagePoller` calls `publish_usage` with each
+  poll's reading, one equal to the last included, and this hub keeps no copy of it. The call writes
+  one slot per subscriber and wakes it, the O(1) shape of `publish`.
 - **One slot per subscriber**, `UsageReading | None`, latest-wins: a subscriber that stops draining
   is handed the newest reading, not each one it missed.
 - **Unidentified and never replayed**, on the state channel's rule (D024).
@@ -154,8 +154,8 @@ changes. It is one fleet-wide value, so it is keyed by nothing.
   composition, as `pending_enrollments` is — both roots assign it the poll's `reading`, a hub with
   nothing wired onto it seeds no usage frame, and a both-roots test pins the wiring. It is read under
   the registration lock, so it must neither block nor take that lock. Seeding from the poll rather
-  than from the last published reading is what gives a connecting subscriber the latest `takenAt`,
-  though a poll that moved only `takenAt` published nothing. The poll holds its reading before it
+  than from the last published reading is what gives a subscriber that connects before the first poll
+  has ended its `no-reading-yet`, which is never published. The poll holds its reading before it
   publishes, with no `await` between, so a subscriber seeded with the older reading is already
   registered for the publish, and one connecting concurrently with it coalesces in its slot: one
   frame, not two.

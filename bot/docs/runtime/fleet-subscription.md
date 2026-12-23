@@ -48,8 +48,8 @@ that chat's lock, `ChatLive.lock`, covers ([event-rendering.md](event-rendering.
 The parser is deliberately forgiving in two places, both because dropping the connection would cost
 more than dropping the frame: a frame kind this build does not know is logged and skipped, and one
 whose payload does not validate is logged and skipped. A kind the bot knows and has no use for —
-`usage`, which the controller sends on every connect — is in `_IGNORED_KINDS` and dropped unparsed
-and unlogged. The seven kinds it does use map straight onto
+`usage`, which the controller sends on every connect and after every usage poll — is in
+`_IGNORED_KINDS` and dropped unparsed and unlogged. The seven kinds it does use map straight onto
 the renderer's seven entry points — `state` → `handle_state`, `gone` → `handle_gone`, `sessions` →
 `handle_sessions`, `notification` → `handle_notification`, `enrollment` → `handle_enrollment`,
 `timer` → `handle_timer`, `timer-gone` → `handle_timer_gone`
