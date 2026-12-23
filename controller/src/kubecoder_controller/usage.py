@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -42,8 +43,15 @@ MAX_BACKOFF_SECONDS = 3600.0
 CREDENTIALS_PATH = Path(".claude") / ".credentials.json"
 
 NO_READING_YET = UsageReading(
-    taken_at=None, stale=True, stale_reason=UsageStaleReason.no_reading_yet, windows=[]
+    taken_at=None,
+    stale=True,
+    stale_reason=UsageStaleReason.no_reading_yet,
+    windows=[],
+    answer=None,
 )
+
+# Half of a UTF-16 pair without its other half: JSON can escape one, UTF-8 has no form for it.
+_UNPAIRED_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 def _utcnow() -> datetime:
@@ -108,16 +116,29 @@ def parse_windows(body: Any) -> list[UsageWindow]:
             raise ValueError(f"{name.value}.resets_at: {resets!r}") from None
         if resets_at.tzinfo is None:
             raise ValueError(f"{name.value}.resets_at: {resets!r}")
+        try:
+            resets_at = resets_at.astimezone(UTC)
+        except OverflowError:
+            raise ValueError(f"{name.value}.resets_at: {resets!r}") from None
+        try:
+            share = utilization / 100
+        except OverflowError:
+            raise ValueError(f"{name.value}.utilization: {utilization!r}") from None
+        # The endpoint's sub-second part differs between its fields, so it is noise.
         windows.append(
-            UsageWindow(
-                window=name,
-                share=utilization / 100,
-                # The endpoint's sub-second part differs between its fields, so it is noise that
-                # must not register as a change.
-                resets_at=resets_at.astimezone(UTC).replace(microsecond=0),
-            )
+            UsageWindow(window=name, share=share, resets_at=resets_at.replace(microsecond=0))
         )
     return windows
+
+
+def sendable(answer: dict[str, Any]) -> dict[str, Any]:
+    """``answer`` as a reading can carry it: as it came, with U+FFFD in place of each unpaired
+    surrogate in a key or a value. Raises when a reading holding it still does not serialise, as
+    with one nested too deep, since every frame and every ``GET /usage`` would then raise too."""
+    text = json.dumps(answer, ensure_ascii=False)
+    sent = json.loads(_UNPAIRED_SURROGATE.sub("\N{REPLACEMENT CHARACTER}", text))
+    NO_READING_YET.model_copy(update={"answer": sent}).model_dump_json(by_alias=True)
+    return sent
 
 
 def retry_after_seconds(response: httpx.Response, now: datetime) -> float | None:
@@ -138,19 +159,18 @@ def retry_after_seconds(response: httpx.Response, now: datetime) -> float | None
     return max((at - now).total_seconds(), 0.0)
 
 
-def changed(before: UsageReading, after: UsageReading) -> bool:
-    """Whether ``after`` differs from ``before`` in anything but ``takenAt``."""
-    return before.model_dump(exclude={"taken_at"}) != after.model_dump(exclude={"taken_at"})
-
-
 class UsagePoller:
     """Polls the usage endpoint every 10 minutes from :meth:`start`, the first poll at once, holds
-    the latest :class:`UsageReading`, and hands each reading that :func:`changed` to ``publish``
-    (the fleet stream's ``usage`` channel) the moment it is held.
+    the latest :class:`UsageReading`, and hands every poll's reading to ``publish`` (the fleet
+    stream's ``usage`` channel) the moment it is held.
+
+    The reading carries the endpoint's last :func:`sendable` answer whole, beside the windows read
+    off it: a ``200`` whose windows cannot be read still brings its answer, and any other outcome
+    leaves the answer held before it.
 
     A failed call keeps the last windows, marks the reading stale and backs off: the interval
     doubles from 10 minutes up to an hour, and a ``Retry-After`` asking for longer is waited out;
-    the first answered call brings it back to 10 minutes. A poll that makes no call — no
+    the first readable answer brings it back to 10 minutes. A poll that makes no call — no
     credential, or a token past its ``expiresAt`` — is no failure and keeps the 10-minute cadence.
     """
 
@@ -169,6 +189,7 @@ class UsagePoller:
         self._clock = clock
         self._sleep = sleep
         self._reading = NO_READING_YET
+        self._answer: dict[str, Any] | None = None
         self._backoff = POLL_INTERVAL_SECONDS
         self._task: asyncio.Task[None] | None = None
 
@@ -223,13 +244,31 @@ class UsagePoller:
                 return self._failed(UsageStaleReason.rate_limited, response)
             return self._failed(UsageStaleReason.endpoint_error, response)
         try:
-            windows = parse_windows(response.json())
-        except ValueError as exc:
+            body = response.json()
+            self._hold_answer(body)
+            windows = parse_windows(body)
+        except (ValueError, RecursionError) as exc:
             logger.warning("usage endpoint answered a body this cannot read: %s", exc)
             return self._failed(UsageStaleReason.endpoint_error, response)
         self._backoff = POLL_INTERVAL_SECONDS
-        reading = UsageReading(taken_at=taken_at, stale=False, stale_reason=None, windows=windows)
+        reading = UsageReading(
+            taken_at=taken_at,
+            stale=False,
+            stale_reason=None,
+            windows=windows,
+            answer=self._answer,
+        )
         return self._settle(reading, POLL_INTERVAL_SECONDS)
+
+    def _hold_answer(self, body: Any) -> None:
+        if not isinstance(body, dict):
+            return
+        try:
+            self._answer = sendable(body)
+        except Exception as exc:  # noqa: BLE001 — held, it would raise in every subscriber's stream
+            logger.warning(
+                "usage endpoint answered a body this cannot send on: %s", type(exc).__name__
+            )
 
     def _stale(self, reason: UsageStaleReason) -> UsageReading:
         return UsageReading(
@@ -237,6 +276,7 @@ class UsagePoller:
             stale=True,
             stale_reason=reason,
             windows=self._reading.windows,
+            answer=self._answer,
         )
 
     def _failed(self, reason: UsageStaleReason, response: httpx.Response | None) -> float:
@@ -259,6 +299,5 @@ class UsagePoller:
         # Held first, then published, with no await between: the fleet stream seeds a connecting
         # subscriber from :attr:`reading`, so one seeded with the reading before this one is already
         # registered for this publish, and none is handed this one twice.
-        if changed(before, reading):
-            self._publish(reading)
+        self._publish(reading)
         return delay

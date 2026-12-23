@@ -4318,14 +4318,16 @@ def _usage_app(
     metadata_store: MetadataStore,
     *,
     clock: Callable[[], datetime] = lambda: USAGE_TAKEN_AT,
+    content: bytes = json.dumps(USAGE_ENDPOINT_BODY).encode(),
 ) -> tuple[Any, list[httpx.Request]]:
-    """The wired app over a usage endpoint answering the captured response, with a credential in
-    the shared home of the temp share; every request the endpoint gets is recorded."""
+    """The wired app over a usage endpoint answering ``content``, the captured response by default,
+    with a credential in the shared home of the temp share; every request the endpoint gets is
+    recorded."""
     requests: list[httpx.Request] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(200, json=USAGE_ENDPOINT_BODY)
+        return httpx.Response(200, content=content)
 
     built = build_controller_app(
         metadata_store=metadata_store,
@@ -4354,6 +4356,7 @@ def test_usage_answers_no_reading_yet_before_the_first_poll(
         "stale": True,
         "staleReason": "no-reading-yet",
         "windows": [],
+        "answer": None,
     }
     assert requests == []
 
@@ -4376,6 +4379,7 @@ def test_usage_answers_the_poll_s_reading_and_never_calls_the_endpoint(
                 {"window": "five_hour", "share": 0.08, "resetsAt": "2026-10-26T21:00:00Z"},
                 {"window": "seven_day", "share": 0.77, "resetsAt": "2026-10-29T10:00:00Z"},
             ],
+            "answer": USAGE_ENDPOINT_BODY,
         }
     assert len(requests) == 1
 
@@ -4403,35 +4407,115 @@ def test_the_lifespan_polls_the_usage_at_start(
     assert len(requests) == 1
 
 
-def test_the_fleet_stream_carries_the_usage_reading_as_the_route_answers_it(
+def test_the_fleet_stream_carries_every_poll_s_usage_reading_as_the_route_answers_it(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # V03/V04 at the composed root: a connect is seeded with what `GET /usage` answers now — its
-    # latest `takenAt` included, though the poll that moved only that published nothing — and the
-    # poll's next change rides one unidentified frame, again exactly as the route answers.
+    # V03/V04 at the composed root: a connect is seeded with what `GET /usage` answers now, and each
+    # poll after it rides one unidentified frame, again exactly as the route answers — the poll that
+    # moves `takenAt` alone, the one that goes stale and the one that is stale for the same reason.
     now = [USAGE_TAKEN_AT]
     built, _requests = _usage_app(config, settings, metadata_store, clock=lambda: now[0])
     usage = built.context.usage
     asyncio.run(usage.poll_once())
-    now[0] += timedelta(minutes=10)
-    asyncio.run(usage.poll_once())
     client = TestClient(built.app)
     held = client.get("/usage", headers=AUTH).json()
-    assert (held["takenAt"], held["stale"]) == ("2026-10-26T20:01:20Z", False)
+    assert (held["takenAt"], held["stale"]) == ("2026-10-26T19:51:20Z", False)
+    assert held["answer"] == USAGE_ENDPOINT_BODY
     credentials = Path(built.config.storage.home_mount_path) / ".claude" / ".credentials.json"
     polls: list[asyncio.Task[float]] = []
 
-    def lose_the_credential(_index: int) -> None:
-        credentials.unlink()
+    def poll_again(index: int) -> None:
+        now[0] += timedelta(minutes=10)
+        if index == 2:
+            credentials.unlink()
         polls.append(asyncio.get_running_loop().create_task(usage.poll_once()))
 
     status, _headers, frames = asyncio.run(
-        drive_sse(built.app, "/stream", headers=AUTH, want=2, on_frame=lose_the_credential)
+        drive_sse(built.app, "/stream", headers=AUTH, want=4, on_frame=poll_again)
     )
 
     assert status == 200
-    (seed_head, _, seed), (change_head, _, change) = (f.partition(b"\ndata: ") for f in frames)
-    assert (seed_head, json.loads(seed)) == (b"event: usage", held)
     stale = client.get("/usage", headers=AUTH).json()
-    assert (stale["takenAt"], stale["staleReason"]) == ("2026-10-26T20:01:20Z", "no-credential")
-    assert (change_head, json.loads(change)) == (b"event: usage", stale)
+    moved = {**held, "takenAt": "2026-10-26T20:01:20Z"}
+    assert stale == {**moved, "stale": True, "staleReason": "no-credential"}
+    heads, payloads = zip(*(f.split(b"\ndata: ") for f in frames), strict=True)
+    assert set(heads) == {b"event: usage"}
+    assert [json.loads(payload) for payload in payloads] == [held, moved, stale, stale]
+
+
+def _usage_body_with(extra: str) -> bytes:
+    """The captured response with one more field, ``"extra"``, holding ``extra`` as raw JSON."""
+    return f'{json.dumps(USAGE_ENDPOINT_BODY)[:-1]}, "extra": {extra}}}'.encode()
+
+
+@pytest.mark.parametrize(
+    ("content", "sent"),
+    [
+        (_usage_body_with(r'"\ud800"'), {**USAGE_ENDPOINT_BODY, "extra": "\ufffd"}),
+        (_usage_body_with(r'{"\udc00": 1}'), {**USAGE_ENDPOINT_BODY, "extra": {"\ufffd": 1}}),
+        (_usage_body_with("[NaN, 1e999]"), {**USAGE_ENDPOINT_BODY, "extra": [None, None]}),
+        (_usage_body_with(r'"a\r\n\nb"'), {**USAGE_ENDPOINT_BODY, "extra": "a\r\n\nb"}),
+        (_usage_body_with('{"a":' * 300 + "1" + "}" * 300), None),
+        (_usage_body_with("[" * 300 + "]" * 300), None),
+        (b"[" * 100_000 + b"]" * 100_000, None),
+        (b"<html>", None),
+    ],
+    ids=[
+        "surrogate-value",
+        "surrogate-key",
+        "no-json-number",
+        "line-breaks",
+        "deep-objects",
+        "deep-arrays",
+        "unparseable-depth",
+        "not-json",
+    ],
+)
+def test_no_usage_answer_breaks_the_route_or_the_stream(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    content: bytes,
+    sent: dict[str, Any] | None,
+) -> None:
+    built, _requests = _usage_app(config, settings, metadata_store, content=content)
+    _assert_the_usage_answer_goes_out(built, sent)
+
+
+@pytest.mark.parametrize("opening", ['{"a":', "["], ids=["objects", "arrays"])
+def test_the_deepest_usage_answer_sent_on_is_one_the_route_and_the_stream_can_write(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, opening: str
+) -> None:
+    # The poll decides alone what can be sent on, so its limit has to be the writers' own.
+    closing = {"[": "]"}.get(opening, "}")
+    sent = []
+    for levels in range(250, 260):
+        content = _usage_body_with(opening * levels + "1" + closing * levels)
+        built, _requests = _usage_app(config, settings, metadata_store, content=content)
+        asyncio.run(built.context.usage.poll_once())
+        answer = built.context.usage.reading.answer
+        sent.append(answer is not None)
+        _assert_the_usage_answer_goes_out(built, answer)
+    assert sent == sorted(sent, reverse=True)
+    assert set(sent) == {True, False}
+
+
+def _assert_the_usage_answer_goes_out(built: Any, sent: dict[str, Any] | None) -> None:
+    """The route, a connect's seed and the frame of the poll after it all carry ``sent``."""
+    usage = built.context.usage
+    asyncio.run(usage.poll_once())
+    resp = TestClient(built.app).get("/usage", headers=AUTH)
+    assert (resp.status_code, resp.json()["answer"]) == (200, sent)
+    polls: list[asyncio.Task[float]] = []
+
+    def poll_again(_index: int) -> None:
+        polls.append(asyncio.get_running_loop().create_task(usage.poll_once()))
+
+    status, _headers, frames = asyncio.run(
+        drive_sse(built.app, "/stream", headers=AUTH, want=2, on_frame=poll_again)
+    )
+    assert status == 200
+    for frame in frames:
+        head, _, payload = frame.partition(b"\ndata: ")
+        assert (head, json.loads(payload)) == (b"event: usage", resp.json())
+        assert payload.count(b"\n") == 2 and b"\r" not in payload

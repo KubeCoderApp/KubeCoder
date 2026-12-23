@@ -985,6 +985,7 @@ def _reading(share: float = 0.08, *, stale_reason: UsageStaleReason | None = Non
                 resets_at=datetime(2026, 10, 26, 21, tzinfo=UTC),
             )
         ],
+        answer={"five_hour": {"utilization": share * 100, "locked_reason": None}},
     )
 
 
@@ -1019,7 +1020,23 @@ def test_a_subscriber_is_seeded_with_the_current_usage_reading_on_connect(tmp_pa
             "stale": True,
             "staleReason": "no-reading-yet",
             "windows": [],
+            "answer": None,
         }
+        assert await _quiet(stream)
+
+    asyncio.run(scenario())
+
+
+def test_a_usage_reading_equal_to_the_last_rides_a_frame_again(tmp_path: Path) -> None:
+    # No gate on this channel: each publish is a poll's, and a drained subscriber gets each one.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        for _ in range(2):
+            hub.publish_usage(_reading())
+            assert _payload(await anext(stream)) == _reading().model_dump(
+                mode="json", by_alias=True
+            )
         assert await _quiet(stream)
 
     asyncio.run(scenario())

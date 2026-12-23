@@ -279,10 +279,12 @@ def test_an_unknown_frame_kind_is_ignored(controller) -> None:
 
 
 def test_a_usage_frame_is_dropped_without_a_warning(controller, caplog) -> None:
-    # Slice 251 V11: the controller sends `usage` on every connect and on each change of the
-    # reading, and the bot has no use for it — it reaches no handler, and unlike a kind this build
-    # does not know it logs nothing.
-    usage = '{"takenAt":null,"stale":true,"staleReason":"no-reading-yet","windows":[]}'
+    # Slice 251 V11: the controller sends `usage` on every connect and after every poll, and the bot
+    # has no use for it — it reaches no handler, and unlike a kind this build does not know it logs
+    # nothing.
+    usage = (
+        '{"takenAt":null,"stale":true,"staleReason":"no-reading-yet","windows":[],"answer":null}'
+    )
 
     async def body(d) -> None:
         lines = [

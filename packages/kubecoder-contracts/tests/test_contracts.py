@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -5280,6 +5281,7 @@ def test_usage_reading_serialises_camel_case_with_its_reason_present() -> None:
                 resets_at=datetime(2026, 10, 26, 21, tzinfo=UTC),
             )
         ],
+        answer={"five_hour": {"utilization": 8.0, "locked_reason": None}, "limits": []},
     )
     wire = reading.model_dump(mode="json", by_alias=True)
     assert wire == {
@@ -5287,13 +5289,37 @@ def test_usage_reading_serialises_camel_case_with_its_reason_present() -> None:
         "stale": False,
         "staleReason": None,
         "windows": [{"window": "five_hour", "share": 0.08, "resetsAt": "2026-10-26T21:00:00Z"}],
+        # The endpoint's own keys: opaque, so no alias touches them and a null entry stays.
+        "answer": {"five_hour": {"utilization": 8.0, "locked_reason": None}, "limits": []},
     }
     assert UsageReading.model_validate(wire) == reading
 
 
 def test_usage_reading_with_no_reading_yet_round_trips() -> None:
-    wire = {"takenAt": None, "stale": True, "staleReason": "no-reading-yet", "windows": []}
+    wire = {
+        "takenAt": None,
+        "stale": True,
+        "staleReason": "no-reading-yet",
+        "windows": [],
+        "answer": None,
+    }
     assert UsageReading.model_validate(wire).model_dump(mode="json", by_alias=True) == wire
+    # Present-but-null, never left out.
+    del wire["answer"]
+    with pytest.raises(ValidationError, match="answer"):
+        UsageReading.model_validate(wire)
+
+
+@pytest.mark.parametrize("answer", [[], "text", 1], ids=["list", "string", "number"])
+def test_a_usage_reading_s_answer_is_an_object(answer: Any) -> None:
+    with pytest.raises(ValidationError, match="answer"):
+        UsageReading(
+            taken_at=None,
+            stale=True,
+            stale_reason=UsageStaleReason.endpoint_error,
+            windows=[],
+            answer=answer,
+        )
 
 
 @pytest.mark.parametrize(
@@ -5303,7 +5329,7 @@ def test_usage_reading_carries_a_reason_exactly_when_stale(
     stale: bool, reason: UsageStaleReason | None
 ) -> None:
     with pytest.raises(ValidationError, match="exactly when the reading is stale"):
-        UsageReading(taken_at=None, stale=stale, stale_reason=reason, windows=[])
+        UsageReading(taken_at=None, stale=stale, stale_reason=reason, windows=[], answer=None)
 
 
 def test_usage_vocabularies_are_closed() -> None:
@@ -5320,9 +5346,15 @@ def test_usage_vocabularies_are_closed() -> None:
         UsageWindow.model_validate(
             {"window": "seven_day_opus", "share": 0.1, "resetsAt": "2026-10-29T10:00:00Z"}
         )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="staleReason"):
         UsageReading.model_validate(
-            {"takenAt": None, "stale": True, "staleReason": "unknown", "windows": []}
+            {
+                "takenAt": None,
+                "stale": True,
+                "staleReason": "unknown",
+                "windows": [],
+                "answer": None,
+            }
         )
 
 

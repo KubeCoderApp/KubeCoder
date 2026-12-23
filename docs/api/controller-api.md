@@ -982,7 +982,7 @@ One connection carrying the controller's projection of **every** environment: th
 gone, and — each on its own policy — the agent notifications no fetch of that state could hand a
 client back, the client-enrollment requests waiting for an operator's answer, each env's whole
 Claude Code session set whenever it changes, every timer whenever it changes, and the Claude
-subscription's usage reading whenever it changes. `text/event-stream`; a `: keepalive` comment line every
+subscription's usage reading after every poll. `text/event-stream`; a `: keepalive` comment line every
 20s keeps an idle stream inside the ingress's read timeout. This is how a fleet-wide client — the bot, a dashboard — holds the fleet
 without polling: it keeps the state it was last pushed and re-reads nothing.
 
@@ -1157,20 +1157,18 @@ and pushes nothing.
 ### The usage channel
 
 The Claude subscription's [usage reading](#usage--the-claude-subscriptions-limits-read-only), pushed
-whenever it changes, as the same `UsageReading` `GET /usage` answers at that moment. Only the
-controller's poll changes it, so at most one frame follows each poll. The reading **changes** when
-anything but `takenAt` differs from the one before: a window's `share` or `resetsAt`, a window
-appearing or leaving, `stale` or `staleReason` — so going stale, and fresh again, is a change. A poll
-that moves only `takenAt` pushes nothing, so the `takenAt` a client holds off this channel can be
-older than the route's.
+after every poll the controller makes, as the same `UsageReading` `GET /usage` answers at that
+moment. A poll pushes its reading whether or not it got an answer and whether or not anything in the
+reading moved: one that moves only `takenAt`, one that fails as the poll before it did and one that
+makes no call each push one frame. A client that wants changes alone compares the readings itself.
 
 - **One value, latest-wins.** A subscriber holds one pending reading rather than a queue: one that
   stops draining is handed the newest reading, not each one it missed.
 - **Unidentified and never replayed.** No `id:` field, no cursor, no resume — the state channel's
   rule ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
 - **Seeded on connect.** A subscriber attaching is sent the reading as the route answers it then,
-  `takenAt` included — `no-reading-yet` too — before any further change. The seed and a reading
-  published concurrently are **one** frame, not two.
+  `no-reading-yet` too, before any poll's frame. The seed and a reading published concurrently are
+  **one** frame, not two.
 
 ---
 
@@ -1633,12 +1631,13 @@ the allocatable and committed figures and `null` usage fields — "no reading", 
 
 ### `GET /usage` — the five-hour and weekly usage, as the controller last read it
 ```jsonc
-{ "takenAt": "2026-10-26T19:51:20Z",  // when the endpoint answered these figures; null while this controller process has had no answer
-  "stale": false,                     // false only when the latest poll got an answer
+{ "takenAt": "2026-10-26T19:51:20Z",  // when the endpoint answered the figures in windows; null while this controller process has had no answer it can read
+  "stale": false,                     // false only when the latest poll got an answer the controller can read
   "staleReason": null,                // why the latest poll got none (below); null exactly when stale is false
   "windows": [
     { "window": "five_hour", "share": 0.08, "resetsAt": "2026-10-26T21:00:00Z" },
-    { "window": "seven_day", "share": 0.77, "resetsAt": "2026-10-29T10:00:00Z" } ] }
+    { "window": "seven_day", "share": 0.77, "resetsAt": "2026-10-29T10:00:00Z" } ],
+  "answer": { "five_hour": { "utilization": 8.0, "resets_at": "2026-10-26T21:00:00.492967+00:00", … }, … } }  // the endpoint's whole answer, as it came; null until there is one
 ```
 
 The figures are the Claude subscription's, from its OAuth usage endpoint
@@ -1647,14 +1646,32 @@ when the controller starts, then every 10 minutes. The route never calls the end
 what the latest poll left, always `200` — and the reading lives in memory only, so a controller
 restart starts again at `no-reading-yet`. Any named client may read it; an env principal is refused
 with `403 forbidden`. A client holding [`GET /stream`](#get-stream--the-fleet-state-stream-sse) is
-pushed each change of the reading instead ([The usage channel](#the-usage-channel)).
+pushed the reading after every poll instead ([The usage channel](#the-usage-channel)).
 
 `windows` holds one entry per window the endpoint answered with an object, `five_hour` then
 `seven_day`; a window it answered `null` for, or with a `null` `resets_at`, is left out, so either
 may be missing. `window` is the endpoint's own key. `share` is the window's use as a fraction — the
-endpoint's percent ÷ 100, unclamped, so it may pass `1`. `resetsAt` is UTC, to the whole second. The
-reading carries no status or severity and no per-model window. A **stale** reading keeps the last answered `takenAt` and
-`windows`; with no answer yet, `takenAt` is `null` and `windows` is empty.
+endpoint's percent ÷ 100, unclamped, so it may pass `1`. `resetsAt` is UTC, to the whole second.
+`windows` carries no status or severity and no per-model window. A **stale** reading keeps the
+`takenAt` and `windows` of the last answer the controller could read; with none yet, `takenAt` is
+`null` and `windows` is empty.
+
+`answer` is the endpoint's whole answer: the JSON object of its latest `200`, with the endpoint's own
+keys, values and `null` entries, none of them interpreted. It is always present.
+
+- **An answer the controller cannot read is still sent on.** A `200` whose JSON object does not give
+  the two windows makes the reading stale with `endpoint-error`, and `answer` is that new object
+  beside the older `windows`.
+- **Without an answer it repeats the last one.** An error status, a body that is not a JSON object,
+  an unreachable endpoint and a poll that makes no call all leave it as it was. It is `null` only
+  until the first answer since the controller started that can be sent on.
+- **Text and numbers JSON cannot carry are replaced in place.** U+FFFD replacement characters stand
+  for an unpaired surrogate escape (`"\ud800"`) in a key or a value, and `null` for a number JSON has
+  no form for (`NaN`, `1e999`).
+- **An answer that cannot be sent on even so**, such as one nested too deep, leaves `answer` as it
+  was. The other fields still follow the new answer, so a fresh reading can hold an older `answer`.
+- **`takenAt` dates `windows`, never `answer`.** `answer` can be newer, after one the controller could
+  not read its windows from, or older, after one it could not send on.
 
 `staleReason` is one of a closed set:
 
@@ -1665,15 +1682,15 @@ reading carries no status or severity and no per-model window. A **stale** readi
 | `token-expired` | found the access token past its `expiresAt` and made no call |
 | `token-rejected` | was refused by the endpoint: `401` or `403` |
 | `rate-limited` | was answered `429` |
-| `endpoint-error` | failed any other way: unreachable, timed out, any other status, or a body the controller cannot read |
+| `endpoint-error` | failed any other way: unreachable, timed out, any other status, or a `200` whose body the controller cannot read |
 
 The access token is the shared home's `.claude/.credentials.json`'s, read afresh on every poll: the
 controller never writes that file and never refreshes the token, so a token past its `expiresAt`
 stays `token-expired` until a running `claude` refreshes the file, and the next poll picks that up.
-Nothing of the credential appears in any answer. A **failed call** — `token-rejected`,
+Nothing of the credential appears in any response. A **failed call** — `token-rejected`,
 `rate-limited`, `endpoint-error` — backs the next one off: the interval doubles from 10 minutes up to
-an hour, a `Retry-After` asking for longer is waited out, and the first answered call brings it back
-to 10 minutes. A poll that makes no call is no failure and keeps the 10-minute cadence.
+an hour, a `Retry-After` asking for longer is waited out, and the first answer the controller can
+read brings it back to 10 minutes. A poll that makes no call is no failure and keeps the 10-minute cadence.
 
 ---
 

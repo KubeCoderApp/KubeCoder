@@ -82,12 +82,12 @@ timer the hub holds, which is the session channel's rule:
 - **A departure drops the timer from the seed** and rides the wire once, as ``timer-gone``.
 
 A sixth kind rides it too — **usage frames** (``event: usage``, slice 251): the Claude
-subscription's usage reading, as ``GET /usage`` answers it, whenever the poll's reading changes. It
-holds one value rather than one per key:
+subscription's usage reading, as ``GET /usage`` answers it, after every poll. It holds one value
+rather than one per key:
 
-- **The poll is its feed and its gate** (:class:`~kubecoder_controller.usage.UsagePoller`): it calls
-  :meth:`FleetStreamHub.publish_usage` with each reading that changed, so this hub keeps no gate of
-  its own for the channel.
+- **The poll is its feed, and nothing gates it**
+  (:class:`~kubecoder_controller.usage.UsagePoller`): it calls :meth:`FleetStreamHub.publish_usage`
+  with each poll's reading, one equal to the last included.
 - **One latest-wins slot per subscriber**, seeded on connect from the poll's current reading
   (:attr:`FleetStreamHub.current_usage`) under the registration lock, which is what makes the seed
   and a concurrent publish one frame.
@@ -372,9 +372,9 @@ class FleetStreamHub:
             self._wake(sub)
 
     def publish_usage(self, reading: UsageReading) -> None:
-        """Hand a changed usage reading to every subscriber's one usage slot, latest-wins.
+        """Hand a usage reading to every subscriber's one usage slot, latest-wins.
 
-        The poll calls it with each reading that changed, from the event loop, and it is O(1) per
+        The poll calls it with every poll's reading, from the event loop, and it is O(1) per
         subscriber like :meth:`publish`, whether or not anyone is draining."""
         with self._lock:
             subs = list(self._subs)

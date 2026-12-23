@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import AwareDatetime, BeforeValidator, Field, model_validator
 
@@ -655,7 +655,8 @@ class UsageWindowName(StrEnum):
 
 
 class UsageStaleReason(StrEnum):
-    """Why a usage reading is stale: the outcome of the latest poll, which got no answer."""
+    """Why a usage reading is stale: the outcome of the latest poll, which got no answer the
+    controller can read."""
 
     no_reading_yet = "no-reading-yet"
     no_credential = "no-credential"
@@ -678,14 +679,19 @@ class UsageReading(CamelModel):
     """`GET /usage`'s `200`: the Claude subscription's usage as the controller's poll last read it.
 
     `takenAt` is when the endpoint answered the figures `windows` carries, `null` while this
-    controller process has had no answer. A stale reading keeps the last answered `takenAt` and
-    `windows`, and `staleReason` says why the latest poll got no answer; it is `null` exactly when
-    the reading is fresh."""
+    controller process has had no answer it can read. A stale reading keeps the last readable
+    answer's `takenAt` and `windows`, and `staleReason` says why the latest poll read none; it is
+    `null` exactly when the reading is fresh.
+
+    `answer` is the endpoint's whole answer, a JSON object whose keys and values are opaque here:
+    the last one that could be sent on, on a stale reading too, and `null` while there is none.
+    `takenAt` does not date it."""
 
     taken_at: AwareDatetime | None
     stale: bool
     stale_reason: UsageStaleReason | None
     windows: list[UsageWindow]
+    answer: dict[str, Any] | None
 
     @model_validator(mode="after")
     def _reason_iff_stale(self) -> UsageReading:

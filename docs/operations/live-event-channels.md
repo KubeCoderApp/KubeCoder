@@ -80,8 +80,8 @@ delete. Start or end a Claude session, or let one finish a turn, and watch that 
 frame carry its whole set. Create a timer (`POST /timers`) and delete it again, and watch an
 `event: timer` carry the whole `Timer`, then an `event: timer-gone` carry `{"timerId": …}`. The
 `event: usage` frame carries the Claude subscription's usage reading, the same JSON
-`GET /usage` answers; after the seed, a new one follows a poll only when the reading changed, so at
-most one per poll — every 10 minutes, longer while it backs off. Two other
+`GET /usage` answers; after the seed, one follows every poll, whether or not the reading changed —
+every 10 minutes, longer while the poll backs off. Two other
 kinds ride the same subscription: `event: notification` replays an agent's message from this
 client's cursor, and `event: enrollment` announces a parked client-enrollment request — that one is
 seeded on connect too, from whatever is still parked.
