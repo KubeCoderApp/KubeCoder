@@ -424,15 +424,16 @@ def build_context(
     stuck_env_loop = StuckEnvLoop(stuck_env)
 
     # 083 — the boot upgrade roll (D156): restart every env whose live pod was composed by an older
-    # deployment, so no env pod ever runs a stale worker against a newer controller. A one-shot pass
-    # in the app lifespan (after the watch warms the cache + after the stuck-env kick), spawned as a
-    # background task behind the socket bind; it drives the normal stop→start ops, never a raw pod
-    # delete.
+    # deployment, so no env pod ever runs a stale worker against a newer controller, or started with
+    # another value of a secret than the cluster holds now. A one-shot pass in the app lifespan
+    # (after the watch warms the cache + after the stuck-env kick), spawned as a background task
+    # behind the socket bind; it drives the normal stop→start ops, never a raw pod delete.
     upgrade_roll = UpgradeRollService(
         metadata_store,
         cache,
         reconciler,
         env_service,
+        k8s,
         deployment_id=settings.deployment_id,
     )
 

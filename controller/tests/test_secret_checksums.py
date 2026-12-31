@@ -17,11 +17,11 @@ from kubecoder_contracts import Manifest
 from kubecoder_controller.config import ControllerConfig, FleetAdapter
 from kubecoder_controller.constants import SECRET_CHECKSUMS_ANNOTATION
 from kubecoder_controller.k8s import K8sClient
+from kubecoder_controller.live import start_secret_references
 from kubecoder_controller.podcomposer import PodComposer
 from kubecoder_controller.secret_checksums import (
     secret_checksums,
     stamp_secret_checksums,
-    start_references,
 )
 
 from .conftest import (
@@ -34,6 +34,7 @@ from .conftest import (
     FakeCoreV1,
     _api_exception,
     fake_secret_catalog,
+    read_back_pod,
 )
 
 ENV_ID = "pvginkel-designassistant-abc123"
@@ -84,6 +85,12 @@ def _pod(
     ).pod
 
 
+def _references(pod: Any) -> set[tuple[str, str | None]]:
+    """What the pod reads at its start, less the env's own control Secret, whose tokens every pod
+    reads."""
+    return {ref for ref in start_secret_references(pod) if ref[0] != f"{ENV_ID}-control"}
+
+
 # --- which references count ------------------------------------------------------------
 
 
@@ -111,25 +118,30 @@ def test_every_value_a_pod_reads_only_at_its_start_is_a_reference() -> None:
         "secrets": {"OPENAI_API_KEY": "openai-api-key"},
         "secretFiles": ["file-key"],
     }
-    pod = _pod(manifest, "service-key", "deployment-key", "file-key", config=config)
-
-    assert start_references(ENV_ID, pod) == {
-        (CATALOG_SECRET_NAME, "github-rw"),
-        (CATALOG_SECRET_NAME, "openai-api-key"),
-        (CATALOG_SECRET_NAME, "deployment-key"),
-        (CATALOG_SECRET_NAME, "service-key"),
-        (CATALOG_SECRET_NAME, "kubeconfig"),
-        (CATALOG_SECRET_NAME, "kubeconfig-prd-write"),
-        (FLEET_SECRET, "token"),
-        (SAMBA_SECRET, None),
-    }
+    composed = _pod(manifest, "service-key", "deployment-key", "file-key", config=config)
+    # Asked of the body the composer wrote and of the pod the kubernetes client hands back, whose
+    # keys are spelled otherwise: a reference seen in one alone would read as a change for ever.
+    assert (
+        _references(read_back_pod(composed))
+        == _references(composed)
+        == {
+            (CATALOG_SECRET_NAME, "github-rw"),
+            (CATALOG_SECRET_NAME, "openai-api-key"),
+            (CATALOG_SECRET_NAME, "deployment-key"),
+            (CATALOG_SECRET_NAME, "service-key"),
+            (CATALOG_SECRET_NAME, "kubeconfig"),
+            (CATALOG_SECRET_NAME, "kubeconfig-prd-write"),
+            (FLEET_SECRET, "token"),
+            (SAMBA_SECRET, None),
+        }
+    )
 
 
 def test_the_secret_files_volume_is_no_reference() -> None:
     # The kubelet refreshes it in place, so the pod never holds an old value of it.
     pod = _pod({"cwd": "DesignAssistant", "secretFiles": ["file-key"]}, "file-key")
     assert "file-key" in json.dumps(pod["spec"]["volumes"])
-    assert start_references(ENV_ID, pod) == {(CATALOG_SECRET_NAME, "kubeconfig")}
+    assert _references(pod) == {(CATALOG_SECRET_NAME, "kubeconfig")}
 
 
 def test_a_key_that_is_a_file_and_a_variable_counts_for_the_variable() -> None:
@@ -140,7 +152,7 @@ def test_a_key_that_is_a_file_and_a_variable_counts_for_the_variable() -> None:
         "shared-key",
         config={**SAMPLE_CONFIG, "secrets": {"SHARED": "shared-key"}},
     )
-    assert (CATALOG_SECRET_NAME, "shared-key") in start_references(ENV_ID, pod)
+    assert (CATALOG_SECRET_NAME, "shared-key") in _references(pod)
 
 
 def test_a_reference_a_catalog_container_brings_along_counts() -> None:
@@ -164,7 +176,7 @@ def test_a_reference_a_catalog_container_brings_along_counts() -> None:
         "services": ["postgres"],
         "tools": [{"use": "esp-idf"}],
     }
-    assert start_references(ENV_ID, _pod(manifest, config=config)) == {
+    assert _references(_pod(manifest, config=config)) == {
         ("postgres-auth", "password"),
         ("esp-auth", None),
         (CATALOG_SECRET_NAME, "kubeconfig"),
@@ -262,11 +274,11 @@ def test_what_cannot_be_read_has_no_checksum_and_a_warning(
 
     assert {name: set(keys) for name, keys in checksums.items() if keys} == {"catalog": {"a"}}
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
-        f"env {ENV_ID}: Secret catalog holds no key missing; it has no checksum",
-        f"env {ENV_ID}: Secret dropped could not be read (ValueError); its values have no checksum",
-        f"env {ENV_ID}: Secret empty holds no key x; it has no checksum",
-        f"env {ENV_ID}: Secret gone does not exist; its values have no checksum",
-        f"env {ENV_ID}: Secret refused could not be read (403); its values have no checksum",
+        f"env {ENV_ID}: Secret catalog holds no key missing; it goes without a checksum",
+        f"env {ENV_ID}: Secret dropped could not be read (ValueError); it goes without a checksum",
+        f"env {ENV_ID}: Secret empty holds no key x; it goes without a checksum",
+        f"env {ENV_ID}: Secret gone does not exist; it goes without a checksum",
+        f"env {ENV_ID}: Secret refused could not be read (403); it goes without a checksum",
     ]
     for unspoken in ("s3cret", _b64("s3cret-a"), CHECKSUM_KEY, checksums["catalog"]["a"]):
         assert unspoken not in caplog.text

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -358,6 +359,16 @@ def seed_pod(
         obj["metadata"]["annotations"] = annotations
     core.pods = [p for p in core.pods if pod_key(p) != naming.pod_name(env_id)] + [obj]
     return obj
+
+
+def read_back_pod(body: dict[str, Any]) -> Any:
+    """A pod body the composer wrote, as the real ``kubernetes`` client hands it back: a ``V1Pod``
+    made by the client's own deserializer, its attributes spelled as production reads them
+    (``env_from``, ``secret_key_ref``). ``FakeCoreV1`` serves the body as it was written, so a
+    reader of the pod's spec tested over the fake alone is never shown this spelling."""
+    from kubernetes.client import ApiClient
+
+    return ApiClient().deserialize(SimpleNamespace(data=json.dumps(body)), "V1Pod")
 
 
 def seed_worker_status(
@@ -1344,6 +1355,7 @@ def make_context(
         cache,
         reconciler,
         env_service,
+        k8s,
         deployment_id=settings.deployment_id,
     )
 

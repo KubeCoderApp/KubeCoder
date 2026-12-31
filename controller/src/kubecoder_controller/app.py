@@ -144,7 +144,9 @@ async def _run_upgrade_roll(context: ControllerContext) -> None:
     try:
         await anyio.to_thread.run_sync(context.upgrade_roll.roll)
     except Exception:  # noqa: BLE001 — the backstop: a failed pass must not break shutdown
-        logger.exception("the boot upgrade roll failed; envs may still run a stale worker")
+        logger.exception(
+            "the boot upgrade roll failed; envs may still run a stale worker or an old secret"
+        )
 
 
 async def _unprojectable_problem(context: ControllerContext, env_id: str) -> ProblemException:
@@ -204,12 +206,13 @@ def create_app(context: ControllerContext) -> FastAPI:
         # subscriber's /status re-pull carries those.
         context.ssh_identity_loop.start()
         # 083 — the boot upgrade roll (D156): restart every env whose live pod was composed by an
-        # older deployment, so no env pod runs a stale worker against a newer controller. It is the
-        # one startup pass whose cost is O(fleet), and uvicorn creates the listening socket only
-        # after this startup half RETURNS — so awaiting it here would hold :8080 CLOSED for the
-        # whole roll, giving every probe a connection-refused rather than a 503. It is therefore
-        # spawned, not awaited, and spawned LAST: nothing is awaited after this line, so the pass
-        # cannot start until the lifespan has handed control back and the socket is open.
+        # older deployment, so no env pod runs a stale worker against a newer controller, or
+        # started with another value of a secret than the cluster holds now. It is the one startup
+        # pass whose cost is O(fleet), and uvicorn creates the listening socket only after this
+        # startup half RETURNS — so awaiting it here would hold :8080 CLOSED for the whole roll,
+        # giving every probe a connection-refused rather than a 503. It is therefore spawned, not
+        # awaited, and spawned LAST: nothing is awaited after this line, so the pass cannot start
+        # until the lifespan has handed control back and the socket is open.
         #
         # Its two correctness predecessors are what fix that position (the pass itself is blocking
         # k8s + disk, so it runs off-thread like its neighbours):
@@ -222,7 +225,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         # Its position relative to notifications.start() carries nothing: the subscriber set
         # converges through on_env_changed. The open socket does reach the pass, though — a mutating
         # surface-① op can take an env's job slot ahead of the walk, and gate 3 then skips that env
-        # (loudly, if its pod is stale) rather than fighting the job.
+        # (loudly, if it is behind) rather than fighting the job.
         roll = asyncio.create_task(_run_upgrade_roll(context))
         # 227 — the timer loop ticks only once the roll above has finished: the roll restarts
         # running envs, and a run started under it would lose its pod mid-turn. Starting it awaits

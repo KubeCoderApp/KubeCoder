@@ -22,12 +22,14 @@ test that needs the ``DELETED`` delivered does it **after** ``roll()``
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,8 +43,12 @@ from kubecoder_contracts import (
     ProblemType,
 )
 from kubecoder_controller.app import create_app
-from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
+from kubecoder_controller.config import ControllerConfig, FleetAdapter, Settings
+from kubecoder_controller.constants import (
+    DEPLOYMENT_ID_ANNOTATION,
+    OVERFLOW_LEASE_ANNOTATION,
+    SECRET_CHECKSUMS_ANNOTATION,
+)
 from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.errors import (
     CAUSE_CAP,
@@ -55,13 +61,18 @@ from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.stuck_env import GRACE
 from kubecoder_controller.testing import pod_key
 from kubecoder_controller.upgrade_roll import (
+    NEW_VERSION,
     _undeletable_pod_error,
     _unrecorded_state,
 )
 
 from .conftest import (
+    CATALOG_SECRET_NAME,
+    SAMBA_CONFIG_BLOCK,
+    SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
+    SECRET_SERVICE_BLOCK,
     DeferredExecutor,
     FakeCoreV1,
     InlineExecutor,
@@ -69,6 +80,7 @@ from .conftest import (
     _api_exception,
     make_context,
     parked_watch,
+    read_back_pod,
     seed_pod,
     write_corrupt_env,
     write_env,
@@ -1047,7 +1059,8 @@ def test_an_unrecordable_failure_under_a_stuck_stop_says_stopping_not_running(
     assert len(loud) == 1
     message = loud[0].getMessage()
     assert "`stopping`" in message
-    assert "PREVIOUS deployment's worker" in message  # it IS still serving the old worker…
+    # it IS still serving the old worker…
+    assert "still running a worker from the previous KubeCoder deployment" in message
     assert "NOTHING in the system will revisit it" in message  # …and nothing will rescue it
 
 
@@ -1370,7 +1383,7 @@ def test_an_unrecordable_failure_on_a_live_stale_pod_reads_running_and_only_the_
     assert loud[0].levelno >= logging.ERROR
     message = loud[0].getMessage()
     assert "`running`" in message
-    assert "PREVIOUS deployment's worker" in message
+    assert "still running a worker from the previous KubeCoder deployment" in message
 
 
 def test_the_unrecorded_line_derives_the_status_it_names_rather_than_assuming_ready(
@@ -1408,7 +1421,9 @@ def test_the_unrecorded_line_derives_the_status_it_names_rather_than_assuming_re
     message = loud[0].getMessage()
     assert "`starting`" in message  # the status the operator will REALLY see…
     assert "`running`" not in message  # …not the one the pod-still-up cell used to hard-code
-    assert "PREVIOUS deployment's worker" in message  # …and the stale worker is still named
+    assert (
+        "running a worker from the previous KubeCoder deployment" in message
+    )  # …and the stale worker is still named
 
 
 # --- the operator-facing message (CT-24) -----------------------------------------------------
@@ -1439,7 +1454,10 @@ def test_a_k8s_error_dump_never_reaches_the_operators_error_card(
     assert "\n" not in detail  # …one line…
     # …and bounded: the message's own text plus at most one capped cause (plus the ellipsis that
     # says the cause was cut), never a wall of HTTP.
-    assert len(detail) <= len(_undeletable_pod_error("", datetime.now(UTC)).detail) + CAUSE_CAP + 1
+    assert (
+        len(detail)
+        <= len(_undeletable_pod_error(NEW_VERSION, "", datetime.now(UTC)).detail) + CAUSE_CAP + 1
+    )
 
 
 def test_cause_words_the_two_classes_it_can_and_stays_silent_about_the_third() -> None:
@@ -1751,7 +1769,7 @@ def test_a_warning_only_env_reads_as_healthy_to_the_unrecorded_state_line(
         "env-warned", EnvIssue(severity=IssueSeverity.warning, title="a service was dropped")
     )
 
-    line = _unrecorded_state(store.read("env-warned"), None)
+    line = _unrecorded_state(store.read("env-warned"), None, NEW_VERSION)
 
     assert "`starting`" in line  # not `error` — a warning is not a recorded failure
     assert "OLDER one" not in line  # no stale-error caveat: there is no error to distrust
@@ -1767,7 +1785,7 @@ def test_an_error_env_is_promised_no_stuck_env_rescue(tmp_path: Path) -> None:
         "env-errored", EnvIssue(severity=IssueSeverity.error, title="something failed earlier")
     )
 
-    line = _unrecorded_state(store.read("env-errored"), None)
+    line = _unrecorded_state(store.read("env-errored"), None, NEW_VERSION)
 
     assert "`error`" in line
     assert "OLDER one" in line
@@ -1803,3 +1821,550 @@ def test_a_roll_failure_replaces_an_older_error_the_env_arrived_with(
     assert "newly deployed KubeCoder version" in issues[0].detail
     # The card explains THIS failure, not the one it superseded.
     assert context.store.get("env-a").status_reason == issues[0].detail
+
+
+# --- a changed secret: the same roll, for another reason --------------------------------------
+#
+# Every pod here is composed by the real bring-up, and the next controller reads it back the way the
+# kubernetes client serves it (``read_back_pod``), never as the dict the fake holds: a reader that
+# knew the composer's spelling alone would find no secret on any pod in the cluster.
+
+SAMBA_SECRET = SAMBA_CONFIG_BLOCK["credentialSecret"]
+SAMBA_KEY = "PASSWORD_pvginkel"
+FLEET_SECRET = "kubecoder-mcp-auth-token"
+
+# Holds one of each kind a pod reads only at its start, and one key as a secret file.
+HOLDER = {
+    "cwd": "DesignAssistant",
+    "capabilities": {"github": "none", "fleetAdmin": True, "kubePrdWrite": True},
+    "services": ["gitproxy"],
+    "secrets": {"OPENAI_API_KEY": "openai-api-key"},
+    "secretFiles": ["file-key"],
+}
+# Holds what every env does, and nothing of its own.
+PLAIN = {"cwd": "DesignAssistant", "capabilities": {"github": "none"}}
+
+SECRET_CONFIG = ControllerConfig.model_validate(
+    {
+        **SAMPLE_CONFIG,
+        "nodes": {"srvk8s4": {"maxEnvironments": 10}},
+        "samba": SAMBA_CONFIG_BLOCK,
+        "services": {
+            **SAMPLE_CONFIG["services"],
+            "gitproxy": {**SECRET_SERVICE_BLOCK, "secrets": {"SERVICE_TOKEN": "service-key"}},
+        },
+    }
+)
+
+
+def _set_value(core: FakeCoreV1, secret: str, key: str, value: str) -> None:
+    core.secrets.setdefault(secret, SimpleNamespace(data={})).data[key] = base64.b64encode(
+        value.encode()
+    ).decode()
+
+
+class SecretCore(FakeCoreV1):
+    """A cluster holding a value for everything the envs of this section read, whose reads of the
+    Secrets in ``unreadable`` fail and whose deletes of the pods in ``wedged`` do."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unreadable: set[str] = set()
+        self.wedged: set[str] = set()
+        for key in (*SAMPLE_CATALOG_KEYS, "service-key", "file-key"):
+            _set_value(self, CATALOG_SECRET_NAME, key, f"s3cret-{key}")
+        _set_value(self, SAMBA_SECRET, SAMBA_KEY, "s3cret-samba")
+        _set_value(self, FLEET_SECRET, "token", "s3cret-fleet")
+
+    def read_namespaced_secret(self, name: str, _ns: str, **kwargs: Any) -> Any:
+        if name in self.unreadable:
+            raise _api_exception(503)
+        return super().read_namespaced_secret(name, _ns, **kwargs)
+
+    def delete_namespaced_pod(self, name: str, _ns: str, **kwargs: Any) -> Any:
+        if name in self.wedged:
+            raise _api_exception(500)
+        return super().delete_namespaced_pod(name, _ns, **kwargs)
+
+
+def _controller_starts(core: SecretCore, settings: Settings, store: MetadataStore) -> Any:
+    """The next controller over the same cluster and the same share, its cache warm. The deployment
+    id is the same: a restart of the controller changes nothing of its configuration."""
+    settings = replace(
+        settings, fleet_adapter=FleetAdapter(url="http://mcp:8080/mcp", secret_name=FLEET_SECRET)
+    )
+    context = make_context(SECRET_CONFIG, settings, store, core_v1=core)
+    for env_id, body in core.pods_named.items():
+        context.cache.set_pod(env_id, live_pod_from_obj(read_back_pod(body)))
+    return context
+
+
+def _bring_up(
+    core: SecretCore, settings: Settings, store: MetadataStore, **manifests: dict[str, Any]
+) -> None:
+    """Bring each env up (``env_a`` is ``env-a``) through the real bring-up, and forget the
+    controller that did it."""
+    context = _controller_starts(core, settings, store)
+    for name, manifest in manifests.items():
+        env_id = name.replace("_", "-")
+        write_env(store, env_id, REPO, op=EnvOp.stop, manifest=manifest)
+        context.env_service.start(env_id)
+        assert _cluster_pod(core, env_id) is not None
+        assert store.read(env_id).issues == []
+
+
+def _roll_lines(caplog: Any) -> list[str]:
+    """What the pass logged about envs, which is everything but its summary."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kubecoder_controller.upgrade_roll"
+        and not r.getMessage().startswith("upgrade roll (deployment")
+    ]
+
+
+def _summary(caplog: Any) -> str:
+    lines = [r.getMessage() for r in caplog.records if "upgrade roll (deployment" in r.getMessage()]
+    assert len(lines) == 1
+    return lines[0]
+
+
+def _speaks_of_a_version(text: str) -> bool:
+    return any(word in text.lower() for word in ("version", "deploy", "upgrade", "worker"))
+
+
+@pytest.mark.parametrize(
+    ("secret", "key", "restarted"),
+    [
+        (CATALOG_SECRET_NAME, "openai-api-key", ["env-holder"]),  # the dev container's variable
+        (CATALOG_SECRET_NAME, "service-key", ["env-holder"]),  # a service container's
+        (CATALOG_SECRET_NAME, "kubeconfig-prd-write", ["env-holder"]),  # a kubeconfig
+        (FLEET_SECRET, "token", ["env-holder"]),  # the token of the fleet tools
+        (SAMBA_SECRET, SAMBA_KEY, ["env-holder", "env-plain"]),  # every env has samba
+        (CATALOG_SECRET_NAME, "file-key", []),  # a secret file: the kubelet refreshes it in place
+        (CATALOG_SECRET_NAME, "github-rw", []),  # a key neither env holds
+    ],
+)
+def test_a_changed_value_restarts_the_envs_that_started_with_it_and_no_other(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    secret: str,
+    key: str,
+    restarted: list[str],
+) -> None:
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_holder=HOLDER, env_plain=PLAIN)
+    before = dict(core.pods_named)
+    _set_value(core, secret, key, "s3cret-renewed")
+
+    with caplog.at_level(logging.DEBUG):
+        _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+
+    assert _pod_deletes(core) == restarted
+    for env_id, pod in before.items():
+        assert (core.pods_named[env_id] is not pod) == (env_id in restarted)
+        meta = metadata_store.read(env_id)
+        assert meta.op is EnvOp.start
+        assert meta.issues == []
+    # The log names the env and the key, and says nothing of a version. The summary counts these
+    # apart from the rolls for one.
+    assert _roll_lines(caplog) == [
+        f"env {env_id}: rolling for a changed secret — its pod did not start with what the cluster "
+        f"holds now of {secret}/{key}"
+        for env_id in restarted
+    ]
+    assert "2 environment(s) considered, 0 rolled, 0 failed" in _summary(caplog)
+    assert f"{2 - len(restarted)} already current" in _summary(caplog)
+    counted = f"{len(restarted)} restarted for a changed secret"
+    assert (counted in _summary(caplog)) == bool(restarted)
+    # Neither a value nor a checksum is anywhere in it.
+    annotations = [
+        pod["metadata"]["annotations"][SECRET_CHECKSUMS_ANNOTATION]
+        for pod in (*before.values(), *core.pods_named.values())
+    ]
+    checksums = {
+        c for raw in annotations for keys in json.loads(raw).values() for c in keys.values()
+    }
+    assert checksums
+    values = {value for held in core.secrets.values() for value in held.data.values()}
+    for unspoken in ("s3cret", *checksums, *values):
+        assert unspoken not in caplog.text
+
+    # One change costs one restart, however often the controller starts after it.
+    for _ in range(2):
+        _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+    assert _pod_deletes(core) == restarted
+
+
+def test_the_controllers_own_start_finds_the_env_that_is_behind(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The whole of what the rotator does is restart the controller: the lifespan alone, over a warm
+    # it does itself off the pods the client lists.
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_holder=HOLDER, env_plain=PLAIN)
+    _set_value(core, CATALOG_SECRET_NAME, "openai-api-key", "s3cret-renewed")
+    context = _controller_starts(core, settings, metadata_store)
+    context.cache.replace_pods({})
+    for env_id, body in core.pods_named.items():
+        core.pods_named[env_id] = read_back_pod(body)
+    plain = core.pods_named["env-plain"]
+
+    with parked_watch(context.watch), TestClient(create_app(context)) as client:
+        assert client.get("/healthz").status_code == 200
+
+    assert _pod_deletes(core) == ["env-holder"]
+    assert _stamp(core, "env-holder") == SAMPLE_DEPLOYMENT_ID
+    assert core.pods_named["env-plain"] is plain
+
+
+def test_an_edited_manifest_restarts_nothing_and_waits_for_the_next_restart(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The pass compares what the running pod reads, whatever the file says by now: the edit drops
+    # one secret and takes another, and neither is a changed value. A restart for a value that did
+    # change then starts from the file as it is.
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_holder=HOLDER)
+    started = metadata_store.read("env-holder")
+    edited = {**HOLDER, "secrets": {"RENAMED": "github-rw"}}
+    write_env(metadata_store, "env-holder", REPO, op=EnvOp.start, manifest=edited)
+    metadata_store.write(started)  # the edit touches the checkout, not the record
+
+    _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+    assert _pod_deletes(core) == []
+
+    # The key the file no longer names is still the running pod's.
+    _set_value(core, CATALOG_SECRET_NAME, "openai-api-key", "s3cret-renewed")
+    _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+    assert _pod_deletes(core) == ["env-holder"]
+    dev = next(c for c in core.pods_named["env-holder"]["spec"]["containers"] if c["name"] == "dev")
+    names = {variable["name"] for variable in dev["env"]}
+    assert "RENAMED" in names
+    assert "OPENAI_API_KEY" not in names
+
+
+def test_an_env_behind_on_both_restarts_once_for_the_version(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any
+) -> None:
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_holder=HOLDER)
+    core.pods_named["env-holder"]["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION] = OLD
+    _set_value(core, CATALOG_SECRET_NAME, "openai-api-key", "s3cret-renewed")
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+
+    assert len(_roll_lines(caplog)) == 1
+    assert "env env-holder: rolling for a new deployment" in _roll_lines(caplog)[0]
+    assert "1 rolled" in _summary(caplog)
+    assert "changed secret" not in _summary(caplog)
+
+    _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+    assert _pod_deletes(core) == ["env-holder"]
+
+
+def _forget_checksums(core: SecretCore, env_id: str) -> None:
+    """The env as a controller from before the checksums left it: none on the pod, no key."""
+    del core.pods_named[env_id]["metadata"]["annotations"][SECRET_CHECKSUMS_ANNOTATION]
+    del core.secrets[f"{env_id}-control"].data["checksumKey"]
+
+
+def test_a_pod_from_before_the_checksums_restarts_once(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any
+) -> None:
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_plain=PLAIN)
+    _forget_checksums(core, "env-plain")
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+
+    assert _pod_deletes(core) == ["env-plain"]
+    # It says that there was no checksum to compare, rather than that the value changed.
+    assert _roll_lines(caplog) == [
+        "env env-plain: rolling for a changed secret — its pod did not start with what the cluster "
+        f"holds now of {SAMBA_SECRET}/{SAMBA_KEY} (no checksum on the pod), "
+        f"{CATALOG_SECRET_NAME}/kubeconfig (no checksum on the pod)"
+    ]
+    _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+    assert _pod_deletes(core) == ["env-plain"]
+
+
+def test_a_value_the_bring_up_could_not_read_restarts_the_env_once_it_can_be(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    core = SecretCore()
+    core.unreadable = {SAMBA_SECRET}
+    _bring_up(core, settings, metadata_store, env_plain=PLAIN)
+
+    _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+    assert _pod_deletes(core) == []  # still unreadable: nothing to compare
+
+    core.unreadable = set()
+    for _ in range(2):
+        _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+    assert _pod_deletes(core) == ["env-plain"]
+
+
+@pytest.mark.parametrize(
+    ("state", "warning"),
+    [
+        (
+            "secret-unreadable",
+            f"env env-plain: Secret {SAMBA_SECRET} could not be read (503); it counts as unchanged",
+        ),
+        (
+            "secret-gone",
+            f"env env-plain: Secret {SAMBA_SECRET} does not exist; it counts as unchanged",
+        ),
+        (
+            "key-gone",
+            f"env env-plain: Secret {CATALOG_SECRET_NAME} holds no key kubeconfig; it counts as "
+            "unchanged",
+        ),
+        (
+            "env-from-key-gone",  # the pod names no key, so only its checksums know this one
+            f"env env-plain: Secret {SAMBA_SECRET} holds no key {SAMBA_KEY}; it counts as "
+            "unchanged",
+        ),
+        (
+            "checksum-key-unreadable",
+            "env env-plain: could not read Secret env-plain-control, so its secrets cannot be "
+            "compared; they count as unchanged",
+        ),
+        (
+            "checksum-key-gone",
+            "env env-plain: Secret env-plain-control holds no checksum key, so its secrets cannot "
+            "be compared; they count as unchanged",
+        ),
+    ],
+)
+def test_what_cannot_be_compared_leaves_the_env_up_with_a_warning(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any, state: str, warning: str
+) -> None:
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_plain=PLAIN)
+    match state:
+        case "secret-unreadable":
+            core.unreadable = {SAMBA_SECRET}
+        case "secret-gone":
+            del core.secrets[SAMBA_SECRET]
+        case "key-gone":
+            del core.secrets[CATALOG_SECRET_NAME].data["kubeconfig"]
+        case "env-from-key-gone":
+            del core.secrets[SAMBA_SECRET].data[SAMBA_KEY]
+        case "checksum-key-unreadable":
+            core.unreadable = {"env-plain-control"}
+        case "checksum-key-gone":
+            del core.secrets["env-plain-control"].data["checksumKey"]
+    context = _controller_starts(core, settings, metadata_store)
+
+    with caplog.at_level(logging.WARNING):
+        context.upgrade_roll.roll()
+
+    assert _pod_deletes(core) == []
+    assert metadata_store.read("env-plain").issues == []
+    assert [r.getMessage() for r in caplog.records] == [warning]
+
+
+def test_an_unreadable_secret_hides_no_change_of_another(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_holder=HOLDER)
+    core.unreadable = {SAMBA_SECRET}
+    _set_value(core, CATALOG_SECRET_NAME, "openai-api-key", "s3cret-renewed")
+    _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+    assert _pod_deletes(core) == ["env-holder"]
+
+
+# --- a changed secret: the gates --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("skipped_by", ["job", "corrupt-record"])
+def test_a_skip_that_leaves_an_env_on_an_old_secret_is_loud(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any, skipped_by: str
+) -> None:
+    # The skip is quiet for an env that is current, and says what an env that is not goes on with.
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_holder=HOLDER, env_plain=PLAIN)
+    _set_value(core, CATALOG_SECRET_NAME, "openai-api-key", "s3cret-renewed")
+    context = _controller_starts(core, settings, metadata_store)
+    gate = context.env_service.gate
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        if skipped_by == "job":
+            with gate.job("env-holder", JobKind.teardown), gate.job("env-plain", JobKind.bringup):
+                context.upgrade_roll.roll()
+        else:
+            write_corrupt_env(metadata_store, "env-holder")
+            write_corrupt_env(metadata_store, "env-plain")
+            context.upgrade_roll.roll()
+
+    assert _pod_deletes(core) == []
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kubecoder_controller.upgrade_roll" and r.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("env env-holder: NOT rolled")
+    assert "This environment is still running on the old value of a changed secret" in warnings[0]
+    assert f"holds now of {CATALOG_SECRET_NAME}/openai-api-key" in warnings[0]
+    assert not _speaks_of_a_version(warnings[0])
+    assert "1 LEFT STALE" in _summary(caplog)
+
+
+def test_an_env_going_down_is_not_brought_back_for_a_changed_secret(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_stopping=PLAIN, env_deleting=PLAIN)
+    metadata_store.set_op("env-stopping", EnvOp.stop)
+    metadata_store.set_op("env-deleting", EnvOp.delete)
+    _set_value(core, SAMBA_SECRET, SAMBA_KEY, "s3cret-renewed")
+
+    _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+
+    assert _pod_deletes(core) == []
+    assert metadata_store.read("env-stopping").op is EnvOp.stop
+    assert metadata_store.read("env-deleting").op is EnvOp.delete
+
+
+def test_an_op_issued_while_the_secrets_are_read_is_seen(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Comparing takes reads of the cluster, and the socket is open meanwhile. A stop that lands
+    # under them must find the pass reading the record after it, or the roll would start the env
+    # that was just stopped.
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_plain=PLAIN)
+    _set_value(core, SAMBA_SECRET, SAMBA_KEY, "s3cret-renewed")
+    context = _controller_starts(core, settings, metadata_store)
+    read = core.read_namespaced_secret
+
+    def stopped_meanwhile(name: str, namespace: str, **kwargs: Any) -> Any:
+        if name == SAMBA_SECRET:
+            metadata_store.set_op("env-plain", EnvOp.stop)
+        return read(name, namespace, **kwargs)
+
+    core.read_namespaced_secret = stopped_meanwhile
+
+    context.upgrade_roll.roll()
+
+    assert _pod_deletes(core) == []
+    assert metadata_store.read("env-plain").op is EnvOp.stop
+
+
+def test_a_leased_env_with_a_changed_secret_is_stopped_not_restarted(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any
+) -> None:
+    # Only a leased pod that the startup stop did not clear gets this far.
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_leased=PLAIN)
+    annotations = core.pods_named["env-leased"]["metadata"]["annotations"]
+    annotations[OVERFLOW_LEASE_ANNOTATION] = "t-nightly"
+    _set_value(core, SAMBA_SECRET, SAMBA_KEY, "s3cret-renewed")
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        _controller_starts(core, settings, metadata_store).upgrade_roll.roll()
+
+    assert _pod_deletes(core) == ["env-leased"]
+    assert _cluster_pod(core, "env-leased") is None
+    assert metadata_store.read("env-leased").op is EnvOp.stop
+    assert "1 stopped instead (their pod carried a timer overflow lease)" in _summary(caplog)
+    assert "restarted for a changed secret" not in _summary(caplog)
+
+
+# --- a changed secret: the failures -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("failure", ["refused", "undeletable"])
+@pytest.mark.parametrize("recordable", [True, False])
+def test_a_failed_restart_for_a_changed_secret_gives_that_as_its_reason(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    recordable: bool,
+) -> None:
+    # The same posture as a failed version roll — `error` under a bring-up op, or one loud line
+    # where even that could not be written — in words that are true of this restart.
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_plain=PLAIN)
+    _set_value(core, SAMBA_SECRET, SAMBA_KEY, "s3cret-renewed")
+    context = _controller_starts(core, settings, metadata_store)
+    if failure == "undeletable":
+        core.wedged = {"env-plain"}
+    else:
+
+        def refuse(_env_id: str) -> None:
+            raise ProblemException(409, ProblemType.admission_blocked, "the node is full")
+
+        monkeypatch.setattr(context.env_service, "start", refuse)
+    if not recordable:
+
+        def unwritable(_env_id: str, _error: EnvIssue) -> Any:
+            raise OSError("the metadata store is unwritable")
+
+        monkeypatch.setattr(metadata_store, "append_issue", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    lines = _roll_lines(caplog)
+    assert [line for line in lines if _speaks_of_a_version(line)] == []
+    assert "0 rolled, 1 failed" in _summary(caplog)
+    assert "restarted for a changed secret" not in _summary(caplog)
+    unrecorded = [line for line in lines if "UNRECORDED" in line]
+    if not recordable:
+        assert len(unrecorded) == 1
+        still = "still running on the old value of a changed secret"
+        assert (still in unrecorded[0]) == (failure == "undeletable")
+        return
+    assert unrecorded == []
+    meta = metadata_store.read("env-plain")
+    assert meta.op is EnvOp.start
+    assert context.store.get("env-plain").status is EnvStatus.error
+    issue = meta.latest_error
+    assert issue.title == "the environment could not be restarted for a changed secret"
+    assert not _speaks_of_a_version(issue.detail)
+    if failure == "refused":
+        assert "because a secret it holds has changed" in issue.detail
+        assert "the node is full" in issue.detail
+    else:
+        assert "a restart for a changed secret could not delete this pod" in issue.detail
+        assert "It may still be running on the old value." in issue.detail
+        assert "Kill the environment and then Start it" in issue.detail
+
+
+def test_a_record_that_cannot_be_read_back_claims_no_old_version(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    core = SecretCore()
+    _bring_up(core, settings, metadata_store, env_plain=PLAIN)
+    _set_value(core, SAMBA_SECRET, SAMBA_KEY, "s3cret-renewed")
+    core.wedged = {"env-plain"}
+    context = _controller_starts(core, settings, metadata_store)
+
+    def broken(_env_id: str, _error: EnvIssue) -> Any:
+        def unreadable(_env_id: str) -> Any:
+            raise OSError("the metadata store is unreadable")
+
+        monkeypatch.setattr(metadata_store, "read", unreadable)
+        raise OSError("the metadata store is unwritable")
+
+    monkeypatch.setattr(metadata_store, "append_issue", broken)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    lines = _roll_lines(caplog)
+    assert "a pod that is still running on the old value of a changed secret" in lines[-1]
+    assert [line for line in lines if _speaks_of_a_version(line)] == []

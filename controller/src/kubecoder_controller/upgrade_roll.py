@@ -1,5 +1,5 @@
 """The boot upgrade roll — restart every env left behind by the previous deployment (slice 083,
-D156).
+D156), or by a change of a secret it holds.
 
 Deploying a new KubeCoder version **restarts all running environments**. That is a hard rule, not a
 best effort: the controller↔worker surface has **no backwards compatibility** by policy (clean
@@ -16,6 +16,16 @@ run once at boot, after the watch has warmed the cache — restarts every env wh
 carries a different id. A **missing** stamp counts as stale (a pod composed before the slice, or by
 a controller that had no id), so the first deploy after the slice rolls everything once.
 
+**An env is also behind where a secret it holds has changed.** A variable, a kubeconfig and the
+samba password reach a container only at its start, so a renewed value reaches a running env by the
+same pod recreate and no other way. Every pod carries a checksum of each such value, and the pass
+compares them with what the cluster holds now (:func:`~.secret_checksums.changed_secrets`): one that
+differs rolls the env, and so does a value the pod has no checksum of. It is the same roll, with the
+same gates and the same failure posture; only the reason its lines and cards give differs
+(:class:`RollReason`). An env behind on both rolls once, for the version. What cannot be compared
+leaves the env up, with a warning. This pass is the only moment that looks, and an edit of a
+manifest is no such change.
+
 **The roll goes through the normal ``stop`` → ``start`` op path** — the same pod-recreate
 ``EnvironmentService.restart`` uses, never a raw pod delete. That is not a convenience, it is
 D154's pod-delete rule (``lifecycle/stuck-env.md``, "The pod deletes"), which
@@ -28,8 +38,8 @@ itself first.
 
 **Invariant-first when a roll cannot complete** (the operator's decision, ``qa_log.md`` Q5). The
 roll is tear-down-first — ``stop()`` has destroyed the pod by the time ``start()`` runs — so a
-failure between the two steps must leave the env neither *quietly running a stale worker* nor
-*quietly down*:
+failure between the two steps must leave the env neither *quietly running a stale worker* (or on an
+old secret) nor *quietly down*:
 
 - a **failed graceful delete escalates to the force-Kill path** (``EnvironmentService.kill`` —
   D111's zero-grace escape hatch, which exists for exactly this wedge) rather than wedging the env
@@ -61,9 +71,9 @@ that is the whole of what the roll can still do about it.
 
 **The one env the pass may leave stale — and it is loud too.** Gate 3 skips an env that already has
 an async job in flight (the roll never fights a live job, and never re-drives an env converging
-down). If that env's pod is *stale*, the pass returns with it still running the previous
-deployment's worker: the invariant's single, named exception. It is not silent — the skip logs at
-**warning**, per env, and is counted apart from the benign skips.
+down). If that env is *behind*, the pass returns with it still running the previous deployment's
+worker, or on the old secret: the invariant's single, named exception. It is not silent — the skip
+logs at **warning**, per env, and is counted apart from the benign skips.
 
 **A leased env is stopped, never rolled** (slice 240, ruling D1). A pod carrying a timer overflow
 lease (``OVERFLOW_LEASE_ANNOTATION``) belongs to a run, and at boot no run is in flight: a restart
@@ -72,17 +82,18 @@ such env before the roll walks; a leased pod the roll still reaches — that sto
 roll's tear-down without the ``start()``. Neither stop lists sessions or writes a forced-stop record
 on the timer (ruling B1).
 
-**Idempotent by construction.** After a roll the env's new pod carries the current id, so a second
-boot on the same deployment rolls nothing; a controller OOM / crash-loop / in-place container
-restart keeps the **same** pod and therefore the **same** id, so it too rolls nothing — which is the
-whole reason the trigger is an id compare and not an unconditional roll on every controller start
-(Q1).
+**Idempotent by construction.** After a roll the env's new pod carries the current id and the
+checksums of the values it started with, so a second boot on the same deployment and the same
+secrets rolls nothing; a controller OOM / crash-loop / in-place container restart keeps the **same**
+pod and therefore the **same** id, so it too rolls nothing — which is the whole reason the trigger
+is a compare and not an unconditional roll on every controller start (Q1).
 """
 
 from __future__ import annotations
 
 import logging
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -91,6 +102,7 @@ from kubecoder_contracts import EnvIssue, IssueSeverity
 
 from .change_reconciler import ChangeReconciler
 from .errors import cause_text
+from .k8s import K8sClient
 from .live import LiveCache, LivePod, PodLiveness, pod_liveness
 from .metadata import (
     BRINGUP_OPS,
@@ -100,6 +112,7 @@ from .metadata import (
     EnvOp,
     MetadataStore,
 )
+from .secret_checksums import changed_secrets
 from .status import derive_status
 
 if TYPE_CHECKING:
@@ -122,24 +135,68 @@ class _Outcome(StrEnum):
     """
 
     rolled = "rolled"
+    secret_rolled = "secret-rolled"  # rolled for a changed secret alone, the version current
     failed = "failed"
     not_running = "not-running"  # gate 1: no pod, a terminating pod, or a failed corpse
     converging_down = "converging-down"  # gate 2: op=stop / op=delete — never re-driven
-    # Gate 3 splits in two, because the env behind it has a LIVE pod and the pass never got as far
-    # as comparing its stamp: a skipped env whose pod is already current loses nothing, while a
-    # skipped env whose pod is STALE is the invariant's one exception — the pass returns leaving it
-    # on the previous deployment's worker. The two must never share a bucket.
+    # Gate 3 splits in two, because the env behind it has a LIVE pod: a skipped env whose pod is
+    # already current loses nothing, while a skipped env that is BEHIND is the invariant's one
+    # exception — the pass returns leaving it on the previous deployment's worker or on an old
+    # secret. The two must never share a bucket.
     job_in_flight = "job-in-flight"  # gate 3, pod already current: a benign skip
-    stale_job_in_flight = "left-stale"  # gate 3, pod STALE: skipped, still stale — and warned about
-    current = "already-current"  # gate 4: the pod already carries this deployment's id
+    stale_job_in_flight = "left-stale"  # gate 3, env BEHIND: skipped, still stale — warned about
+    current = "already-current"  # gate 4: this deployment's id, and no secret changed since
     # Gate 5: the record is the poison-record repair's stand-in (slice 063). Like the gate-3 stale
-    # skip this leaves a stale worker running, so it never shares a bucket with the benign skips.
+    # skip this leaves an env behind, so it never shares a bucket with the benign skips.
     quarantined = "record-corrupt"
     # The pod carries a timer overflow lease: torn down, never brought back (slice 240).
     lease_stopped = "lease-stopped"
 
 
-def _start_refused_error(cause: str, time: datetime) -> EnvIssue:
+@dataclass(frozen=True)
+class RollReason:
+    """Why the pass rolls an env, in the words its log lines and the cards it records give. Each
+    field is the part of a sentence that the two reasons do not share."""
+
+    outcome: _Outcome
+    rolling_for: str  # the log: "rolling for …"
+    still: str  # the log, of a pod that stays up: "is still …"
+    title: str  # the cards' title: "could not be restarted for …"
+    restarting: str  # the refused start's card: "was being restarted …"
+    undeletable: str  # the undeletable pod's card: "… could not delete this pod"
+    may_still_be: str  # the same card: "It may still be …"
+
+
+NEW_VERSION = RollReason(
+    outcome=_Outcome.rolled,
+    rolling_for="a new deployment",
+    still="running a worker from the previous KubeCoder deployment",
+    title="the new KubeCoder version",
+    restarting="onto a newly deployed KubeCoder version",
+    undeletable="a KubeCoder upgrade",
+    may_still_be="running the old worker against the new controller",
+)
+
+CHANGED_SECRET = RollReason(
+    outcome=_Outcome.secret_rolled,
+    rolling_for="a changed secret",
+    still="running on the old value of a changed secret",
+    title="a changed secret",
+    restarting="because a secret it holds has changed",
+    undeletable="a restart for a changed secret",
+    may_still_be="running on the old value",
+)
+
+
+@dataclass(frozen=True)
+class _Behind:
+    """An env that is behind: the reason, and what the pass read that shows it, for the log."""
+
+    reason: RollReason
+    evidence: str
+
+
+def _start_refused_error(reason: RollReason, cause: str, time: datetime) -> EnvIssue:
     """The env's pod is **gone** and it could not be started again — most plausibly the admission
     409, since the deploy that lowers ``maxEnvironments`` is exactly the deploy that fires the roll.
 
@@ -156,36 +213,36 @@ def _start_refused_error(cause: str, time: datetime) -> EnvIssue:
     sentence. There is no headroom here to spend."""
     return EnvIssue(
         severity=IssueSeverity.error,
-        title="the environment could not be restarted for the new KubeCoder version",
+        title=f"the environment could not be restarted for {reason.title}",
         detail=(
-            "the environment was being restarted onto a newly deployed KubeCoder version: its pod "
-            f"was removed, but it could not be started again — {cause}. The environment is down "
-            "and will not come back on its own; Start it once the cause is cleared."
+            f"the environment was being restarted {reason.restarting}: its pod was removed, but it "
+            f"could not be started again — {cause}. The environment is down and will not come back "
+            "on its own; Start it once the cause is cleared."
         ),
         time=time,
     )
 
 
-def _undeletable_pod_error(cause: str, time: datetime) -> EnvIssue:
+def _undeletable_pod_error(reason: RollReason, cause: str, time: datetime) -> EnvIssue:
     """The pod could not be deleted — not gracefully, and not by the force-Kill escalation either —
-    so it **may still be running the old worker** against the new controller.
+    so it **may still be running** what the roll was to replace.
 
     The action is the one thing the operator cannot guess: a plain Retry/Start is a **no-op**
     against a live same-named pod (``create_pod`` leaves it in place, ``k8s.py``), so only **Kill +
     Start** replaces it. The message says so."""
     return EnvIssue(
         severity=IssueSeverity.error,
-        title="the environment could not be restarted for the new KubeCoder version",
+        title=f"the environment could not be restarted for {reason.title}",
         detail=(
-            f"a KubeCoder upgrade could not delete this pod, not even by force ({cause}). It may "
-            "still be running the old worker against the new controller. Kill the environment and "
-            "then Start it: a plain Start cannot replace a pod that is still there."
+            f"{reason.undeletable} could not delete this pod, not even by force ({cause}). It may "
+            f"still be {reason.may_still_be}. Kill the environment and then Start it: a plain "
+            "Start cannot replace a pod that is still there."
         ),
         time=time,
     )
 
 
-def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
+def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None, reason: RollReason) -> str:
     """What an env whose failure could **not** be recorded is actually left reading — the half of
     the loud line the operator acts on, so every state it names must be one that still holds when
     they get to it, or one the same sentence says is about to change (the pod-less bring-up cell
@@ -227,9 +284,8 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     liveness = pod_liveness(pod)
     if liveness is PodLiveness.alive:
         where = (
-            "with the previous deployment's pod STILL UP — neither the graceful delete nor the "
-            "force-Kill removed it — so this environment is still serving the PREVIOUS "
-            "deployment's worker"
+            "with its old pod STILL UP — neither the graceful delete nor the force-Kill removed "
+            f"it — so this environment is still {reason.still}"
         )
     elif liveness is PodLiveness.terminating:
         where = (
@@ -287,7 +343,7 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
 
 class UpgradeRollService:
     """The one-shot boot pass: restart every env whose live pod carries an older (or absent)
-    deployment stamp.
+    deployment stamp, or started with another value of a secret than the cluster holds now.
 
     Wired into the app lifespan **after the watch has warmed the cache** (mandatory — the pass reads
     pod state from the live cache, and an unwarmed cache shows every env pod-less, so the pass would
@@ -307,6 +363,7 @@ class UpgradeRollService:
         cache: LiveCache,
         reconciler: ChangeReconciler,
         env_service: EnvironmentService,
+        k8s: K8sClient,
         *,
         deployment_id: str,
     ) -> None:
@@ -317,6 +374,8 @@ class UpgradeRollService:
         # and there is no second restart primitive (CT-08). It also reads the gate's in-flight
         # query (gate 3).
         self._env_service = env_service
+        # Reads the Secrets the pods started from, and nothing else: pod state is the cache's.
+        self._k8s = k8s
         # This controller's own identity (``Settings.deployment_id``): opaque, compared never
         # parsed, and never empty (a missing/blank env var degrades to a fresh per-process id, i.e.
         # to "roll every env on every start" — wasteful, but never stale).
@@ -372,7 +431,7 @@ class UpgradeRollService:
 
     def roll(self) -> None:
         """Walk every env folder on the share; restart each one running a pod this deployment did
-        not compose.
+        not compose, or one that holds an old value of a secret.
 
         **Per-env containment, and containment means *contained and recorded*** (CT-14): one env's
         failure is logged and the pass moves on to the next — a pass-level failure must never take
@@ -392,12 +451,12 @@ class UpgradeRollService:
             try:
                 outcomes[self._roll_one(env_id)] += 1
             except Exception:  # noqa: BLE001 — one env's failure must never abort the pass
-                logger.exception("upgrade roll failed for env %s; the pass moves on", env_id)
+                logger.exception("boot roll failed for env %s; the pass moves on", env_id)
                 outcomes[_Outcome.failed] += 1
-        # The stale-and-skipped envs (gate 3 on a stale pod, gate 5 on a repaired record) are
-        # deliberately NOT in this total: a skip that leaves a stale worker running is the
-        # invariant's exception and gets its own term on the line, so it can never be absorbed into
-        # the benign `already-current` count.
+        # The stale-and-skipped envs (gate 3 on an env that is behind, gate 5 on a repaired record)
+        # are deliberately NOT in this total: a skip that leaves an env behind is the invariant's
+        # exception and gets its own term on the line, so it can never be absorbed into the benign
+        # `already-current` count.
         skipped = (
             outcomes[_Outcome.not_running]
             + outcomes[_Outcome.converging_down]
@@ -428,6 +487,12 @@ class UpgradeRollService:
             if lease_stopped
             else ""
         )
+        secret_rolled = outcomes[_Outcome.secret_rolled]
+        secret_term = (
+            f", {secret_rolled} restarted for a changed secret (named above)"
+            if secret_rolled
+            else ""
+        )
         # The summary is emitted even when nothing rolled — a pass that rolls nothing must still be
         # visibly a pass that RAN (CT-14).
         logger.info(
@@ -443,7 +508,7 @@ class UpgradeRollService:
             outcomes[_Outcome.converging_down],
             outcomes[_Outcome.job_in_flight],
             outcomes[_Outcome.current],
-            stale_term + quarantined_term + lease_term,
+            secret_term + stale_term + quarantined_term + lease_term,
         )
 
     def _roll_one(self, env_id: str) -> _Outcome:
@@ -460,6 +525,10 @@ class UpgradeRollService:
         pod = self._cache.get_pod(env_id)
         if pod is None or pod_liveness(pod) is not PodLiveness.alive:
             return _Outcome.not_running
+        # What gate 4 judges is a fact about that pod, and it is read HERE, ahead of the record:
+        # comparing secrets takes k8s reads, and the gates in between say what the env is doing now,
+        # so nothing slow may stand between them and the restart.
+        behind = self._behind(env_id, pod)
         meta = self._meta.read(env_id)
         if meta is None:
             return _Outcome.not_running  # the folder raced away under a delete
@@ -477,17 +546,13 @@ class UpgradeRollService:
         # whose error is the poison-record repair's own — gate 5.
         if meta.op not in BRINGUP_OPS:
             return _Outcome.converging_down
-        # Gate 3 — no async job is in flight for it. It sits BEFORE the stamp compare and stays
-        # there: whatever the stamp says, an env with a live job is not rolled. The stamp only
-        # decides which of the two skips this is — benign, or the invariant's loud exception.
+        # Gate 3 — no async job is in flight for it. It sits BEFORE gate 4 and stays there: however
+        # far behind it is, an env with a live job is not rolled. That only decides which of the two
+        # skips this is — benign, or the invariant's loud exception.
         if self._env_service.job_in_flight(env_id) is not None:
-            return self._skip_in_flight(env_id, pod.deployment_id)
-        # Gate 4 — its pod's stamped deployment id differs from this controller's own. A MISSING
-        # stamp counts as stale (a pre-slice pod, or one composed by a controller that had no id):
-        # it is rolled, and the log says "unstamped" rather than printing an empty old id. The stamp
-        # is read off the cache (``LivePod.deployment_id``) — the pass needs no k8s read and parses
-        # no annotation of its own.
-        if pod.deployment_id == self._deployment_id:
+            return self._skip_in_flight(env_id, behind)
+        # Gate 4 — it is behind: on the version, or on a secret (:meth:`_behind`).
+        if behind is None:
             return _Outcome.current
         # Gate 5 — its record is the env's OWN, not the poison-record repair's stand-in (slice 063).
         # A rolled env is torn down and re-driven off what its record says, and a reseeded record
@@ -498,57 +563,77 @@ class UpgradeRollService:
         # what makes this reachable at all: an env in ``error`` with a live pod is deliberately
         # rolled, and a repaired env is exactly that. The operator's own op clears the marker.
         if meta.quarantined_at is not None:
-            return self._skip_quarantined(env_id, pod.deployment_id)
+            return self._skip_quarantined(env_id, behind)
         if pod.overflow_lease is not None:
-            return self._stop_leased_one(env_id, pod.overflow_lease)
-        return self._restart(env_id, pod.deployment_id)
+            return self._stop_leased_one(env_id, pod.overflow_lease, behind.reason)
+        return self._restart(env_id, behind)
 
-    def _skip_quarantined(self, env_id: str, stamp: str | None) -> _Outcome:
-        """Gate 5 declined the env — and, like the gate-3 stale skip, that leaves a live pod running
-        the previous deployment's worker. The operator has to be told, at **warning**, naming the
-        env, its stamp and what to do: the roll cannot repair a record, and re-driving the env off
-        the stand-in would destroy the running pod for a bring-up that has no real repo to clone."""
+    def _behind(self, env_id: str, pod: LivePod) -> _Behind | None:
+        """What the env's running ``pod`` is behind on, or ``None`` for a pod that is current.
+
+        **The version first**: its stamped deployment id differs from this controller's own. A
+        MISSING stamp counts as stale (a pre-slice pod, or one composed by a controller that had no
+        id), and the log says "unstamped" rather than printing an empty old id. The new pod starts
+        with the current secrets too, so they are not compared then.
+
+        **Then the secrets** the pod read at its start, as the pod itself names them, whatever the
+        manifest on the share says by now."""
+        if pod.deployment_id != self._deployment_id:
+            stamp = pod.deployment_id if pod.deployment_id else UNSTAMPED
+            return _Behind(
+                NEW_VERSION,
+                f"its pod was composed by {stamp}, this controller is {self._deployment_id}",
+            )
+        changed = changed_secrets(self._k8s, env_id, pod)
+        if changed:
+            return _Behind(
+                CHANGED_SECRET,
+                f"its pod did not start with what the cluster holds now of {', '.join(changed)}",
+            )
+        return None
+
+    def _skip_quarantined(self, env_id: str, behind: _Behind) -> _Outcome:
+        """Gate 5 declined the env — and, like the gate-3 stale skip, that leaves a live pod that is
+        behind. The operator has to be told, at **warning**, naming the env, what it is behind on
+        and what to do: the roll cannot repair a record, and re-driving the env off the stand-in
+        would destroy the running pod for a bring-up that has no real repo to clone."""
         logger.warning(
             "env %s: NOT rolled — its %s was corrupt and this record is the repair's stand-in, not "
             "the environment's own, so the roll will not tear its pod down and re-drive it off "
-            "invented identity. Its pod was composed by %s and this controller is %s: this "
-            "environment is still running a worker from the previous KubeCoder deployment. Repair "
-            "%s on the share (the corrupt bytes are kept beside it as %s) and Start it, or delete "
-            "the environment",
+            "invented identity. This environment is still %s: %s. Repair %s on the share (the "
+            "corrupt bytes are kept beside it as %s) and Start it, or delete the environment",
             env_id,
             METADATA_FILENAME,
-            stamp if stamp else UNSTAMPED,
-            self._deployment_id,
+            behind.reason.still,
+            behind.evidence,
             METADATA_FILENAME,
             QUARANTINE_FILENAME,
         )
         return _Outcome.quarantined
 
-    def _skip_in_flight(self, env_id: str, stamp: str | None) -> _Outcome:
-        """Gate 3 declined the env — and *which* skip that is depends on the stamp the gate never
-        got to compare.
+    def _skip_in_flight(self, env_id: str, behind: _Behind | None) -> _Outcome:
+        """Gate 3 declined the env — and *which* skip that is depends on whether it is behind.
 
-        A pod that already carries this deployment's id would not have been rolled anyway: nothing
-        is lost, and the skip stays **quiet**. A **stale** pod is the roll's one exception to its
-        own invariant: the pass returns and that env is still running the previous deployment's
-        worker, against a controller that has no backwards compatibility with it. Nothing else will
-        replace that pod on its own, so the operator has to be told — at **warning**, naming the
-        env, its stamp and the consequence."""
-        if stamp == self._deployment_id:
+        An env that is current would not have been rolled anyway: nothing is lost, and the skip
+        stays **quiet**. One that is **behind** is the roll's one exception to its own invariant:
+        the pass returns and that env is still running the previous deployment's worker, against a
+        controller that has no backwards compatibility with it, or still on the old secret. Nothing
+        else will replace that pod on its own, so the operator has to be told — at **warning**,
+        naming the env, what it is behind on and the consequence."""
+        if behind is None:
             return _Outcome.job_in_flight
         logger.warning(
-            "env %s: NOT rolled — an async job was already in flight for it and the upgrade roll "
-            "never fights a live job. Its pod was composed by %s and this controller is %s: this "
-            "environment is still running a worker from the previous KubeCoder deployment and the "
-            "roll did not replace it. Stop it and then Start it once the job has finished (a bare "
-            "Start cannot replace a pod that is still there)",
+            "env %s: NOT rolled — an async job was already in flight for it and the boot roll "
+            "never fights a live job. This environment is still %s, and the roll did not replace "
+            "its pod: %s. Stop it and then Start it once the job has finished (a bare Start cannot "
+            "replace a pod that is still there)",
             env_id,
-            stamp if stamp else UNSTAMPED,
-            self._deployment_id,
+            behind.reason.still,
+            behind.evidence,
         )
         return _Outcome.stale_job_in_flight
 
-    def _stop_leased_one(self, env_id: str, timer_id: str) -> _Outcome:
+    def _stop_leased_one(self, env_id: str, timer_id: str, reason: RollReason) -> _Outcome:
         """The env's pod carries a timer overflow lease that :meth:`stop_leased` did not clear:
         tear it down and leave it down — a leased env is never restarted (slice 240, ruling D1)."""
         logger.warning(
@@ -557,19 +642,14 @@ class UpgradeRollService:
             env_id,
             timer_id,
         )
-        return _Outcome.lease_stopped if self._tear_down(env_id) else _Outcome.failed
+        return _Outcome.lease_stopped if self._tear_down(env_id, reason) else _Outcome.failed
 
-    def _restart(self, env_id: str, stamp: str | None) -> _Outcome:
+    def _restart(self, env_id: str, behind: _Behind) -> _Outcome:
         """``stop()`` → ``start()``: the same pod-recreate path ``EnvironmentService.restart``
         uses. NOT a raw pod delete (CT-08)."""
-        logger.info(
-            "env %s: rolling for a new deployment — its pod was composed by %s, this controller is "
-            "%s",
-            env_id,
-            stamp if stamp else UNSTAMPED,
-            self._deployment_id,
-        )
-        if not self._tear_down(env_id):
+        reason = behind.reason
+        logger.info("env %s: rolling for %s — %s", env_id, reason.rolling_for, behind.evidence)
+        if not self._tear_down(env_id, reason):
             return _Outcome.failed
         try:
             # The bring-up is submitted, not awaited: it runs on the existing executor and rides the
@@ -583,7 +663,7 @@ class UpgradeRollService:
             # this exception — and an internal fault contributes no words to the record below, only
             # a pointer to this traceback (``errors.CAUSE_UNKNOWN``).
             logger.warning(
-                "env %s: the upgrade roll removed the pod but the restart was refused; "
+                "env %s: the boot roll removed the pod but the restart was refused; "
                 "recording the error — the env must read `error`, never a silent `stopped`",
                 env_id,
                 exc_info=exc,
@@ -592,12 +672,15 @@ class UpgradeRollService:
             # read back off the cache — the DELETED event may not have landed yet, and deriving from
             # a pod that is already on its way out would name a state that no longer exists.
             self._record_failure(
-                env_id, _start_refused_error(cause_text(exc), datetime.now(UTC)), pod=None
+                env_id,
+                _start_refused_error(reason, cause_text(exc), datetime.now(UTC)),
+                pod=None,
+                reason=reason,
             )
             return _Outcome.failed
-        return _Outcome.rolled
+        return reason.outcome
 
-    def _tear_down(self, env_id: str) -> bool:
+    def _tear_down(self, env_id: str, reason: RollReason) -> bool:
         """Take the stale pod down: ``stop()``, escalating to the force-Kill path if its graceful
         delete fails. Returns whether the roll may continue to ``start()``.
 
@@ -610,11 +693,11 @@ class UpgradeRollService:
             self._env_service.stop(env_id)
             return True
         except Exception as exc:  # noqa: BLE001 — a wedged delete escalates; it never wedges the env
-            # ``exc_info``: a force-Kill that then succeeds returns ``rolled``, so this traceback is
+            # ``exc_info``: a force-Kill that then succeeds ends in a roll, so this traceback is
             # the only record the graceful delete ever failed. The log takes the exception itself —
             # ``cause_text`` writes for the operator's card, not for here.
             logger.warning(
-                "env %s: the upgrade roll's graceful pod delete failed; escalating to the "
+                "env %s: the boot roll's graceful pod delete failed; escalating to the "
                 "force-Kill path",
                 env_id,
                 exc_info=exc,
@@ -624,9 +707,10 @@ class UpgradeRollService:
         except Exception as exc:  # noqa: BLE001 — the pod may still be alive and stale → RECORD it
             cause = cause_text(exc)
             logger.exception(
-                "env %s: the upgrade roll's force-Kill escalation also failed; the pod may still "
-                "be running the old worker — recording the error",
+                "env %s: the boot roll's force-Kill escalation also failed; the pod may still be "
+                "%s — recording the error",
                 env_id,
+                reason.still,
             )
             # The pod BOTH deletes failed to remove, as the watch last saw it — the loud line words
             # itself off this pod, cell by cell (`_unrecorded_state`).
@@ -634,8 +718,9 @@ class UpgradeRollService:
             # response failed, the cache says so and the message must not claim a pod that is gone.
             self._record_failure(
                 env_id,
-                _undeletable_pod_error(cause, datetime.now(UTC)),
+                _undeletable_pod_error(reason, cause, datetime.now(UTC)),
                 pod=self._cache.get_pod(env_id),
+                reason=reason,
             )
             return False
         logger.info(
@@ -643,14 +728,17 @@ class UpgradeRollService:
         )
         return True
 
-    def _record_failure(self, env_id: str, error: EnvIssue, *, pod: LivePod | None) -> None:
+    def _record_failure(
+        self, env_id: str, error: EnvIssue, *, pod: LivePod | None, reason: RollReason
+    ) -> None:
         """Leave the env under a **bring-up op** with the error recorded, then reconcile — so status
         derives ``error`` and the reconciler publishes it — the arrival the bot announces loudly.
 
         ``pod`` is the pod the env is **left with**, which only the caller knows: ``None`` from
         ``_restart`` (``stop()`` took it down), and the live one from ``_tear_down`` (neither delete
         could). It is used only to name the state the env really ends in when the record itself
-        fails — a claim the loud line must not have to guess at.
+        fails, and ``reason`` to say what a pod still up there runs — claims the loud line must not
+        have to guess at.
 
         ``op=start`` is the honest marker: the env's *desired* state is running, and only a bring-up
         op makes ``derive_status`` consult the recorded error at all (``status.py`` — with
@@ -719,17 +807,17 @@ class UpgradeRollService:
             return
         except Exception:  # noqa: BLE001 — a failing store cannot be worked around; it is REPORTED
             logger.exception(
-                "env %s: the upgrade roll failed for this environment AND the failure could not be "
+                "env %s: the boot roll failed for this environment AND the failure could not be "
                 "recorded on it — the metadata store write did not land, so the environment is "
                 "UNRECORDED: this failure is on no card and fires no notification. %s Once the "
                 "metadata store is healthy, Kill it and then Start it",
                 env_id,
-                self._left_reading(env_id, pod),
+                self._left_reading(env_id, pod, reason),
             )
             return
         self._reconciler.reconcile(env_id)
 
-    def _left_reading(self, env_id: str, pod: LivePod | None) -> str:
+    def _left_reading(self, env_id: str, pod: LivePod | None, reason: RollReason) -> str:
         """The state clause of the loud line above: **read back**, never reconstructed.
 
         The record is fetched from the share *after* the failed write, so which of the two writes
@@ -743,9 +831,8 @@ class UpgradeRollService:
             return (
                 "Its record could not be read back either — the metadata store is refusing reads "
                 "as well as writes — so what this environment now reads cannot be determined from "
-                "here. Assume the worst: a pod that may still be running the PREVIOUS deployment's "
-                "worker."
+                f"here. Assume the worst: a pod that is still {reason.still}."
             )
         if meta is None:
             return "Its record is gone from the share, so nothing is left to read it from."
-        return _unrecorded_state(meta, pod)
+        return _unrecorded_state(meta, pod, reason)

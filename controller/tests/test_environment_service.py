@@ -3150,7 +3150,7 @@ def test_a_secret_unreadable_for_its_checksum_fails_no_bring_up(
     assert set(checksums[CATALOG_SECRET_NAME]) == {"openai-api-key", "kubeconfig"}
     assert core.pods_named[env_id]["spec"] == healthy["spec"]
     assert [r.getMessage() for r in caplog.records] == [
-        f"env {env_id}: Secret {SAMBA_SECRET} could not be read (503); its values have no checksum"
+        f"env {env_id}: Secret {SAMBA_SECRET} could not be read (503); it goes without a checksum"
     ]
 
 

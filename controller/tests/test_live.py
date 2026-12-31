@@ -33,6 +33,7 @@ from kubecoder_controller.constants import (
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
     OVERFLOW_LEASE_ANNOTATION,
+    SECRET_CHECKSUMS_ANNOTATION,
 )
 from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.image_digests import PinnedImage
@@ -951,6 +952,19 @@ def test_the_overflow_lease_is_read_off_the_pod() -> None:
     leased["metadata"] = {"annotations": {OVERFLOW_LEASE_ANNOTATION: "t-nightly"}}
     assert live_pod_from_obj(leased).overflow_lease == "t-nightly"
     assert live_pod_from_obj(_pod()).overflow_lease is None
+
+
+def test_the_secret_checksums_are_read_off_the_pod_and_kept_out_of_its_repr() -> None:
+    # Verbatim, and None on a pod from before there were checksums. A log line that shows a pod
+    # shows no checksum. Which references the pod starts with is test_secret_checksums.py's.
+    stamped = _pod()
+    stamped["metadata"] = {
+        "annotations": {SECRET_CHECKSUMS_ANNOTATION: '{"catalog": {"a": "f00"}}'}
+    }
+    pod = live_pod_from_obj(stamped)
+    assert pod.secret_checksums == '{"catalog": {"a": "f00"}}'
+    assert "f00" not in repr(pod)
+    assert live_pod_from_obj(_pod()).secret_checksums is None
 
 
 # --- slice 142: the container names the pod's spec declares (#447) ----------------------

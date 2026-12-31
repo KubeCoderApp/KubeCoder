@@ -221,23 +221,30 @@ DETAIL_CASES: list[DetailCase] = [
         promoted=True,
         closing="Start the environment once the cause is cleared.",
     ),
-    DetailCase(
-        "upgrade_roll._start_refused_error",
-        upgrade_roll._start_refused_error(CAPPED_CAUSE, _T).detail,
-        promoted=True,
-        closing=(
-            "The environment is down and will not come back on its own; Start it once the cause "
-            "is cleared."
-        ),
+    # Each at both reasons the roll has, since the reason is part of the sentence.
+    *(
+        DetailCase(
+            f"upgrade_roll._start_refused_error[{reason.title}]",
+            upgrade_roll._start_refused_error(reason, CAPPED_CAUSE, _T).detail,
+            promoted=True,
+            closing=(
+                "The environment is down and will not come back on its own; Start it once the "
+                "cause is cleared."
+            ),
+        )
+        for reason in (upgrade_roll.NEW_VERSION, upgrade_roll.CHANGED_SECRET)
     ),
-    DetailCase(
-        "upgrade_roll._undeletable_pod_error",
-        upgrade_roll._undeletable_pod_error(CAPPED_CAUSE, _T).detail,
-        promoted=True,
-        closing=(
-            "Kill the environment and then Start it: a plain Start cannot replace a pod that is "
-            "still there."
-        ),
+    *(
+        DetailCase(
+            f"upgrade_roll._undeletable_pod_error[{reason.title}]",
+            upgrade_roll._undeletable_pod_error(reason, CAPPED_CAUSE, _T).detail,
+            promoted=True,
+            closing=(
+                "Kill the environment and then Start it: a plain Start cannot replace a pod that "
+                "is still there."
+            ),
+        )
+        for reason in (upgrade_roll.NEW_VERSION, upgrade_roll.CHANGED_SECRET)
     ),
 ]
 

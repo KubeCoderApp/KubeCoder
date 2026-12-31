@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -24,6 +24,7 @@ from .constants import (
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
     OVERFLOW_LEASE_ANNOTATION,
+    SECRET_CHECKSUMS_ANNOTATION,
     SHARED_REPO_VOLUME_PREFIX,
 )
 from .metadata import ReadyWatermark
@@ -135,6 +136,13 @@ class LivePod:
     # The overflow lease the pod carries (slice 240): the OVERFLOW_LEASE_ANNOTATION value — the id
     # of the timer whose scheduled run started it above the node's cap — else ``None``.
     overflow_lease: str | None = None
+    # What the pod reads from a Secret only at its start (:func:`start_secret_references`), and the
+    # SECRET_CHECKSUMS_ANNOTATION value, verbatim: the checksum of each such value as the pod
+    # started with it, or ``None`` on a pod composed before there were checksums. The boot roll
+    # compares the two with what the cluster holds now (:mod:`.secret_checksums`). No checksum
+    # belongs in a log line, so the repr leaves them out.
+    start_secrets: frozenset[tuple[str, str | None]] = frozenset()
+    secret_checksums: str | None = field(default=None, repr=False)
     # Every container name the pod's SPEC declares — main containers plus the native sidecars
     # (slice 142, #447). What composition actually built, read back off the pod: the projection
     # reads the ON-DISK config, which can name a service the running pod was not composed with (a
@@ -653,6 +661,43 @@ def _shared_repo_mounts(obj: Any) -> frozenset[tuple[str, str]]:
     return frozenset(found)
 
 
+def start_secret_references(obj: Any) -> frozenset[tuple[str, str | None]]:
+    """Each ``(Secret name, key)`` whose value a container of the pod reads only at its start: a
+    variable's ``secretKeyRef``, and a Secret volume's file mounted by ``subPath``. The key is
+    ``None`` for an ``envFrom``, which reads every key the Secret holds. A Secret volume mounted
+    whole is no such reference: the kubelet refreshes it in place.
+
+    Asked of the pod the composer has just built as well as of one read back, so every key is read
+    in both spellings, for the reason :func:`_spec_init_containers` gives."""
+    secret_volumes = {
+        _get(volume, "name"): _get(volume, "secret")
+        for volume in _get(obj, "spec", "volumes") or []
+    }
+    found: set[tuple[str, str | None]] = set()
+    for container in _spec_containers(obj):
+        for variable in _get(container, "env") or []:
+            source = _get(variable, "valueFrom") or _get(variable, "value_from")
+            ref = _get(source, "secretKeyRef") or _get(source, "secret_key_ref")
+            if ref:
+                found.add((_get(ref, "name"), _get(ref, "key")))
+        for source in _get(container, "envFrom") or _get(container, "env_from") or []:
+            ref = _get(source, "secretRef") or _get(source, "secret_ref")
+            if ref:
+                found.add((_get(ref, "name"), None))
+        for mount in _get(container, "volumeMounts") or _get(container, "volume_mounts") or []:
+            sub_path = _get(mount, "subPath") or _get(mount, "sub_path")
+            volume = secret_volumes.get(_get(mount, "name"))
+            if not sub_path or not volume:
+                continue
+            name = _get(volume, "secretName") or _get(volume, "secret_name")
+            found.update(
+                (name, _get(item, "key"))
+                for item in _get(volume, "items") or []
+                if _get(item, "path") == sub_path
+            )
+    return frozenset(found)
+
+
 def _pinned_images(
     obj: Any, catalog_images: dict[str, str], catalog_image_volumes: dict[str, str]
 ) -> frozenset[DigestPin]:
@@ -726,6 +771,8 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         disruption_reason=disruption_reason,
         deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),
         overflow_lease=annotations.get(OVERFLOW_LEASE_ANNOTATION),
+        start_secrets=start_secret_references(obj),
+        secret_checksums=annotations.get(SECRET_CHECKSUMS_ANNOTATION),
         container_names=_container_names(obj),
         shared_repo_mounts=_shared_repo_mounts(obj),
         pinned_images=_pinned_images(obj, catalog_images, catalog_image_volumes),

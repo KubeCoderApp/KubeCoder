@@ -55,7 +55,8 @@ OVERFLOW_LEASE_ANNOTATION = "kubecoder.local/overflow-lease"
 # The checksum of each Secret value the pod reads only at its start: a controller-internal pod
 # annotation, a JSON object of Secret name → key → checksum (:mod:`.secret_checksums`). It says what
 # THIS pod started with, so it stands on the pod and in no record that outlives it. Every env pod
-# carries it, one that reads no such value as ``{}``. Here for the reason given above.
+# carries it, one that reads no such value as ``{}``, and the boot roll restarts an env whose
+# checksums no longer match the cluster's values. Here for the reason given above.
 SECRET_CHECKSUMS_ANNOTATION = "kubecoder.local/secret-checksums"
 
 # The name prefix of a pod's shared-clone hostPath volumes, ``sharedrepo-<repo-slug>`` (D122):
