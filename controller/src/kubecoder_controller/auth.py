@@ -234,8 +234,7 @@ def is_env_id_shaped(prefix: str) -> bool:
 class ControlSecretUnreadable(RuntimeError):
     """An env's ``{env_id}-control`` Secret could not be read, or a token stored in it would not
     decode — as distinct from the Secret (or the key) being **absent**, which is a 404 and a legible
-    answer. Only the mint gate acts on the distinction; every other consumer catches this back
-    to ``None``."""
+    answer."""
 
 
 @dataclass(frozen=True)
@@ -278,9 +277,8 @@ def _decode_token(data: Mapping[str, str], env_id: str, key: str) -> str | None:
 
 def read_control_secret_or_raise(k8s: K8sClient, env_id: str) -> ControlSecret:
     """The env's stored control Secret, raising :class:`ControlSecretUnreadable` when the read
-    itself failed. The mint gate's entry point, and the only one that shows the failure: the gate
-    mints each value on ``None`` (first create), so collapsing a failed read into ``None`` would
-    mint over a stored value the controller could not read (R-002)."""
+    itself failed. The mint gate mints each value on ``None`` (first create), so collapsing a failed
+    read into ``None`` would mint over a stored value the controller could not read (R-002)."""
     data = _read_control_data(k8s, env_id)
     return ControlSecret(
         control_token=_decode_token(data, env_id, CONTROL_TOKEN_KEY),
