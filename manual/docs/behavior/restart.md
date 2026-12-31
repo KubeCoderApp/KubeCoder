@@ -114,8 +114,9 @@ The one thing a restart does not apply is
 [`ref`](../reference/config-yaml.md#only-a-fresh-clone-follows-ref) on a checkout that already
 exists. Switch that branch yourself with `git`.
 
-Nothing else reaches a running environment. Any edit to `.kubecoder/config.yaml` waits for a restart
-— or for a Stop and a Start, or a [Reset](lifecycle.md#reset), which build a pod the same way.
+Nothing else reaches a running environment. Any edit to `.kubecoder/config.yaml` waits for a restart,
+yours or [one KubeCoder makes itself](#when-kubecoder-restarts-it-for-you) — or for a Stop and a
+Start, or a [Reset](lifecycle.md#reset), which build a pod the same way.
 
 ## Where you run it
 
@@ -160,6 +161,34 @@ The palette carries one more environment command, **KubeCoder: Stop Environment*
 confirmation and then stops the environment — the same thing
 [`kc env stop`](../reference/cli/kc-env-stop.md) does from a shell in the pod. Starting it again is
 Telegram's job.
+
+## When KubeCoder restarts it for you
+
+KubeCoder restarts running environments itself for two reasons, both at the moment KubeCoder comes
+back from a restart of its own:
+
+- **KubeCoder was updated, or the deployment's configuration changed.** Every running environment
+  restarts.
+- **A secret the environment holds has changed** — a variable from
+  [`secrets:`](../reference/config-yaml.md#secrets), one your deployment gives every environment, the
+  GitHub token, a [kubeconfig](../reference/config-yaml.md#the-kubeconfig-grants), a service's own
+  credentials, the password of the [file share](../using/files.md). The pod reads these once, when it
+  starts, so only a new pod has the new value. The environments that hold the changed secret restart
+  and the others stay up. A file from [`secretFiles`](../reference/config-yaml.md#secretfiles) follows
+  the change on its own and restarts nothing.
+
+It can come at any hour, and no message announces it. It costs what a restart of your own costs
+(below), with one difference: **your file is not checked first.** The pod is built from
+`.kubecoder/config.yaml` as it is at that moment, so an edit you had not applied yet takes effect with
+it, and a file KubeCoder refuses brings the environment up in [recovery mode](recovery-mode.md).
+Editing the file is never what sets such a restart off.
+
+An environment that cannot be started again, because its node has no room for instance, is left in
+`error`, and its card says that it could not be restarted for the new KubeCoder version or for a
+changed secret. Start it once the cause is gone. An environment that a scheduled timer run started on
+an [overflow slot](timers.md#at-a-full-node-overflow-slots-and-the-wait) is stopped instead of
+restarted, and one that is busy with another operation at that moment is passed over: Stop it and
+Start it yourself.
 
 ## What a restart costs
 

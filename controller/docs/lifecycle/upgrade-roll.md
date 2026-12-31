@@ -1,4 +1,4 @@
-# The upgrade roll — a new KubeCoder version restarts every running env (D156)
+# The upgrade roll — a starting controller restarts every running env that is behind (D156)
 
 Deploying a new KubeCoder version **restarts all running environments**. That is a hard rule, not a
 best effort: the controller↔worker surface has no backwards compatibility by policy
@@ -12,6 +12,13 @@ worker ships propagates by that one pod recreate
 mechanism of its own. What the pass does when an env *cannot* be rolled is
 [upgrade-roll-failures.md](upgrade-roll-failures.md). An env whose pod carries a timer overflow
 lease is stopped rather than restarted, and leaves no stale worker running either (below).
+
+**The same pass restarts an env that is behind on a secret**: one whose pod started with another
+value than the cluster holds now. Which values count, and how the pass compares them without keeping
+them, is [secret-checksums.md](../kubernetes/secret-checksums.md) (D312). It is one roll with two
+reasons (`RollReason`): the same gates, the same stop → start and the same failure posture, with only
+the words of its log lines and recorded errors apart. An env behind on both restarts once, for the
+version, and one that is current on both stays up.
 
 The whole feature is one boot pass — **compare and roll** (`upgrade_roll.py`) — run once at startup
 after the watch has warmed the live cache, and run **behind uvicorn's socket bind**: the lifespan
@@ -34,14 +41,15 @@ fleet indefinitely ([deploy-hazards.md](../../../docs/operations/deploy-hazards.
 | --- | --- |
 | **Where it comes from** | The chart stamps the controller's *pod template* with a `deployment` annotation whose value is the checksum of `controllerConfig` (KubeCoderDeploy's `chart/templates/controller-deployment.yaml`). Two renders of one commit carry the same id, and it moves, rolling the controller pod with it, exactly when `controllerConfig` does: with every Build-Main pin commit, since the worker and vsix pins live inside it, and with every promotion of one ([deploy-operations.md](../../../docs/operations/deploy-operations.md)). |
 | **How the controller reads it** | One Downward API env var, `KUBECODER_DEPLOYMENT_ID ← fieldRef: metadata.annotations['deployment']`, resolved once at startup into `Settings.deployment_id` and never re-read. The value is **opaque** — compared, never parsed, carried verbatim. |
-| **The stamp** | `PodComposer` writes it onto **every** env pod as the controller-internal annotation `kubecoder.local/deployment-id` (`DEPLOYMENT_ID_ANNOTATION`). It is **not** a wire contract, and this pass is its only reader — it says nothing about the environment's own configuration. |
-| **How the pass reads it back** | Off the **live cache** — `LivePod.deployment_id`, lifted by the same `live_pod_from_obj` extraction the watch uses. The pass takes no k8s read and parses no annotation of its own; `None` when the pod carries no stamp. |
+| **The stamp** | `PodComposer` writes it onto **every** env pod as the controller-internal annotation `kubecoder.local/deployment-id` (`DEPLOYMENT_ID_ANNOTATION`). It is **not** a wire contract: this pass and the projection's stale-worker warning ([issues-channel.md](../state/issues-channel.md#live-producers)) read it, and it says nothing about the environment's own configuration. |
+| **How the pass reads it back** | Off the **live cache** — `LivePod.deployment_id`, lifted by the same `live_pod_from_obj` extraction the watch uses. It costs no k8s read; `None` when the pod carries no stamp. |
 
-Comparing ids, rather than rolling unconditionally on every controller start, is what makes the pass
-**idempotent**: a controller that starts on an unchanged `controllerConfig` reads the **same** id
-and rolls nothing — after an OOM, a crash-loop or an in-place container restart, and equally in a
-new pod from a node roll or from a sync that left `controllerConfig` alone — where an unconditional
-roll would amplify a crash-looping controller into repeated mass env restarts.
+Comparing, rather than rolling unconditionally on every controller start, is what makes the pass
+**idempotent**. A controller that starts on an unchanged `controllerConfig` reads the **same** id —
+after an OOM, a crash-loop or an in-place container restart, and equally in a new pod from a node
+roll or from a sync that left `controllerConfig` alone — and restarts only the envs with a changed
+secret, once per change, since the new pod carries the checksums of what it started with. An
+unconditional roll would amplify a crash-looping controller into repeated mass env restarts.
 
 ## The predicate — exactly which envs are rolled
 
@@ -52,13 +60,18 @@ An env is rolled **iff all five** gates hold (`UpgradeRollService._roll_one`):
 2. **Its recorded op is a bring-up op** (`create` | `start` — `BRINGUP_OPS`, the same set the
    stuck-env pass uses).
 3. **No async job is in flight for it** (`EnvironmentService.job_in_flight`).
-4. **Its pod's stamped id differs from the controller's own.** A **missing** stamp counts as
-   **stale**, so an unstamped pod is rolled and the log says `unstamped` rather than printing an
-   empty old id.
+4. **It is behind** (`_behind`): its pod's stamped id differs from the controller's own, or, where the
+   id is current, its pod started with another value of a secret than the cluster holds now. A
+   **missing** stamp counts as **stale**, so an unstamped pod is rolled and the log says `unstamped`
+   rather than printing an empty old id.
 5. **Its record is the env's own, not a stand-in** — `quarantinedAt` is unset
    ([metadata-repair.md](../state/metadata-repair.md)).
 
-What falls out of them:
+**What gate 4 judges is read right after gate 1, ahead of the record.** Comparing secrets takes reads
+of the cluster while the socket is open, so the gates that say what the env is doing now come after
+those reads: a stop that lands meanwhile is seen, and the pass does not start the env again.
+
+What falls out of the gates:
 
 - **Nothing pod-less, terminating or dead is rolled** (gate 1): there is no stale worker in any of
   those, and whatever replaces the pod later is composed under the current id — an env whose
@@ -79,13 +92,12 @@ What falls out of them:
   operator-issued op clears the marker ([metadata-repair.md](../state/metadata-repair.md)).
 - **Gate 3 is the invariant's one exception.** The pass runs with the socket already open, so a
   mutating surface-① op the operator issues against an env the walk has not reached yet still holds
-  that env's job slot when the walk arrives. Gate 3 sits *before* the stamp compare and stays there:
-  an env with a live job is never rolled, whatever its stamp says. The stamp only decides **which**
-  skip it is — a current pod is skipped quietly, a **stale** pod is left running the previous
-  deployment's worker and is loud
+  that env's job slot when the walk arrives. Gate 3 is judged *before* gate 4 and stays there: an env
+  with a live job is never rolled, however far behind it is. Being behind only decides **which** skip
+  it is — a current env is skipped quietly, one that is **behind** keeps its old pod and is loud
   ([upgrade-roll-failures.md](upgrade-roll-failures.md)). **This pass never re-drives an env it
   skipped**: it does not come back, and a bare `start()` against a live same-named pod leaves it in
-  place, so that env keeps the old worker until it is **stopped and then started** — the remedy the
+  place, so that env keeps the old pod until it is **stopped and then started** — the remedy the
   warning itself carries — or until the next controller boot's roll reaches it.
 
 ## A leased env is stopped, not rolled
@@ -105,11 +117,11 @@ and two steps stop it instead:
   at warning instead: a stop would clear the poison-record repair's error. One env's failure is
   logged and the pass moves on. Awaited rather than spawned, it closes the window in which a prompt
   run admitted through the opened socket could pick a leased env the pass then stops.
-- **The roll**, for a stale leased pod it still reaches — that startup stop failed. The lease check
-  sits after gate 5, where the roll would restart: the env gets the roll's tear-down (stop, then the
-  force-Kill escalation, an error recorded if both fail) without the `start()`, logged at warning
-  and counted as `lease-stopped`. A pod the startup pass already stopped reads `op=stop` to the roll
-  and is a gate-2 skip.
+- **The roll**, for a leased pod that is behind and that it still reaches — that startup stop
+  failed. The lease check sits after gate 5, where the roll would restart: the env gets the roll's
+  tear-down (stop, then the force-Kill escalation, an error recorded if both fail) without the
+  `start()`, logged at warning and counted as `lease-stopped`. A pod the startup pass already
+  stopped reads `op=stop` to the roll and is a gate-2 skip.
 
 Neither stop lists sessions or records anything on the lease's timer, and no message goes out: an
 announcement would be a first sighting at the bot's reconnect, which never announces.
@@ -149,12 +161,14 @@ degrade into **over-rolling; it cannot silently degrade into a missed roll.**
 There is **no new notification surface** — no contract change and nothing a client has to learn. The
 roll rides the normal `stop` / `start` ops, whose per-env state changes already reach every
 subscriber, and the failure path rides the same `error` status; both go through the reconciler
-chokepoint ([change-reconciler.md](../surfaces/change-reconciler.md)). The log carries the rest: a line per rolled env
-(the env-id, the old stamp or `unstamped`, and the new one), one per failed env, a warning per env
-left stale, and one **summary** naming the deployment id and the counts by reason class — with
-", N stopped instead (their pod carried a timer overflow lease)" when the roll stopped any — emitted
-even when nothing rolled, because "the pass rolled nothing" must be distinguishable from "the pass
-never ran".
+chokepoint ([change-reconciler.md](../surfaces/change-reconciler.md)). The log carries the rest. Each
+rolled env gets a line with the reason and what shows it: for a new deployment the old stamp (or
+`unstamped`) and the new one, for a changed secret the `<Secret>/<key>` of each changed value. Each
+failed env gets one too, and each env left behind a warning. One **summary** names the deployment id
+and the counts by reason class — with ", N restarted for a changed secret (named above)", counted
+apart from the envs rolled for the version, and ", N stopped instead (their pod carried a timer
+overflow lease)" where there were any. It is emitted even when nothing rolled, because "the pass
+rolled nothing" must be distinguishable from "the pass never ran".
 
 ## Exactly one controller runs the pass
 

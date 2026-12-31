@@ -236,8 +236,10 @@ one a scheduled timer run started on an overflow slot
 ([upgrade-roll.md](../../controller/docs/lifecycle/upgrade-roll.md#a-leased-env-is-stopped-not-rolled)).
 Any other commit that changes `controllerConfig` does the same on the stage it reaches, so a
 config-only change does not leave the envs alone. A commit that leaves `controllerConfig` untouched
-leaves the id and every env pod as they were, and so does a facility-image build, which lands at
-each environment's next start (D274).
+leaves the id as it was. If it rolls the controller all the same, only the envs that hold a secret
+changed since they started restart, as at any start of the controller
+([secrets.md](../conventions/secrets.md#a-changed-value-reaches-a-running-environment-at-the-controllers-next-start-d312)).
+A facility-image build touches no env pod: it lands at each environment's next start (D274).
 
 In-flight Claude sessions die; `work/` on ZFS survives. That cost is deliberate — the
 controller↔worker surface carries no backwards compatibility by policy

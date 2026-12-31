@@ -238,7 +238,7 @@ The overflow slot belongs to that environment's current pod only:
   slot, so at a full node the restart is refused; once restarted, it is an ordinary environment in
   every way.
 - **When KubeCoder restarts**, it stops every environment on an overflow slot as it comes back,
-  before a new version restarts any environment, since the run it was started for is lost. No
+  before it restarts any environment, since the run it was started for is lost. No
   message is sent for that stop. The one it leaves running is an environment whose
   [record is damaged](lifecycle.md#errors-and-warnings), so as not to clear the error that says so:
   stop that one yourself once the record is dealt with.
@@ -423,11 +423,13 @@ and a forced stop is recorded nowhere and announced by nothing.
 Timers and their records survive a restart of KubeCoder and every new version of it, a one-off's
 retries included.
 
-A run in flight does not survive one, nor does a run waiting for a slot. It is not resumed. A new
-KubeCoder version also restarts every running environment, which takes the run's session with it; an
-environment on an overflow slot is stopped instead, without a message, whatever the version. When
-KubeCoder is back, it records that run as failed with `controller-restarted`, with no log and no
-conversation id. A one-off's scheduled run lost this way counts as one of its failed runs: its next
+A run in flight does not survive one, nor does a run waiting for a slot. It is not resumed. As it
+comes back, KubeCoder also restarts every running environment for a new version of itself, and
+otherwise those that hold [a secret that has
+changed](restart.md#when-kubecoder-restarts-it-for-you), which takes the run's session with it; an
+environment on an overflow slot is stopped instead, without a message, whatever KubeCoder restarted
+for. When KubeCoder is back, it records that run as failed with `controller-restarted`, with no log
+and no conversation id. A one-off's scheduled run lost this way counts as one of its failed runs: its next
 [retry](#a-one-off-that-fails-is-retried) is due an hour after KubeCoder recorded it, if it has one
 left. KubeCoder then ends the run's session if the session survived, and gives an environment the
 run had started the same guarded stop. A [prompt run](../using/automation.md#prompt-runs) in flight

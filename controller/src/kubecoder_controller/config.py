@@ -1498,9 +1498,9 @@ def _load_client_registry(environ: Mapping[str, str]) -> ClientRegistry:
 
 def _resolve_deployment_id(environ: Mapping[str, str]) -> str:
     """This controller's deployment identity (slice 083): the chart stamps the controller pod with
-    a ``deployment`` annotation that changes on every helm render, and the Downward API hands it
-    back as ``KUBECODER_DEPLOYMENT_ID``. The value is opaque — compared, never parsed (it happens
-    to be a UTC timestamp today, embedded space and all), so it is carried verbatim.
+    a ``deployment`` annotation, the checksum of ``controllerConfig``, and the Downward API hands it
+    back as ``KUBECODER_DEPLOYMENT_ID``. The value is opaque — compared, never parsed — so it is
+    carried verbatim.
 
     Absent **or blank** → a fresh per-process id. Blank is not a defensive case: a ``fieldRef`` to
     a missing annotation key resolves to the empty string and the pod still starts, so a dropped or

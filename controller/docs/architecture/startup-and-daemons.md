@@ -61,8 +61,9 @@ Two correctness predecessors are what keep the roll after steps 2 and 4 rather t
 the lifespan. Run before the watch, it reads every env pod-less and rolls **nothing** — the exact
 miss it exists to prevent. Run before the stuck-env kick, that pass would judge "stuck" against a
 post-roll world. An env the kick has itself started is never rolled on top of: while its bring-up
-runs it is pod-less or holds the job slot, and the pod it ends with carries this controller's own
-stamp — three of the roll's five gates, in that order. Its position relative to the notification
+runs it is pod-less or holds the job slot, and the pod it ends with is current: it carries this
+controller's own stamp and the checksums of the secrets it has just started with — three of the roll's
+five gates, in that order. Its position relative to the notification
 subscribers carries nothing: that set converges through `on_env_changed`.
 
 Steps 2–4 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a

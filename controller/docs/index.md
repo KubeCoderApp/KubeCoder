@@ -149,9 +149,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   controller-initiated pod delete must obey; and writing a verdict back under the lock against the
   op instance it was decided from.
 - [lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md) — a new KubeCoder version restarts every
-  running env (D156): the deployment-id stamp and the boot compare (missing = stale) run as a
-  background pass behind the socket bind, the five-gate predicate that picks exactly which envs roll
-  (including the repaired record it declines), the env on a timer overflow lease that is stopped at
+  running env, and a changed secret the envs that hold it (D156): the deployment-id stamp and the boot
+  compare (missing = stale) run as a background pass behind the socket bind, the five-gate predicate
+  that picks exactly which envs roll (including the repaired record it declines) and why the secrets
+  are compared ahead of the record, the env on a timer overflow lease that is stopped at
   startup and never rolled, why the roll goes through `stop` → `start`, the
   missing-id fail-soft, and why `Recreate` leaves exactly one controller running the pass.
 - [lifecycle/upgrade-roll-failures.md](lifecycle/upgrade-roll-failures.md) — the invariant-first
@@ -281,12 +282,17 @@ changing. Plan-writers assemble a slice's required reading from here.
   the samba sidecar, and the image-builder sidecar (D199) — its two-key gate, its two-mount set and
   the `workingDir` pin that survives `--cleanup`.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
-  projected by reference, never minted (D031/D018), the one per-env token read under its two
-  postures (only an absence mints; an unreadable Secret fails the bring-up), the manifest's
+  projected by reference, never minted (D031/D018), the one read of the per-env control Secret under
+  its two postures (only an absence mints; an unreadable Secret fails the bring-up), the manifest's
   `secretFiles` keys as whole-mounted `0440` files at `/run/secrets` on the dev container and every
   tool sidecar, never also the manifest's own variable (D279), and the kubeconfig files the
   deployment declares, with their tri-state grants (D085) and what the config load
   refuses about a declaration.
+- [kubernetes/secret-checksums.md](kubernetes/secret-checksums.md) — how a changed secret reaches a
+  running env (D312): the values a pod reads only at its start (variables, `envFrom`, `subPath`
+  kubeconfigs; never `secretFiles`), the keyed checksum of each on the pod and why a plain hash would
+  not do, the one place a catalog value is read, stamping ahead of the create, what the starting
+  controller takes for a change, and what it cannot compare and leaves up.
 - [kubernetes/env-exposure.md](kubernetes/env-exposure.md) — how an environment is named and
   exposed: the `exposure` block's DNS suffix and its two annotation-template maps with their homelab
   defaults (D245), the load-time validation that refuses an out-of-bounds suffix, a malformed

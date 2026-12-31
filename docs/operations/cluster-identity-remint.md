@@ -291,8 +291,18 @@ A rewritten catalog key reaches a running environment only when its pod is repla
 `subPath`-mounted into `~/.kube` once at pod start and the kubelet never refreshes them
 ([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md), D085).
 
-Replace them through KubeCoder's own restart verb, `POST /environments/{envId}/restart` — the
-Telegram bot's restart control and the MCP adapter's `restart` tool both front it
+Once ESO has written the new files into a stage's Secret, restarting that stage's controller
+replaces them all: a starting controller restarts every running environment that holds a changed
+kubeconfig
+([secrets.md](../conventions/secrets.md#a-changed-value-reaches-a-running-environment-at-the-controllers-next-start-d312)).
+
+```bash
+kubectl -n kubecoder-prd rollout restart deployment/kubecoder-controller
+kubectl -n kubecoder-dev rollout restart deployment/kubecoder-controller
+```
+
+A single environment goes through KubeCoder's own restart verb, `POST /environments/{envId}/restart` —
+the Telegram bot's restart control and the MCP adapter's `restart` tool both front it
 ([restart.md](../../controller/docs/lifecycle/restart.md)). **`kubectl delete pod` is not a
 restart**: the controller creates an env's pod on start and nothing recreates a deleted one, so that
 reading leaves every environment *stopped* — right files, no running fleet. Environments that are

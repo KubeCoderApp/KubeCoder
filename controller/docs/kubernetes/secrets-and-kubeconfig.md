@@ -1,31 +1,36 @@
 # Secrets & kubeconfig projection
 
-The controller never copies a secret value (D031). The system-wide ESO model is
+The controller never copies a catalog value (D031). The system-wide ESO model is
 [secrets.md](../../../docs/conventions/secrets.md); this doc is what `PodComposer` projects into an env
-pod, and how the catalog behind it is read.
+pod, and how the catalog behind it is read. How a value that has changed reaches a running env is
+[secret-checksums.md](secret-checksums.md).
 
 ## Secrets by reference
 
-- **The per-env control-token Secret** (`{env-id}-control`) is the one Secret the controller
-  materialises per env (D018). It holds the worker control token (`stringData.controlToken`) and the
-  surface-① self-action token (`selfActionToken`) under distinct keys, and the pod picks each up by
-  `secretKeyRef` as `KUBECODER_CONTROL_TOKEN` / `KUBECODER_ENV_TOKEN`.
-- **A bring-up reads those tokens back before composing** and mints only when the Secret or the key
-  is **absent**, so a re-drive re-applies the same values (D128,
+- **The per-env control Secret** (`{env-id}-control`) is the one Secret the controller materialises
+  per env (D018). It holds the worker control token (`controlToken`) and the surface-① self-action
+  token (`selfActionToken`) under distinct keys, and the pod picks each up by `secretKeyRef` as
+  `KUBECODER_CONTROL_TOKEN` / `KUBECODER_ENV_TOKEN`. Its third key, `checksumKey`, is the controller's
+  own, and no container references it
+  ([secret-checksums.md](secret-checksums.md#the-checksum-gives-nothing-away)).
+- **A bring-up reads all three back before composing**, in one read, and mints each only when the
+  Secret or the key is **absent**, so a re-drive re-applies the same values (D128,
   [provisioning.md](../lifecycle/provisioning.md)).
-- **One read path, two postures.** `_read_token` is the only place a per-env token is read: it
-  answers `None` for an absent Secret/key — `get_secret` draws that line at the apiserver, `None` on
-  a 404 and a re-raise otherwise — and raises `ControlSecretUnreadable` when the read itself failed
-  or the stored value would not decode. The two entry points over it differ only in what they do
-  with that failure.
-  - **The mint gate sees it raised** (`read_control_token_or_raise` /
-    `read_self_action_token_or_raise`). Only an absence mints, so collapsing a failed read into
-    `None` would mint a fresh token over a stored one the controller could not read — and a pod the
-    same pass keeps (an `AlreadyExists` no-op) holds the value it resolved at container start, so
-    every later controller→worker call `401`s until it restarts, silently. The raise fails the
-    bring-up attempt instead: the Secret is left byte-identical, the pod untouched, and the env
-    derives `error` with the curated bring-up prose.
-  - **Every other consumer catches it back to `None`** (`read_control_token` /
+- **One read path, two postures.** Every read of the control Secret goes through `_read_control_data`,
+  which answers no data for an absent Secret — `get_secret` draws that line at the apiserver, `None`
+  on a 404 and a re-raise otherwise — and raises `ControlSecretUnreadable` when the read itself
+  failed; `_decode_token` raises the same for a stored token that will not decode. The checksum key
+  is handed on in its stored form, so it has no decode to fail. The entry points differ only in what
+  they do with the failure.
+  - **`read_control_secret_or_raise` lets it through**, and the mint gate is why. Only an absence
+    mints, so collapsing a failed read into `None` would mint a fresh token over a stored one the
+    controller could not read — and a pod the same pass keeps (an `AlreadyExists` no-op) holds the
+    value it resolved at container start, so every later controller→worker call `401`s until it
+    restarts, silently. The raise fails the bring-up attempt instead: the Secret is left
+    byte-identical, the pod untouched, and the env derives `error` with the curated bring-up prose.
+    The boot pass's comparison of secrets reads the checksum key here too, and leaves the env up when
+    the read fails.
+  - **The two token readers catch it back to `None`** (`read_control_token` /
     `read_self_action_token`): the surface-① self-action guard `401`s, the tunnel, session and
     project proxies answer `502 worker-unreachable` — an unreadable token is a worker the controller
     cannot reach — and the best-effort rename and notification pushes skip. A Kubernetes read failure
@@ -43,12 +48,13 @@ pod, and how the catalog behind it is read.
   `capabilities` the way `GH_TOKEN` is. A key the live catalog lacks refuses every environment
   selecting that service rather than starting its sidecar a variable short
   ([manifest-guards.md](../lifecycle/manifest-guards.md)).
-- **Values by reference; keys read.** `SecretCatalog` reads the catalog Secret's **key set** — and
-  only its keys — once per composition, with no cache: the admissible secret names *are* those
-  keys, resolved live, which is why a manifest can name a key the moment ESO materialises it with no
-  config change, and why a cache would make the delay between an ESO update and admission
-  unpredictable. A catalog **value** is never read into the controller; it reaches the pod only by
-  reference — a `secretKeyRef` or a Secret volume the kubelet resolves.
+- **Values by reference; composition reads the keys.** `SecretCatalog` uses the catalog Secret's **key
+  set** — and only its keys — once per composition, with no cache: the admissible secret names *are*
+  those keys, resolved live, which is why a manifest can name a key the moment ESO materialises it
+  with no config change, and why a cache would make the delay between an ESO update and admission
+  unpredictable. A catalog **value** reaches the pod only by reference — a `secretKeyRef` or a Secret
+  volume the kubelet resolves. The controller reads one to make its checksum, and for nothing else
+  ([secret-checksums.md](secret-checksums.md)).
 - **The catalog must be readable, and must carry the keys the deployment declares for itself.**
   Composition refuses with `CatalogUnavailable` when the Secret cannot be read at all (absent, or the
   API read fails) or when it omits a catalog key the deployment names itself — a `kubeconfigs`
@@ -153,6 +159,6 @@ files the pod carries rather than a second derivation that could disagree with t
 
 Because a grant lands as a mount, a running pod cannot take a changed one on: flipping a
 `capabilities` grant reaches an environment through a [restart](../lifecycle/restart.md), which
-applies the projection and the worker's list together. A changed **value** is the same — a `subPath`
-mount is bind-mounted once at pod start and the kubelet never refreshes it, so a catalog key rewritten
-in place reaches an environment only when its pod is replaced.
+applies the projection and the worker's list together. A changed **value** needs a new pod as well — a
+`subPath` mount is bind-mounted once at pod start and the kubelet never refreshes it — and the
+controller sees to that one itself, at its next start ([secret-checksums.md](secret-checksums.md)).

@@ -2,8 +2,9 @@
 
 KubeCoder never hand-rolls a Kubernetes Secret. Every secret is materialised by the **External
 Secrets Operator** from OpenBao into a namespace Secret, and reaches a pod **by reference** — the pod
-spec names the Secret and the key, and the kubelet resolves it (D031). Nothing on the control plane
-ever holds a secret value.
+spec names the Secret and the key, and the kubelet resolves it (D031). No value is copied into a pod
+spec, and of a secret an environment holds the controller keeps only a checksum
+([below](#a-changed-value-reaches-a-running-environment-at-the-controllers-next-start-d312)).
 
 The rule for adding one: **put it in the ESO catalog, then name it** — in the repo manifest's
 `secrets:`, as a dev-container variable, or its `secretFiles:`, as a file on the dev container and
@@ -73,18 +74,35 @@ catalog holds, read the leaf.
 
 ## The controller has no OpenBao identity
 
-It does not read OpenBao at all; it references the ESO-materialised Secret. It reads that Secret's
-**key set and nothing else**, live, one cluster read per composition with no cache — the
+It does not read OpenBao at all; it references the ESO-materialised Secret. Composition reads that
+Secret's **key set and nothing else**, live, one cluster read per composition with no cache — the
 admissible names *are* those keys, which is why a manifest can name a key the moment ESO materialises
-it, and why caching would make the delay between an ESO update and admission unpredictable. A catalog
-**value** is never read into the controller.
+it, and why caching would make the delay between an ESO update and admission unpredictable.
 
 So seeding, rotating and adding **OpenBao** entries are operator/ESO actions, never controller
-actions. What the controller generates itself never goes near this plane: the per-env tokens in the
-one Secret it creates per environment
+actions. What the controller generates itself never goes near this plane: the per-env tokens and
+checksum key in the one Secret it creates per environment
 ([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md)), and the
 minted surface-① client credentials, which live hashed on the ZFS share and in no Secret at all
 ([client-credentials.md](../../controller/docs/architecture/client-credentials.md)).
+
+## A changed value reaches a running environment at the controller's next start (D312)
+
+A variable, a kubeconfig and the samba credential reach a container only as it starts, so a rotation in
+OpenBao changes nothing in a pod that is up, also once ESO has synced it. The controller closes that
+gap when it starts: it restarts the running environments that hold a value which has changed, and
+leaves the others up. To tell, it reads the values each environment's pod references and compares
+checksums of them, the only use it makes of one
+([secret-checksums.md](../../controller/docs/kubernetes/secret-checksums.md)).
+
+So whoever rotates a secret that environments hold waits for the ESO sync, then restarts the
+controller:
+
+```bash
+kubectl -n <namespace> rollout restart deployment/kubecoder-controller
+```
+
+A `secretFiles` key needs none of this, because the kubelet refreshes the file in the running pod.
 
 ## Who declares a key decides how it fails (D176)
 

@@ -15,7 +15,7 @@ on.
 
 `start(after=roll)` is handed the boot upgrade roll's task, and the loop's first act is to wait for
 it. It waits with `asyncio.wait`, so cancelling the loop never cancels the roll. The roll restarts
-every running environment whose pod an earlier deployment stamped
+every running environment that is behind on the deployment or on a secret
 ([upgrade-roll.md](../lifecycle/upgrade-roll.md)), and a run started under it would lose its pod
 mid-turn. An environment on a timer overflow lease was already stopped before the roll was spawned
 ([runs.md](runs.md#a-scheduled-run-may-start-above-the-cap-on-a-lease-d283)). The loop then runs the

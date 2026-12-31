@@ -9,8 +9,8 @@ embedded env ``CLAUDE.md`` template — propagates by the same pod recreate, whi
 propagation needs no mechanism of its own.
 
 The whole feature is: **at boot, compare and roll.** The chart stamps the controller's pod template
-with a ``deployment`` annotation that changes on every helm render; the Downward API hands it to the
-controller as its own id (``Settings.deployment_id``, ``config._resolve_deployment_id``); the
+with a ``deployment`` annotation, the checksum of ``controllerConfig``; the Downward API hands it to
+the controller as its own id (``Settings.deployment_id``, ``config._resolve_deployment_id``); the
 composer stamps that id on every env pod it composes (``DEPLOYMENT_ID_ANNOTATION``); and this pass —
 run once at boot, after the watch has warmed the cache — restarts every env whose **live pod**
 carries a different id. A **missing** stamp counts as stale (a pod composed before the slice, or by

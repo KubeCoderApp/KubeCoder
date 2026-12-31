@@ -85,8 +85,10 @@ that uid — and a chown that fails stores a warning naming the Start/Reset reme
 ([issues-channel.md](../state/issues-channel.md)) rather than failing an env that would otherwise
 come up Ready.
 
-It then resolves the env's tokens, composes the per-env objects
-([pod-composition.md](../kubernetes/pod-composition.md)), and applies them in dependency order:
+It then resolves the env's control Secret, composes the per-env objects
+([pod-composition.md](../kubernetes/pod-composition.md)), stamps the pod with the checksums of the
+secrets it will start with ([secret-checksums.md](../kubernetes/secret-checksums.md)), and applies the
+objects in dependency order:
 ConfigMap → Secret → the Service (reconciled in place, preserving the LB IP) → the Pod → the
 HTTPS-offload front Services.
 The front-Service reconcile is **unconditional**, so a port-less env that dropped its last offloaded
@@ -98,9 +100,10 @@ bring-up reads the current control token and the self-action token back from the
 `{env-id}-control` Secret and reuses them, minting fresh **only** when the Secret or the key is
 **absent** — a first create. A re-drive therefore re-applies the *same* values, so a kept pod (one an
 `AlreadyExists` no-op left in place) keeps valid `secretKeyRef`s and its controller→worker and
-self-action calls never 401. A read that *failed* is not an absence: it raises out of the resolve and
-fails the attempt, rather than minting over a Secret the pass could not read. Both are plain reads,
-taken outside every gate lock. See
+self-action calls never 401. The key of the env's secret checksums, in the same Secret, is reused on
+the same terms, so the checksums a kept pod carries stay comparable. A read that *failed* is not an
+absence: it raises out of the resolve and fails the attempt, rather than minting over a Secret the
+pass could not read. It is one plain read, taken outside every gate lock. See
 [secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md).
 
 Teardown runs holding the same job slot and deletes the objects in reverse — pod, Service (releasing

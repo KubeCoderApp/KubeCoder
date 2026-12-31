@@ -3,7 +3,7 @@
 The Pod object `PodComposer` composes for an environment: its identity, placement, pod-level fields,
 annotations, the dev container, and the image references and pull policies every container carries.
 The other objects it emits per env are the env ConfigMap ([env-configmap.md](env-configmap.md)), the
-control-token Secret and kubeconfig projections
+per-env control Secret and kubeconfig projections
 ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), the env-tier LoadBalancer Service
 ([env-exposure.md](env-exposure.md)) and the per-port HTTPS front Services
 ([https-offload.md](https-offload.md)). What goes *into* the Pod is split by subject: mounts
@@ -135,8 +135,9 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
 
 ## The pod's controller-internal annotations
 
-The composer writes up to four annotations onto the **Pod**, and none is a wire contract. (The
-Services it composes carry annotations of their own, from the deployment's exposure config —
+A pod goes to the cluster with up to five annotations, and none is a wire contract. The composer
+writes all but the secret checksums, which the bring-up adds to the pod it has just composed. (The
+Services the composer emits carry annotations of their own, from the deployment's exposure config —
 [env-exposure.md](env-exposure.md).)
 
 - **`kubecoder.local/deployment-id`** (D156) is **unconditional** — every env pod, always. The
@@ -160,6 +161,9 @@ Services it composes carry annotations of their own, from the deployment's expos
   `LivePod.overflow_lease`, and the prompt runner, the gate's overflow count and the boot's lease
   stop key on it
   ([runs.md](../timers/runs.md#a-scheduled-run-may-start-above-the-cap-on-a-lease-d283)).
+- **`kubecoder.local/secret-checksums`** (D312) is a JSON object holding a checksum of each Secret
+  value the pod reads only at its start, on every env pod. What they are for and why nobody can test a
+  guess against them is [secret-checksums.md](secret-checksums.md).
 
 ## Every composed container books a memory request of 0 (D124)
 

@@ -207,4 +207,6 @@ when it meets the error, not in the preamble:
 Both halves are read at composition: the manifest key when the pod is built, the deployment's
 variables at controller start. So turning the key on or off reaches an environment at its next
 [restart](../../controller/docs/lifecycle/restart.md), and a chart change carrying the deployment
-half reaches environments composed after the controller rolls.
+half reaches environments composed after the controller rolls. A renewed bearer is a changed secret
+like any other, and reaches a running granted environment when the controller next starts
+([secret-checksums.md](../../controller/docs/kubernetes/secret-checksums.md)).

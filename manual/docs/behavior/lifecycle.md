@@ -16,6 +16,8 @@ be undone by doing the opposite.
 
 A sixth verb, **Restart**, is the Stop and the Start in one step, and it is how an edit to
 `.kubecoder/config.yaml` reaches a running environment: [restarting an environment](restart.md).
+KubeCoder also restarts running environments itself, for a new version of KubeCoder or a secret that
+has changed ([when KubeCoder restarts it for you](restart.md#when-kubecoder-restarts-it-for-you)).
 
 None of them touches the **shared home** — the one home every KubeCoder environment mounts, where
 your Claude login, its conversation transcripts and your git identity live. It is not part of any
@@ -418,9 +420,9 @@ Retry may not be enough here. The stand-in carries only what could be rescued fr
 and where nothing could be, there is no repository to build from — the card shows the environment's
 repository as `unknown/unknown`. The two fixes that always work are **repairing the record on the
 storage** and then Starting the environment, or **Delete** and create it again. Until you do one of
-them KubeCoder deliberately leaves that environment's pod alone, including during a KubeCoder
-upgrade, where running environments are restarted: it will not tear a pod down to rebuild
-an environment from a record that does not describe it.
+them KubeCoder deliberately leaves that environment's pod alone, also when it [restarts running
+environments itself](restart.md#when-kubecoder-restarts-it-for-you): it will not tear a pod down to
+rebuild an environment from a record that does not describe it.
 
 **An `error`ed environment keeps its slot for as long as its pod is there.** The environment cap
 counts every environment that is coming up or running, and every environment that still has a pod on

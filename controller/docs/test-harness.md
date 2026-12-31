@@ -120,6 +120,11 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   `DisruptionTarget` condition under that reason — `EvictionByEvictionAPI` is what makes a departure
   read as planned, `TerminationByKubelet` what keeps a node-pressure eviction an error
   ([lifecycle/departure.md](lifecycle/departure.md)).
+- **`read_back_pod(body)`** turns a pod body the composer wrote into the `V1Pod` the real `kubernetes`
+  client makes of it, through that client's own deserializer. `FakeCoreV1` serves a body as it was
+  written, in the API's own spelling (`secretKeyRef`), so a test of code that reads a pod's **spec**
+  passes its pod through this one first; otherwise it never meets the client's spelling
+  (`secret_key_ref`), which is the one production reads.
 - **`seed_secret_catalog(core, keys, *, name=)`** and **`fake_secret_catalog(...)`** stand up the
   ESO-materialised catalog Secret, and their `keys` argument separates two failures that must never
   be confused: `keys=None` seeds no Secret, so the read 404s and the catalog is *unreadable*, while

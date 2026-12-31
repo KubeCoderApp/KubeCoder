@@ -115,8 +115,8 @@ environment this way.
 The mode is not a passing note about the last attempt. It **survives a Stop**: a stopped recovery
 environment still reads as one, so an environment waiting on a fix cannot quietly look normal while
 it is down. Nothing but a build that succeeds on your own file takes it back to normal — and every
-route that builds a pod does exactly that: Start, Reset, [Restart](restart.md), and the restart a
-new KubeCoder version rolls out across running environments.
+route that builds a pod does exactly that: Start, Reset, [Restart](restart.md), and the restarts
+[KubeCoder gives running environments itself](restart.md#when-kubecoder-restarts-it-for-you).
 
 There is no way to put an environment into recovery mode on purpose, and no way to force it out other
 than fixing the file.

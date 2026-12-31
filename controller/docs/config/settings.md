@@ -21,7 +21,7 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` | The step-ca provisioner password `step` reads when the controller signs an env's SSH host key ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
 | `KUBECODER_STEP_CA_ROOT` | Path to the root certificate `step` is handed as `--root` when it signs an env's SSH host key — a file the deployment mounts into the controller pod, never one the image carries. A configured `sshd.stepCa` requires it, naming a readable file (below) ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
 | `KUBECODER_MCP_URL` | The in-cluster endpoint of KubeCoder's own north MCP adapter — the deployment half of the `fleetAdmin` capability (below) ([fleet-admin.md](../../../docs/platform/fleet-admin.md)). |
-| `KUBECODER_MCP_AUTH_SECRET` | The **name** of the Secret holding that adapter's static bearer, under key `token`. The controller never reads the Secret; it references it (below). |
+| `KUBECODER_MCP_AUTH_SECRET` | The **name** of the Secret holding that adapter's static bearer, under key `token`. The controller hands the bearer over by reference (below), and reads the value only to make its checksum ([secret-checksums.md](../kubernetes/secret-checksums.md)). |
 | `KUBECODER_DEPLOYMENT_ID` | This controller deployment's identity (below). |
 
 The config path, the namespace and the catalog Secret name carry
@@ -74,15 +74,14 @@ a deployment that signs nothing, which is a supported mode and boots.
 
 `deployment_id` is *this* deployment's identity, resolved once by `_resolve_deployment_id` at
 settings load and carried as a per-process constant that nothing re-reads. The chart stamps the
-controller pod template with a `deployment` annotation re-rendered on **every** helm deploy, and
+controller pod template with a `deployment` annotation, the checksum of `controllerConfig`, and
 hands it back to the container by Downward API
-(`fieldRef: metadata.annotations['deployment']`) — which is why it is a pod-environment value like
-`KUBECODER_NAMESPACE`, not a config-file key: it changes per render, not per version.
+(`fieldRef: metadata.annotations['deployment']`) — a pod-environment value like
+`KUBECODER_NAMESPACE`, not a config-file key.
 
-The value is **opaque — compared, never parsed.** It happens to be a UTC helm-render timestamp,
-embedded space and all, and the mechanism must not care. Two processes of the same pod (a
-crash-restarted container) therefore see the same id. What consumes it — the stamp on every composed
-env pod and the boot-time compare that rolls stale envs — is
+The value is **opaque — compared, never parsed.** Two processes of the same pod (a crash-restarted
+container) see the same id, and so do two renders of one `controllerConfig`. What consumes it — the
+stamp on every composed env pod and the boot-time compare that rolls stale envs — is
 [upgrade-roll.md](../lifecycle/upgrade-roll.md).
 
 **Missing or blank yields a fresh per-process id, logged at `warning`.** A `fieldRef` to an

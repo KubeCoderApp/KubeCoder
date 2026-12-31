@@ -1,13 +1,16 @@
 # When an env cannot be rolled
 
 The invariant [the upgrade roll](upgrade-roll.md) leaves behind: **no env is left *quietly* running
-a pod stamped with an older or absent deployment id.** Every env the pass rolls has either been
+a pod the pass found behind** — stamped with an older or absent deployment id, or started with
+another value of a secret than the cluster holds now. Every env the pass rolls has either been
 driven onto a new pod or carries a recorded error under a bring-up op, so it derives `error` and the
 operator was told; the two kinds of env it declines to roll at all are each warned about by name
 ([below](#the-bounded-conditions-all-loud-when-they-fail)). Worst case is an env that is **loudly
-reported**, never one silently serving a stale worker. The roll is tear-down-first — `stop()` has
-destroyed the pod by the time `start()` runs — so a failure between the two steps must leave the env
-neither of those things.
+reported**, never one silently serving a stale worker. A secret the pass cannot compare is no
+finding: the env stays up, with a warning of its own
+([secret-checksums.md](../kubernetes/secret-checksums.md#what-the-pass-takes-for-a-change)). The
+roll is tear-down-first — `stop()` has destroyed the pod by the time `start()` runs — so a failure
+between the two steps must leave the env neither of those things.
 
 ## The escalation, and the two recorded failures
 
@@ -56,42 +59,44 @@ re-checks admission and submits a bring-up which, against a still-alive stale po
 `create_pod`'s live-pod no-op and converges the env back to `running` **with the stale worker** —
 precisely the lie this posture forbids. The failure is recorded straight on the store.
 
-The message is honest and actionable: it names the upgrade roll and the cause, and for the
-un-deletable pod it says the escape hatch is **Kill then Start**, because a bare Start cannot
-replace a live same-named pod. Both details are kept short enough to leave a capped cause room inside
-the 400 rendered characters the bot's card gives an issue detail; where an entry overruns anyway, the
-cut for that field keeps its closing sentence
+The message is honest and actionable: it names what the restart was for — a new KubeCoder version,
+or a changed secret — and the cause, and for the un-deletable pod it says the escape hatch is **Kill
+then Start**, because a bare Start cannot replace a live same-named pod. Both details are kept short
+enough to leave a capped cause room inside the 400 rendered characters the bot's card gives an issue
+detail; where an entry overruns anyway, the cut for that field keeps its closing sentence
 ([length-budgets.md](../../../bot/docs/ux/length-budgets.md)). **The cause is a summary, never a
-dump** (`errors.cause_text`) — the instruction sits *behind* the cause, so nothing may push it out of
-view. Two exception classes
-contribute words of their own, both collapsed to one line and capped (`CAUSE_CAP`): a Kubernetes
-`ApiException`, whose `__str__` is a transport dump of headers and body, is reduced to the parts that
-identify it — **status, reason, and the `Status` response body's `message`** where the body is one.
-That message is usually the only text telling one `500` from another (*"etcd is unavailable: context
-deadline exceeded"*), and it rides *behind* the status and reason, so it is what the cap cuts and
-they always survive whole. A body that is not a `Status` — a proxy's HTML page, a failure carrying
-no body at all, a `Status` with no `message` — adds nothing and leaves the line as it was.
-A `ProblemException` contributes its own title, prose the
-controller already wrote for the operator, which is what a refused start exists to embed. **Anything
-else contributes no text at all** — an internal fault's `str` is an implementation repr naming
-nothing the operator can act on, so the card gets one fixed clause pointing at the controller log,
-and the arms that swallow their exception log the traceback there with `exc_info`.
+dump** (`errors.cause_text`) — the instruction sits *behind* the cause, so nothing may push it out
+of view. Two exception classes contribute words of their own, both collapsed to one line and capped
+(`CAUSE_CAP`): a Kubernetes `ApiException`, whose `__str__` is a transport dump of headers and body,
+is reduced to the parts that identify it — **status, reason, and the `Status` response body's
+`message`** where the body is one. That message is usually the only text telling one `500` from
+another (*"etcd is unavailable: context deadline exceeded"*), and it rides *behind* the status and
+reason, so it is what the cap cuts and they always survive whole. A body that is not a `Status` — a
+proxy's HTML page, a failure carrying no body at all, a `Status` with no `message` — adds nothing
+and leaves the line as it was. A `ProblemException` contributes its own title, prose the controller
+already wrote for the operator, which is what a refused start exists to embed. **Anything else
+contributes no text at all** — an internal fault's `str` is an implementation repr naming nothing
+the operator can act on, so the card gets one fixed clause pointing at the controller log, and the
+arms that swallow their exception log the traceback there with `exc_info`.
 
 The stuck-env pass and the departure detector stay quiet on all of it: a recorded error latches the
 detector's error gate, and the stuck predicate requires that the env hold no `error`-severity entry.
 
 ## The bounded conditions, all loud when they fail
 
-The first two are gates that decline an env rather than roll it, each leaving a live pod on the
-previous deployment's worker. They are recorded identically: a per-env **warning** naming the env,
-its stamp, this controller's id and the operator's action, plus its own `LEFT STALE` term in the
-summary line, deliberately kept **out** of the skipped total so neither can be absorbed into
-`already current`.
+The first two are gates that decline an env rather than roll it, each leaving a live pod that is
+behind: on the previous deployment's worker, or on the old value of a secret. They are recorded
+identically: a per-env **warning** naming the env, what it is still running, what shows that and the
+operator's action, plus its own `LEFT STALE` term in the summary line, deliberately kept **out** of
+the skipped total so neither can be absorbed into `already current`.
 
 **1 — no env had an async job in flight when the pass ran** (gate 3). Such an env is skipped, and if
-its pod was stale it is still running the previous deployment's worker when the pass returns. Its
-warning names Stop, then Start, once the job finishes. What reaches it is the open socket: the pass
-runs behind the bind, so a mutating surface-① op can take an env's job slot ahead of the walk.
+it was behind it still is when the pass returns. Its warning names Stop, then Start, once the job
+finishes. For an env left on an old secret that log line is the only word of it, since the card's
+stale-worker warning reads the deployment stamp alone
+([issues-channel.md](../state/issues-channel.md#live-producers)). What reaches such an env is the open
+socket: the pass runs behind the bind, so a mutating surface-① op can take an env's job slot ahead of
+the walk.
 
 **2 — no env's record is the poison-record repair's stand-in** (gate 5,
 [metadata-repair.md](../state/metadata-repair.md)). Such an env reads `error` and its fault was
@@ -108,7 +113,7 @@ what is left, because the per-env lock makes the two writes serialised, not atom
 but `append_issue` did not leaves `op=start` with no new error, which the stuck-env pass rescues if
 the env settles pod-less and holds no older error; `set_op` did not land leaves `op=stop`, which
 nothing ever revisits. The worst cell is the triple fault — graceful delete failed, force-Kill
-failed, store write failed — leaving an env reading `running` on the previous deployment's worker.
+failed, store write failed — leaving an env reading `running` on the pod the roll was to replace.
 The op is written first precisely so the common pod-gone leg stays rescuable at all.
 
 There is no posture that repairs a broken store, so what the roll owes here is **one loud line**, and

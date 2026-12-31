@@ -365,8 +365,9 @@ that one to whoever runs KubeCoder.
 `true` | `false`, default `false`. It takes this project's environments out of the node's
 environment cap, [`nodes.<node>.maxEnvironments`](controller-yaml.md#nodes): an exempt environment
 holds no slot, and starting, restarting or resetting it is never refused because the node is full —
-nor is the restart a deploy gives it. It is for an environment that uses almost no memory and must
-always be startable.
+nor is a restart [KubeCoder gives it
+itself](../behavior/restart.md#when-kubecoder-restarts-it-for-you). It is for an environment that
+uses almost no memory and must always be startable.
 
 - **Creating an environment is not exempt.** The key is read from the environment's checkout, and a
   new environment has none until it has been created, so a create counts against the cap like any
@@ -435,7 +436,9 @@ files that were projected into it, so `ls ~/.kube` answers the question outright
 zero-byte file to mistake for a broken one.
 
 **Takes effect on the next restart** — the grant reaches the environment as a file mounted into the
-pod, so a running pod cannot take it on.
+pod, so a running pod cannot take it on. A file whose **contents** your deployment has renewed needs a
+new pod as well, and KubeCoder makes that restart itself the next time it starts ([when KubeCoder
+restarts it for you](../behavior/restart.md#when-kubecoder-restarts-it-for-you)).
 
 ### `services`
 
@@ -782,7 +785,11 @@ digits and `_`. A key like `1KEY` or `MY-KEY` is rejected when the file is parse
 restriction on which names you may use here, unlike [`env`](#env) — a `secrets` key is yours to
 choose.)
 
-**Takes effect on the next restart.**
+**Adding, changing or removing an entry takes effect on the next restart.** A **value** that changes
+in the catalog needs a new pod too, because the variable is set when the pod starts, and KubeCoder
+sees to that one itself: the next time KubeCoder starts, it [restarts the running environments that
+hold the old value](../behavior/restart.md#when-kubecoder-restarts-it-for-you). Restart the
+environment yourself if you need the new value sooner.
 
 ### `secretFiles`
 

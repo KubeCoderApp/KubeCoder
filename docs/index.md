@@ -99,7 +99,8 @@ Code and product conventions:
   objects plus a per-env `metadata.json` on ZFS (D019/D046); how each component rebuilds its view.
 - [conventions/secrets.md](conventions/secrets.md) — ESO materialises every secret from OpenBao and
   pods take it **by reference** (D031); the one secret-catalog declaration, the `clientName:` leaf
-  that is a surface-① client credential, and who declares a key deciding how it fails (D176).
+  that is a surface-① client credential, how a rotated value reaches a running environment (D312), and
+  who declares a key deciding how it fails (D176).
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars carry the
   single `KUBECODER_` prefix (D106); the seven exempt upstream names, why catalog secrets are not
   among them, the three points that refuse a reserved name, and what sits outside the rule rather

@@ -228,6 +228,34 @@ Two things around this are easy to get wrong:
   service's memory limit changes it for every environment that selects that service without setting
   its own [`resources`](config-yaml.md#services) on that entry, on the next deploy.
 
+## When a secret's value changes
+
+This file names secrets and never holds a value, so renewing one takes no edit here. What it takes
+depends on how the environments hold it:
+
+- **A file from [`secretFiles`](config-yaml.md#secretfiles) follows on its own.** A running environment
+  has the new value once the catalog Secret has it.
+- **Everything else is read once, when a pod starts**: the variables from a repository's
+  [`secrets:`](config-yaml.md#secrets), from a service's own [`secrets`](#services) and from the
+  top-level [`secrets`](#secrets), the GitHub token, the [`kubeconfigs`](#kubeconfigs), the
+  [`samba`](#samba) credential, and the MCP credential of a
+  [`fleetAdmin`](config-yaml.md#capabilitiesfleetadmin) environment. A running environment goes on with
+  the old value.
+
+**Restart the controller once the Secret holds the new value**
+(`kubectl rollout restart deployment/kubecoder-controller`, in the deployment's namespace). As it
+starts, the controller restarts every running environment that holds a value which has changed since
+that environment started, and leaves the others up. Each change costs an environment one restart,
+however often the controller starts after it. The controller does not look between two starts, so
+without a restart of your own a new value waits for the next deploy that restarts the controller, or
+for the environment's next restart.
+
+Those restarts run the way a deploy's do, [above](#when-an-edit-takes-effect): in the background, with
+an environment on an overflow slot stopped instead, and passing over one that has an operation in
+flight. An environment passed over carries no warning for it on its card. The controller's log has one,
+and it names each environment restarted for a secret too, with the keys that changed and never a value.
+A secret the controller cannot read as it starts counts as unchanged, also with a warning in the log.
+
 ## An annotated example
 
 Every key the file has, in one valid file, in the order the model declares them.
@@ -638,7 +666,7 @@ that environment alone.
 name to a key of the deployment's [secret catalog](#what-this-file-defines-and-what-selects-it), and
 the controller hands the sidecar that variable **by reference** — the pod spec names the catalog
 Secret and the key, and Kubernetes resolves it when the container starts. The value is never copied
-into this file, into the controller, or into anything a repository can read. The variables land after
+into this file or into anything a repository can read. The variables land after
 the ones written in `container.env`, and they reach that **one sidecar** only: nothing about them is
 visible from the dev container, and [`kc catalog`](cli/kc-catalog.md) never shows them.
 
@@ -1007,7 +1035,9 @@ presence of the block is the deployment-wide on/off switch.
 | `resources` | a raw Kubernetes resources block. It **must** carry `limits.memory` |
 
 All four are required when the block is present. The controller references the ConfigMap and Secret
-by name and passes `resources` through verbatim.
+by name and passes `resources` through verbatim. A new password in that Secret reaches a running
+environment's share when the controller next starts ([when a secret's value
+changes](#when-a-secrets-value-changes)).
 
 ### `sandboxAppArmorProfile`
 
@@ -1098,7 +1128,8 @@ nodes:
   have no limit of their own, so size `maxEnvironments` for the rest. The refusal and the capacity
   views name them beside the count: *5/5, +2 exempt*, or *9/8, 1 on a timer overflow slot, +2
   exempt*. A node with no entry here refuses them like any other.
-- **A deploy's restarts are admitted the same way.** The roll a deploy fires ([when an edit takes
+- **A deploy's restarts are admitted the same way**, and so are those for [a changed
+  secret](#when-a-secrets-value-changes). The roll a deploy fires ([when an edit takes
   effect](#when-an-edit-takes-effect)) works through the node's environments one after another, and
   each restart passes the gate exactly as a Start does, with no overflow slot. On a node with no
   room to spare a restart of a counted environment can therefore be refused — because the cap here
@@ -1185,6 +1216,10 @@ guidance file telling it that none of the files it has is the default and each m
 
 **Every `catalogKey` listed here is required of the secret catalog**, whether or not any environment
 is currently granted the file — see [what this file defines](#what-this-file-defines-and-what-selects-it).
+
+**Renewed contents reach a running environment when the controller next starts.** It restarts the
+environments that hold the file as it was ([when a secret's value
+changes](#when-a-secrets-value-changes)).
 
 **What start-up checks about this block.** Three shape rules: a `file` must be a bare file name, so
 that it lands in `~/.kube` and nowhere else; a `catalogKey` must be a DNS-1123 label, because it
@@ -1374,6 +1409,9 @@ catalog key may be named under several variables.
   top-level [`env`](#env) declares. Any of these **refuses controller startup**. The catalog *key*
   is not checked there, because the catalog is live where this file is read once: an absent key is
   the refusal above.
+- **A value renewed in the catalog needs no edit here.** The controller restarts the environments that
+  hold the old one the next time it starts ([when a secret's value
+  changes](#when-a-secrets-value-changes)).
 - **A recovery environment gets none of them**, because it is built without the secret catalog.
 
 ## What this file defines, and what selects it
@@ -1407,9 +1445,10 @@ comes back on the recovery floor rather than the shape it had. It stays up and r
 The admissible secret names are the **keys of the secret-catalog Secret itself** (`kubecoder-secret-catalog`,
 overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment variable), which External
 Secrets Operator materialises from the deployment's own ExternalSecret declaration. The controller
-reads that Secret's key set — and only its keys, never a value — each time it composes an
-environment, so a key added to the catalog is usable the next time an environment's pod is built,
-with no edit to this file and no controller restart. Three consequences:
+reads that Secret's key set each time it composes an environment, so a key added to the catalog is
+usable the next time an environment's pod is built, with no edit to this file and no controller
+restart. A value it reads only to make a checksum, by which it tells [whether a running environment's
+secret has changed](#when-a-secrets-value-changes). Three consequences of reading the keys live:
 
 - **The catalog is declared once.** There is no list here to keep in step with it, so a name can no
   longer be admitted-but-absent or present-but-unadmitted.
