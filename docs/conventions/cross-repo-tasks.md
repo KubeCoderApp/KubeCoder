@@ -62,8 +62,8 @@ dirty-checks there (the dev plugin's `run-loop.md`). What a chart or image chang
   already protected in the shape that repo uses — a password-encrypted key, a sealed blob. The
   plaintext half goes to the slice's `close-out.md` in the private spec repo, as an outstanding
   action for the operator; when the sibling cannot deploy until that action is done, `plan.md`'s
-  `## Push holds` is what stops the repo being pushed ahead of it. `pvginkel/Ansible` and
-  `pvginkel/AnsibleSpecs` are **public** on GitHub, so there the rule is not merely convention.
+  `## Push holds` is what stops the repo being pushed ahead of it. `pvginkel/Ansible` is **public**
+  on GitHub, so there the rule is not merely convention.
 
 ## KubeCoderDeploy: render → extract → load
 
