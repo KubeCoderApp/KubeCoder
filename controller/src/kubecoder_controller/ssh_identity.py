@@ -22,7 +22,7 @@ fault around it: the bare key is pushed, sshd runs on it, and the next tick re-s
 is the point of the transport and the certificate is an upgrade on top. The key is the opposite: it
 is durable state nothing can re-derive, so a read that fails for any reason other than absence
 raises rather than minting over a value that may already exist (the control Secret's rule —
-``environment_service._resolve_tokens``).
+``environment_service._resolve_control_secret``).
 
 The loop is an ``asyncio`` task rather than the daemon thread the other periodic subsystems run on,
 for the reason the notification subscribers are tasks: its pass ends in a call on the shared async

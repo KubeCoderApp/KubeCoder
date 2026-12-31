@@ -252,9 +252,9 @@ def test_key_lands_beside_metadata_json_at_0600(
 def test_unreadable_key_raises_instead_of_minting_over_it(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The control Secret's rule (environment_service._resolve_tokens): ABSENCE is the only thing
-    # that mints. A read that FAILED must raise, or an env whose clients already trust a key would
-    # silently get a new one. A directory at the key's path is such a failure.
+    # The control Secret's rule (environment_service._resolve_control_secret): ABSENCE is the only
+    # thing that mints. A read that FAILED must raise, or an env whose clients already trust a key
+    # would silently get a new one. A directory at the key's path is such a failure.
     write_env(metadata_store, ENV_ID, "pvginkel/DA")
     harness = _harness(metadata_store, settings)
     (harness.storage.env_dir(ENV_ID) / HOST_KEY_FILENAME).mkdir(parents=True)

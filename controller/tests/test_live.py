@@ -1059,6 +1059,7 @@ def test_shared_repo_mounts_read_back_what_the_composer_mounted() -> None:
         manifest,
         "control-tok",
         "self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -1550,6 +1551,7 @@ def test_a_composed_tool_sidecar_is_read_back_as_one_with_its_memory_limit() -> 
         manifest,
         "control-tok",
         "self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -1771,6 +1773,7 @@ def test_pinned_images_read_back_what_the_composer_pinned() -> None:
         Manifest.model_validate({"cwd": "DA"}),
         "control-tok",
         "self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
         images={dev: PinnedImage(f"registry:5000/kube-coder-dev@{_PINNED}")},
@@ -1874,6 +1877,7 @@ def test_pinned_images_read_back_the_local_home_volume_the_composer_pinned() -> 
         Manifest.model_validate({"cwd": "DA"}),
         "control-tok",
         "self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
         images={local_home: PinnedImage(f"{repository}@{_LOCAL_PINNED}")},

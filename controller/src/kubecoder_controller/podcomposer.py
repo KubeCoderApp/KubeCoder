@@ -4,8 +4,8 @@ Maps (env-id, repo, manifest, profile, control token) + controller config to the
 objects the controller applies for an environment:
 
 - the **env ConfigMap** (the worker's mounted ``env.json`` = :class:`WorkerEnvConfig`),
-- the **per-env control-token Secret** (only the control token; catalog secrets are
-  projected by reference, never copied — D031),
+- the **per-env control Secret** (the env's two tokens and the key of its secret checksums;
+  catalog secrets are projected by reference, never copied — D031),
 - the **env-tier LoadBalancer Service** (app ports + opted-in service ports; holds the
   env's DNS name + LB IP),
 - the **env Pod**.
@@ -697,9 +697,9 @@ class SecretCatalog:
     """The single live source of the admissible secret names: the **key set** of the
     ESO-materialised catalog Secret named by ``Settings.catalog_secret_name``.
 
-    Reads the Secret's ``data`` **keys only, never a value**. The controller has no business
-    decrypting catalog contents — catalog secrets reach a pod by ``secretKeyRef`` and are never read
-    into the controller (D031); see ``docs/kubernetes/secrets-and-kubeconfig.md``.
+    Uses the Secret's ``data`` **keys only, never a value**: composition needs the names, and
+    catalog secrets reach a pod by ``secretKeyRef`` (D031). The one reader of a value is
+    :mod:`.secret_checksums`; see ``docs/kubernetes/secrets-and-kubeconfig.md``.
 
     One cluster read per resolution, no cache. Resolution happens per bring-up attempt and per
     restart, not per projection pass, so the read is cheap where it lands; a cache would instead
@@ -1014,6 +1014,7 @@ class PodComposer:
         manifest: Manifest,
         control_token: str,
         self_action_token: str,
+        checksum_key: str,
         name: str | None,
         *,
         catalog_names: frozenset[str],
@@ -1056,7 +1057,7 @@ class PodComposer:
         deployment_secrets = self._deployment_secrets(manifest, catalog_names)
         return ComposedEnv(
             config_map=self._env_config_map(env_id, repo, manifest, profile, kubeconfigs),
-            secret=self._control_secret(env_id, control_token, self_action_token),
+            secret=self._control_secret(env_id, control_token, self_action_token, checksum_key),
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
             pod=self._pod(
@@ -1077,6 +1078,7 @@ class PodComposer:
         repo: str,
         control_token: str,
         self_action_token: str,
+        checksum_key: str,
         name: str | None,
         *,
         images: Mapping[str, PinnedImage] | None = None,
@@ -1099,6 +1101,7 @@ class PodComposer:
             recovery_manifest(repo),
             control_token,
             self_action_token,
+            checksum_key,
             name,
             catalog_names=frozenset(),
             images=images,
@@ -1295,18 +1298,21 @@ class PodComposer:
             activation[entry.name] = value
         return activation
 
-    # --- per-env control-token Secret --------------------------------------------------
+    # --- per-env control Secret --------------------------------------------------------
 
     def _control_secret(
-        self, env_id: str, control_token: str, self_action_token: str
+        self, env_id: str, control_token: str, self_action_token: str, checksum_key: str
     ) -> dict[str, Any]:
         # The per-env Secret carries BOTH per-env credentials: the surface-③ worker control token
         # and the surface-① self-action token (distinct keys, never interchanged — slice 039, D102).
+        # Beside them, under ``data`` because it is handed over in its stored form, the key of the
+        # env's secret checksums, which no container references (:mod:`.secret_checksums`).
         return {
             "apiVersion": "v1",
             "kind": "Secret",
             "metadata": self._meta(naming.control_secret_name(env_id), env_id),
             "type": "Opaque",
+            "data": {"checksumKey": checksum_key},
             "stringData": {
                 "controlToken": control_token,
                 "selfActionToken": self_action_token,

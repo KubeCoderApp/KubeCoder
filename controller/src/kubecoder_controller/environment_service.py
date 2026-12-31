@@ -10,8 +10,8 @@ drives convergence to ``running`` and the reconciler publishes the terminal proj
   manifest if absent (D060) — and composes the constant RECOVERY floor when the repo's own
   manifest is REFUSED, rather than leaving the env dead (D205) — then applies the per-env objects.
 - **start** — re-check admission, recompose + recreate the pod (Claude ``--resume``). Reuses the
-  same bring-up, which **reuses** the env's existing control + self-action tokens against a present
-  Secret (minting fresh only on a first create — D128) and a present checkout that is never pulled
+  same bring-up, which **reuses** the env's existing control Secret — both tokens and the checksum
+  key, minted fresh only on a first create (D128) — and a present checkout that is never pulled
   (D045), so a kept (AlreadyExists no-op) pod's ``secretKeyRef``s stay valid.
 - **stop** — delete the pod; keep the folder, Service, and LB IP. The watch sees the pod go
   and derives ``stopped``.
@@ -37,6 +37,7 @@ Failed phase from) so status derives ``error`` and the env is retained for inspe
 
 from __future__ import annotations
 
+import base64
 import logging
 import secrets
 from collections.abc import Callable
@@ -59,8 +60,7 @@ from kubecoder_contracts import (
 from . import naming
 from .auth import (
     make_self_action_token,
-    read_control_token_or_raise,
-    read_self_action_token_or_raise,
+    read_control_secret_or_raise,
 )
 from .capacity import CapacityService
 from .config import ControllerConfig, Settings
@@ -93,6 +93,7 @@ from .podcomposer import (
     validate_shared_repos,
 )
 from .rename_service import normalize_display_name, require_unique_label
+from .secret_checksums import stamp_secret_checksums
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .tunnel_reservations import TunnelReservationService
@@ -118,6 +119,15 @@ CONTROL_TOKEN_BYTES = 32
 # independent credential (surface ① env-scoped bearer vs surface ③ worker bearer), so it gets its
 # own named byte length — the two may diverge later (slice 039, D102).
 SELF_ACTION_TOKEN_BYTES = 32
+# The key of the env's secret checksums (:mod:`.secret_checksums`), a credential to nothing.
+CHECKSUM_KEY_BYTES = 32
+
+
+def _mint_checksum_key() -> str:
+    """A fresh checksum key in the form a Secret's ``data`` stores it, which is the only form the
+    controller handles it in."""
+    return base64.b64encode(secrets.token_bytes(CHECKSUM_KEY_BYTES)).decode("ascii")
+
 
 # The title both ``ManifestInvalid`` catches below carry. It asserts nothing about WHOSE fault the
 # refusal is, because it cannot: ``podcomposer.validate_catalog_names`` joins several checks into
@@ -404,11 +414,11 @@ class EnvironmentService:
     def _compose_candidate(self, env_id: str, repo: str, text: str) -> None:
         """The validation seam restart and the manifest check share: parse a manifest's text and
         compose a candidate purely to find out whether it *can* be composed. The result is thrown
-        away — bring-up composes the pod it actually applies — so the tokens handed in are
-        throwaways rather than the env's real ones (a Secret read this seam has no other use for),
-        and the display name is passed only to keep the candidate honest. For the same reason it
-        resolves no image digests (D274): the candidate carries every reference as written, and no
-        registry is contacted."""
+        away — bring-up composes the pod it actually applies — so the tokens and the checksum key
+        handed in are throwaways rather than the env's real ones (a Secret read this seam has no
+        other use for), and the display name is passed only to keep the candidate honest. For the
+        same reason it resolves no image digests (D274): the candidate carries every reference as
+        written, and no registry is contacted."""
         try:
             manifest = parse_manifest(text)
         except ManifestInvalid as exc:
@@ -428,6 +438,7 @@ class EnvironmentService:
                 manifest,
                 secrets.token_urlsafe(CONTROL_TOKEN_BYTES),
                 secrets.token_urlsafe(SELF_ACTION_TOKEN_BYTES),
+                _mint_checksum_key(),
                 meta.name if meta else None,
                 catalog_names=self._composer.catalog_names(),
             )
@@ -751,7 +762,9 @@ class EnvironmentService:
                     logger.warning("env %s bring-up superseded before apply; aborting", env_id)
                     return
 
-                control_token, self_action_token = self._resolve_tokens(env_id)
+                control_token, self_action_token, checksum_key = self._resolve_control_secret(
+                    env_id
+                )
                 # The durable display name (slice 052), read fresh on every bring-up
                 # (create/start/reset share _bring_up): a name given at create or set by a rename
                 # since reaches the pod here. The record exists by bring-up time (written before
@@ -773,6 +786,7 @@ class EnvironmentService:
                             manifest,
                             control_token,
                             self_action_token,
+                            checksum_key,
                             name,
                             catalog_names=catalog_names,
                             images=images,
@@ -803,10 +817,14 @@ class EnvironmentService:
                         repo,
                         control_token,
                         self_action_token,
+                        checksum_key,
                         name,
                         images=images,
                         overflow_lease=overflow_lease,
                     )
+                # Read ahead of the create, so a value that changes before the containers resolve it
+                # leaves the pod with the older checksum: behind, never wrongly current.
+                stamp_secret_checksums(self._k8s, env_id, composed.pod, checksum_key)
                 self._k8s.apply_config_map(composed.config_map)
                 self._k8s.apply_secret(composed.secret)
                 if composed.service is not None:  # port-less envs get no Service (PodComposer)
@@ -860,12 +878,12 @@ class EnvironmentService:
                     env_id, generation, "environment bring-up failed", _BRING_UP_FAILED_DETAIL
                 )
 
-    def _resolve_tokens(self, env_id: str) -> tuple[str, str]:
-        """The env's (control token, self-action token) for compose — **reused** from a present
-        Secret, minted fresh only when the Secret is absent (first create, D128/C-1). Reading them
-        back before compose means a re-drive re-applies the *same* values (idempotent), so a kept
-        (AlreadyExists no-op) pod's ``secretKeyRef``s stay valid — no 401 desync (R-002). Both
-        reads are k8s *reads* outside any gate lock.
+    def _resolve_control_secret(self, env_id: str) -> tuple[str, str, str]:
+        """The env's (control token, self-action token, checksum key) for compose — **reused** from
+        a present Secret, each minted fresh only when it is absent (first create, D128/C-1). Reading
+        them back before compose means a re-drive re-applies the *same* values (idempotent), so a
+        kept (AlreadyExists no-op) pod's ``secretKeyRef``s stay valid — no 401 desync (R-002) — and
+        the checksums it carries stay comparable. One k8s *read*, outside any gate lock.
 
         **Absence is the only thing that mints.** A read that *failed* — the apiserver refused it,
         the RBAC grant is gone, the stored value will not decode — raises out of here and fails the
@@ -873,17 +891,21 @@ class EnvironmentService:
         such a pass (AlreadyExists no-op) keeps the token it resolved at start, so an overwrite 401s
         every later controller→worker call until it restarts, silently. A failed bring-up is
         visible; that desync is not."""
-        control_token = read_control_token_or_raise(self._k8s, env_id)
+        stored = read_control_secret_or_raise(self._k8s, env_id)
+        control_token = stored.control_token
         if control_token is None:  # Secret/key absent → first create → mint
             control_token = secrets.token_urlsafe(CONTROL_TOKEN_BYTES)
         # A second, distinct per-env credential: the surface-① self-action token, prefixed with the
         # env-id so the guard can resolve which env's Secret to read (slice 039, D102).
-        self_action_token = read_self_action_token_or_raise(self._k8s, env_id)
+        self_action_token = stored.self_action_token
         if self_action_token is None:
             self_action_token = make_self_action_token(
                 env_id, secrets.token_urlsafe(SELF_ACTION_TOKEN_BYTES)
             )
-        return control_token, self_action_token
+        checksum_key = stored.checksum_key
+        if checksum_key is None:
+            checksum_key = _mint_checksum_key()
+        return control_token, self_action_token, checksum_key
 
     def _clear_error_on_success(self, env_id: str) -> None:
         """CLEAR RULE 3 — on a successful bring-up, drop the ``error``-severity entries **and only

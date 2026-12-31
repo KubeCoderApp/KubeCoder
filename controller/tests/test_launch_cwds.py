@@ -370,6 +370,7 @@ def _service(
             Manifest.model_validate({"cwd": "DA", **composed}),
             "control-token",
             f"{ENV_ID}.self-tok",
+            "checksum-key",
             None,
             catalog_names=composer.catalog_names(),
         )

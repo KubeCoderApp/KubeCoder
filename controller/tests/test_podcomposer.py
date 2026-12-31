@@ -113,6 +113,7 @@ def _compose():
         manifest,
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -141,6 +142,7 @@ def _compose_manifest(
         manifest,
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
         images=images,
@@ -327,6 +329,7 @@ def test_env_config_map_carries_packages() -> None:
         manifest,
         "tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -473,6 +476,7 @@ def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
                 manifest,
                 "t",
                 f"{env_id}.self-tok",
+                "checksum-key",
                 None,
                 catalog_names=composer.catalog_names(),
             ).config_map["data"]["env.json"]
@@ -486,9 +490,10 @@ def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
     assert a == b == "Postgres on :5432."
 
 
-def test_control_secret_carries_both_tokens() -> None:
+def test_control_secret_carries_both_tokens_and_the_checksum_key() -> None:
     # TS-02-01 (CT-01): the per-env Secret carries BOTH the control token and the self-action token
     # under distinct keys, the values differ, and the self-action token keeps its env-id prefix.
+    # Beside them, in its stored form, the key of the env's secret checksums.
     composed = _compose()
     assert composed.secret["metadata"]["name"] == f"{ENV_ID}-control"
     string_data = composed.secret["stringData"]
@@ -497,6 +502,34 @@ def test_control_secret_carries_both_tokens() -> None:
     assert string_data["selfActionToken"] == f"{ENV_ID}.self-tok"
     assert string_data["selfActionToken"] != string_data["controlToken"]
     assert string_data["selfActionToken"].startswith(f"{ENV_ID}.")
+    assert composed.secret["data"] == {"checksumKey": "checksum-key"}
+
+
+def test_no_container_receives_the_checksum_key() -> None:
+    # A session that held the key could test a guess of a value against the checksums it can read on
+    # any pod. Every tool sidecar carries the control Secret's two tokens, so the spread is here.
+    manifest = {
+        **SAMPLE_MANIFEST,
+        "tools": [
+            {"use": "esp-idf"},
+            {
+                "name": "inline",
+                "image": "registry:5000/inline:1",
+                "resources": {"limits": {"memory": "1Gi"}},
+            },
+        ],
+    }
+    composed = _compose_manifest(
+        manifest, config_dict={**copy.deepcopy(SAMPLE_CONFIG), "samba": SAMBA_CONFIG_BLOCK}
+    )
+    spec = composed.pod["spec"]
+    assert "checksumKey" not in json.dumps(composed.pod)
+    assert "checksum-key" not in json.dumps([composed.pod, composed.config_map])
+    # …nor the Secret whole, which would bring the key along unnamed.
+    control = f"{ENV_ID}-control"
+    assert control not in json.dumps(spec["volumes"])
+    for container in (*spec["initContainers"], *spec["containers"]):
+        assert control not in json.dumps(container.get("envFrom") or [])
 
 
 def test_service_ports_and_dns() -> None:
@@ -543,6 +576,7 @@ def test_service_app_port_protocol_mapping() -> None:
         manifest,
         "tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     ).service
@@ -598,6 +632,7 @@ def test_service_port_protocol_mapping_for_service_ports() -> None:
         manifest,
         "tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     ).service
@@ -1085,6 +1120,7 @@ def _compose_with_name(name):
         manifest,
         "tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         name,
         catalog_names=composer.catalog_names(),
     )
@@ -1595,10 +1631,13 @@ def test_the_recovery_pod_composes_with_the_default_profile_overlays() -> None:
             refused,
             "tok",
             f"{ENV_ID}.self-tok",
+            "checksum-key",
             None,
             catalog_names=composer.catalog_names(),
         )
-    composed = composer.compose_recovery(ENV_ID, repo, "tok", f"{ENV_ID}.self-tok", None)
+    composed = composer.compose_recovery(
+        ENV_ID, repo, "tok", f"{ENV_ID}.self-tok", "checksum-key", None
+    )
     expected = [*_SYSTEM_OVERLAYS, ".cache", ".qlty"]
     assert _persistent_volumes(composed) == [f"home-{d.lstrip('.')}" for d in expected]
     assert persistent_overlay_dirs(recovery_manifest(repo), config) == expected
@@ -1660,6 +1699,7 @@ def test_vscode_cli_data_distinct_hostpath_per_env() -> None:
             manifest,
             "tok",
             f"{env_id}.self-tok",
+            "checksum-key",
             None,
             catalog_names=composer.catalog_names(),
         ).pod
@@ -1898,6 +1938,7 @@ def test_no_ports_yields_no_service() -> None:
         manifest,
         "tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -1914,6 +1955,7 @@ def test_github_none_omits_gh_token() -> None:
         manifest,
         "tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     ).pod
@@ -2269,6 +2311,7 @@ def test_service_selector_resources_leave_the_shared_catalog_block_untouched() -
             Manifest.model_validate({**SAMPLE_MANIFEST, "services": services}),
             "control-tok",
             f"{ENV_ID}.self-tok",
+            "checksum-key",
             None,
             catalog_names=composer.catalog_names(),
         )
@@ -3397,6 +3440,7 @@ def _compose_with_grants(
         manifest,
         "tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -3745,6 +3789,7 @@ def _compose_samba(manifest_dict=None):
         manifest,
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -4371,6 +4416,7 @@ def test_an_overflow_lease_is_annotated_on_the_pod_and_the_recovery_pod_alike() 
         Manifest.model_validate(SAMPLE_MANIFEST),
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
         overflow_lease="t-nightly",
@@ -4380,6 +4426,7 @@ def test_an_overflow_lease_is_annotated_on_the_pod_and_the_recovery_pod_alike() 
         "pvginkel/DesignAssistant",
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         overflow_lease="t-nightly",
     )
@@ -4516,6 +4563,7 @@ def test_compose_never_mutates_the_config() -> None:
         manifest,
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -4525,6 +4573,7 @@ def test_compose_never_mutates_the_config() -> None:
         manifest,
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -4739,6 +4788,7 @@ def test_compose_never_resolves_the_catalog_itself() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=frozenset(SAMPLE_CATALOG_KEYS),
     )
@@ -5173,7 +5223,13 @@ def test_the_recovery_floor_composes_at_its_resolved_images() -> None:
     composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     images = {ref: PinnedImage(_at_digest(ref)) for ref in (_DEV_IMAGE, _LOCAL_HOME_IMAGE)}
     composed = composer.compose_recovery(
-        ENV_ID, "pvginkel/DesignAssistant", "control-tok", f"{ENV_ID}.self-tok", None, images=images
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        "checksum-key",
+        None,
+        images=images,
     )
     assert composed.pod["spec"]["containers"][0]["image"] == _at_digest(_DEV_IMAGE)
     assert _sidecar(composed, HOME_SEED_NAME)["image"] == _at_digest(_DEV_IMAGE)
@@ -5439,6 +5495,7 @@ def _compose_with_name_and_manifest(manifest_dict, *, name, config_dict=None):
         manifest,
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         name,
         catalog_names=composer.catalog_names(),
     )
@@ -5460,7 +5517,12 @@ def _compose_recovery(*, config_dict=None, catalog=None, name=None):
         SAMPLE_DEPLOYMENT_ID,
     )
     return composer.compose_recovery(
-        ENV_ID, "pvginkel/DesignAssistant", "control-tok", f"{ENV_ID}.self-tok", name
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        "checksum-key",
+        name,
     )
 
 
@@ -6398,6 +6460,7 @@ def test_the_sandbox_profile_merges_over_an_authored_security_context() -> None:
         Manifest.model_validate(_SANDBOX_SPREAD_MANIFEST),
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )

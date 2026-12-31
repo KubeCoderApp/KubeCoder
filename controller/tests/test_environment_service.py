@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import logging
@@ -8,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,7 +27,10 @@ from kubecoder_controller.auth import ClientRegistry, read_control_token, read_s
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.change_reconciler import ChangeReconciler
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.constants import OVERFLOW_LEASE_ANNOTATION
+from kubecoder_controller.constants import (
+    OVERFLOW_LEASE_ANNOTATION,
+    SECRET_CHECKSUMS_ANNOTATION,
+)
 from kubecoder_controller.env_gate import JobKind, SafePoint
 from kubecoder_controller.env_state_stream import EnvStateHub
 from kubecoder_controller.environment_service import (
@@ -52,6 +57,7 @@ from kubecoder_controller.tunnel_reservations import TunnelReservationService
 
 from .conftest import (
     CATALOG_SECRET_NAME,
+    SAMBA_CONFIG_BLOCK,
     SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
@@ -2990,6 +2996,208 @@ def test_an_unreadable_control_secret_fails_the_bring_up_instead_of_minting(
     assert recorded.title == "environment bring-up failed"
     assert recorded.detail == _BRING_UP_FAILED_DETAIL  # curated prose, never the 503 repr
     assert h.store.get(env_id).status == EnvStatus.error
+
+
+# --- the checksums of the values a pod reads at its start -------------------------------
+
+SAMBA_SECRET = SAMBA_CONFIG_BLOCK["credentialSecret"]
+
+# The dev container's own variable, the base kubeconfig and samba's envFrom: one of each kind.
+_SECRET_MANIFEST = {
+    "cwd": "DesignAssistant",
+    "capabilities": {"github": "none"},
+    "secrets": {"OPENAI_API_KEY": "openai-api-key"},
+}
+
+
+def _set_secret_value(core: FakeCoreV1, secret: str, key: str, value: str) -> None:
+    core.secrets.setdefault(secret, SimpleNamespace(data={})).data[key] = base64.b64encode(
+        value.encode()
+    ).decode()
+
+
+def _secret_harness(tmp_path: Path, core: FakeCoreV1, manifest: Any = _SECRET_MANIFEST) -> Harness:
+    _set_secret_value(core, SAMBA_SECRET, "PASSWORD_pvginkel", "samba-value")
+    h = _harness(
+        tmp_path, git=WritingGit(manifest), core=core, overrides={"samba": SAMBA_CONFIG_BLOCK}
+    )
+    _set_secret_value(core, CATALOG_SECRET_NAME, "openai-api-key", "openai-value")
+    _set_secret_value(core, CATALOG_SECRET_NAME, "kubeconfig", "kubeconfig-value")
+    return h
+
+
+def _pod_checksums(core: FakeCoreV1, env_id: str) -> dict[str, dict[str, str]]:
+    pod = core.pods_named[env_id]
+    return json.loads(pod["metadata"]["annotations"][SECRET_CHECKSUMS_ANNOTATION])
+
+
+def _replace_pod(h: Harness, env_id: str) -> None:
+    """The env's pod goes and the next bring-up composes another one."""
+    h.core.pods_named.pop(env_id)
+    h.meta.set_op(env_id, EnvOp.stop)
+    h.service.start(env_id)
+
+
+def test_a_bring_up_stamps_the_pod_with_a_checksum_per_value(tmp_path: Path) -> None:
+    core = FakeCoreV1()
+    h = _secret_harness(tmp_path, core)
+    env_id = h.service.create(REPO).env_id
+
+    first = _pod_checksums(core, env_id)
+    assert {name: set(keys) for name, keys in first.items()} == {
+        CATALOG_SECRET_NAME: {"openai-api-key", "kubeconfig"},
+        SAMBA_SECRET: {"PASSWORD_pvginkel"},
+    }
+
+    # A later pod of the env, over the same values, says the same: the key was not minted again.
+    key = core.secrets[f"{env_id}-control"].data["checksumKey"]
+    _replace_pod(h, env_id)
+    assert core.secrets[f"{env_id}-control"].data["checksumKey"] == key
+    assert _pod_checksums(core, env_id) == first
+
+    # …and over one changed value, that one alone differs.
+    _set_secret_value(core, SAMBA_SECRET, "PASSWORD_pvginkel", "samba-value-2")
+    _replace_pod(h, env_id)
+    changed = _pod_checksums(core, env_id)
+    assert changed[SAMBA_SECRET] != first[SAMBA_SECRET]
+    assert changed[CATALOG_SECRET_NAME] == first[CATALOG_SECRET_NAME]
+
+
+def test_a_checksum_key_is_each_environments_own(tmp_path: Path) -> None:
+    core = FakeCoreV1()
+    h = _secret_harness(tmp_path, core)
+    one = h.service.create(REPO).env_id
+    other = h.service.create(REPO).env_id
+    keys = {core.secrets[f"{env_id}-control"].data["checksumKey"] for env_id in (one, other)}
+    assert len(keys) == 2
+    assert _pod_checksums(core, one)[SAMBA_SECRET] != _pod_checksums(core, other)[SAMBA_SECRET]
+
+
+def test_a_bring_up_that_keeps_a_live_pod_leaves_its_checksums(tmp_path: Path) -> None:
+    # The checksums say what THAT pod started with. A re-drive over a changed value must not make
+    # the kept pod look current, and must not re-key the env under it.
+    core = FakeCoreV1()
+    h = _secret_harness(tmp_path, core)
+    env_id = h.service.create(REPO).env_id
+    first = _pod_checksums(core, env_id)
+    key = core.secrets[f"{env_id}-control"].data["checksumKey"]
+
+    _set_secret_value(core, CATALOG_SECRET_NAME, "openai-api-key", "openai-value-2")
+    h.meta.set_op(env_id, EnvOp.stop)
+    h.service.start(env_id)  # create_pod an AlreadyExists no-op
+
+    assert _pod_checksums(core, env_id) == first
+    assert core.secrets[f"{env_id}-control"].data["checksumKey"] == key
+
+
+def test_a_control_secret_without_a_checksum_key_gets_one_beside_its_tokens(
+    tmp_path: Path,
+) -> None:
+    # An env brought up before there were checksums: its Secret holds the two tokens alone, and a
+    # kept pod still holds both, so the bring-up mints the key and nothing else.
+    core = FakeCoreV1()
+    h = _secret_harness(tmp_path, core)
+    env_id = h.service.create(REPO).env_id
+    stored = core.secrets[f"{env_id}-control"].data
+    stored.pop("checksumKey")
+    tokens = dict(stored)
+
+    _replace_pod(h, env_id)
+
+    after = dict(core.secrets[f"{env_id}-control"].data)
+    assert after.pop("checksumKey")
+    assert after == tokens
+    assert _pod_checksums(core, env_id)[SAMBA_SECRET]
+
+
+@pytest.mark.parametrize("refused_by", ["manifest", "catalog"])
+def test_the_recovery_floor_is_stamped_with_what_it_reads(tmp_path: Path, refused_by: str) -> None:
+    # The floor references no catalog key and carries samba like every pod, so samba's password is
+    # what it can fall behind on.
+    core = FakeCoreV1()
+    manifest = {"cwd": "DA", "services": ["ghost"]} if refused_by == "manifest" else None
+    h = _secret_harness(tmp_path, core, manifest or _SECRET_MANIFEST)
+    if refused_by == "catalog":
+        core.secrets.pop(CATALOG_SECRET_NAME)
+
+    env_id = h.service.create(REPO).env_id
+
+    assert h.meta.read(env_id).mode is EnvMode.recovery
+    checksums = _pod_checksums(core, env_id)
+    assert {name: set(keys) for name, keys in checksums.items()} == {
+        SAMBA_SECRET: {"PASSWORD_pvginkel"}
+    }
+
+
+def test_a_secret_unreadable_for_its_checksum_fails_no_bring_up(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Before the checksums, a bring-up never read samba's Secret: the kubelet does. A read of it
+    # that fails now costs the pod that one checksum and a warning, and nothing else about the pod.
+    core = _ControlSecretReadFails()
+    h = _secret_harness(tmp_path, core)
+    env_id = h.service.create(REPO).env_id
+    healthy = copy.deepcopy(core.pods_named[env_id])
+    core.unreadable = SAMBA_SECRET
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.secret_checksums"):
+        _replace_pod(h, env_id)
+
+    assert _recorded(h, env_id) is None
+    assert h.meta.read(env_id).mode is EnvMode.normal
+    checksums = _pod_checksums(core, env_id)
+    assert SAMBA_SECRET not in checksums
+    assert set(checksums[CATALOG_SECRET_NAME]) == {"openai-api-key", "kubeconfig"}
+    assert core.pods_named[env_id]["spec"] == healthy["spec"]
+    assert [r.getMessage() for r in caplog.records] == [
+        f"env {env_id}: Secret {SAMBA_SECRET} could not be read (503); its values have no checksum"
+    ]
+
+
+def test_the_values_are_read_before_the_pod_is_created(tmp_path: Path) -> None:
+    # A value that changes in between must leave the pod with the older checksum. Read after the
+    # create, it would stamp a pod that holds the old value as current.
+    class _ChangesAtTheCreate(FakeCoreV1):
+        def create_namespaced_pod(self, _ns: str, body: Any, **kw: Any) -> Any:
+            _set_secret_value(self, SAMBA_SECRET, "PASSWORD_pvginkel", "renewed")
+            return super().create_namespaced_pod(_ns, body, **kw)
+
+    core = _ChangesAtTheCreate()
+    h = _secret_harness(tmp_path, core)
+    env_id = h.service.create(REPO).env_id
+    at_create = _pod_checksums(core, env_id)[SAMBA_SECRET]
+    _replace_pod(h, env_id)  # now over the renewed value throughout
+    assert _pod_checksums(core, env_id)[SAMBA_SECRET] != at_create
+
+
+def test_no_value_and_no_checksum_key_leaves_the_composition(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The value is read to make the checksum and is then gone: no object the bring-up applied, no
+    # file on the share and no log line holds one. The key stands in the control Secret alone.
+    core = FakeCoreV1()
+    h = _secret_harness(tmp_path, core)
+    with caplog.at_level(logging.DEBUG):
+        env_id = h.service.create(REPO).env_id
+
+    key = core.secrets[f"{env_id}-control"].data["checksumKey"]
+    files = "".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    )
+    applied = json.dumps([core.pods_named[env_id], core.config_maps, core.services_named])
+    control = json.dumps(core.secrets[f"{env_id}-control"].data)
+    for value in ("samba-value", "openai-value", "kubeconfig-value"):
+        for form in (value, base64.b64encode(value.encode()).decode()):
+            for place in (files, applied, control, caplog.text):
+                assert form not in place
+    for place in (files, applied, caplog.text):
+        assert key not in place
+    for checksums in _pod_checksums(core, env_id).values():
+        for checksum in checksums.values():
+            assert checksum not in caplog.text
+            assert checksum not in files
 
 
 # --- teardown durability: pod-gone wait + metadata-last (slice 062; CT-A9) --------------

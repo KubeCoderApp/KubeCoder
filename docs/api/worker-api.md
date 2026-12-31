@@ -20,7 +20,7 @@ that must happen while the pod runs and return a result.
 - Every request carries `Authorization: Bearer <per-env control token>`, validated against the token
   in the per-env Secret; mismatch/absent → `401`. The token is unique per env and **does not rotate
   per bring-up** — the mint/re-read rule is stated once, under the
-  [per-env Secret](#per-env-secret--the-control-token--the-self-action-token). Delete removes the
+  [per-env Secret](#per-env-secret--the-two-tokens--the-checksum-key). Delete removes the
   Secret; stop does not.
 
 No versioning, JSON, problem+json — see [`README.md`](README.md).
@@ -1002,7 +1002,7 @@ up its `CLAUDE.md` and scopes resume from it ([D041](../../../KubeCoderSpecs/dec
 not exist the **tmux** launch path launches in `/work` (else `$HOME`) with a loud warning rather than
 bricking bring-up; the **headless** kind has no such fallback and fails the spawn instead.
 
-### Per-env Secret — the control token + the self-action token
+### Per-env Secret — the two tokens + the checksum key
 - `controlToken` (→ `KUBECODER_CONTROL_TOKEN`) — the per-env bearer the worker validates on **this**
   API (surface ③).
 - `selfActionToken` (→ `KUBECODER_ENV_TOKEN`, [D102](../../../KubeCoderSpecs/decisions.md#d102)) — the per-env **surface-①
@@ -1010,11 +1010,17 @@ bricking bring-up; the **headless** kind has no such fallback and fails the spaw
   off, and **distinct** from the control token. An in-pod client presents it **verbatim** to the
   controller's REST API (see [controller-api.md](controller-api.md)); the controller authorizes it
   only for the env's own whitelisted self-actions.
+- `checksumKey` — the random key of the env's secret checksums, by which the controller tells
+  whether a Secret value the pod read at its start has changed. It is the **controller's own**:
+  no container receives it and no client presents it, because whoever holds it can test a guess of a
+  value against the checksums, which stand on the pod.
 
-Neither key rotates per bring-up: each is re-read from the Secret and minted fresh only when that
-read comes back empty (fail-closed: absent, undecodable or unreadable). The secret **catalog** values
-are **not** here — they are projected as env vars by the controller (next section), referencing the
-shared ESO catalog Secret ([D031](../../../KubeCoderSpecs/decisions.md#d031)).
+None of the three rotates per bring-up: each is re-read from the Secret and minted fresh only when it
+is **absent** — the Secret, or that key of it. A read that fails, or a stored token that does not
+decode, mints nothing and fails the bring-up: a pod still up holds the tokens it started with, and a
+fresh one would answer every later call with a `401`. The secret **catalog** values are **not** here
+— they are projected as env vars by the controller (next section), referencing the shared ESO catalog
+Secret ([D031](../../../KubeCoderSpecs/decisions.md#d031)).
 
 **Kubeconfig files** ([D085](../../../KubeCoderSpecs/decisions.md#d085)): the controller additionally **file**-projects
 catalog keys as files under `~/.kube` (not env vars) — one per `controllerConfig.kubeconfigs` entry

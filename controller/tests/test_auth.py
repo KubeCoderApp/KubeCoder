@@ -78,6 +78,7 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
         _manifest(on_disk),
         "tok",
         _env_token(ENV_ID),
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )
@@ -425,59 +426,71 @@ def test_read_control_token_read_failure_fails_closed() -> None:
 
 
 def test_read_or_raise_returns_none_for_an_absent_secret_or_key() -> None:
-    # Absence is a legible answer (a 404) and stays a None on the raising entry points too — it is
-    # what tells the mint gate this is a first create.
+    # Absence is a legible answer (a 404) and stays a None on the raising entry point too — it is
+    # what tells the mint gate this is a first create. Each value is absent on its own: a Secret
+    # written before the checksum key existed holds both tokens and no key.
     from types import SimpleNamespace
 
-    from kubecoder_controller.auth import (
-        read_control_token_or_raise,
-        read_self_action_token_or_raise,
-    )
+    from kubecoder_controller.auth import ControlSecret, read_control_secret_or_raise
 
     core = FakeCoreV1()
-    assert read_control_token_or_raise(_k8s(core), ENV_ID) is None  # no Secret at all
+    nothing = ControlSecret(control_token=None, self_action_token=None, checksum_key=None)
+    assert read_control_secret_or_raise(_k8s(core), ENV_ID) == nothing  # no Secret at all
     core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(data={"other": "x"})
-    assert read_control_token_or_raise(_k8s(core), ENV_ID) is None  # Secret without the key
-    assert read_self_action_token_or_raise(_k8s(core), ENV_ID) is None
+    assert read_control_secret_or_raise(_k8s(core), ENV_ID) == nothing  # Secret without the keys
     _seed_control_secret(core, ENV_ID, "the-control-token")
-    assert read_control_token_or_raise(_k8s(core), ENV_ID) == "the-control-token"
+    assert read_control_secret_or_raise(_k8s(core), ENV_ID) == ControlSecret(
+        control_token="the-control-token", self_action_token=None, checksum_key=None
+    )
 
 
 def test_read_or_raise_propagates_a_failed_read() -> None:
     # R1: a NON-404 is a FAILED read, not an absence, and the mint gate must see the difference —
     # it mints on absence, and minting over a Secret it could not read desyncs the kept pod (R-002).
-    from kubecoder_controller.auth import (
-        ControlSecretUnreadable,
-        read_control_token_or_raise,
-        read_self_action_token_or_raise,
-    )
+    # One read answers for every value, so no value can fail where another succeeded.
+    from kubecoder_controller.auth import ControlSecretUnreadable, read_control_secret_or_raise
 
     core = _RaisingSecretCoreV1()
     with pytest.raises(ControlSecretUnreadable):
-        read_control_token_or_raise(_k8s(core), ENV_ID)
-    with pytest.raises(ControlSecretUnreadable):
-        read_self_action_token_or_raise(_k8s(core), ENV_ID)
-    assert core.secret_reads == [f"{ENV_ID}-control"] * 2  # both reads were attempted
+        read_control_secret_or_raise(_k8s(core), ENV_ID)
+    assert core.secret_reads == [f"{ENV_ID}-control"]
 
 
-def test_read_or_raise_treats_an_undecodable_stored_value_as_a_failed_read() -> None:
+@pytest.mark.parametrize("key", ["controlToken", "selfActionToken"])
+def test_read_or_raise_treats_an_undecodable_stored_token_as_a_failed_read(key: str) -> None:
     # A value that is PRESENT but will not decode is on the failure side of the line: minting over
     # it overwrites a token the controller could not read, which is the defect R1 closes.
     from types import SimpleNamespace
 
     from kubecoder_controller.auth import (
         ControlSecretUnreadable,
+        read_control_secret_or_raise,
         read_control_token,
-        read_control_token_or_raise,
+        read_self_action_token,
     )
 
     core = FakeCoreV1()
     core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(
-        data={"controlToken": base64.b64encode(b"\xff\xfe").decode()}  # not UTF-8
+        data={key: base64.b64encode(b"\xff\xfe").decode()}  # not UTF-8
     )
     with pytest.raises(ControlSecretUnreadable):
-        read_control_token_or_raise(_k8s(core), ENV_ID)
-    assert read_control_token(_k8s(core), ENV_ID) is None  # the six consumers still fail closed
+        read_control_secret_or_raise(_k8s(core), ENV_ID)
+    # the fail-closed consumers still fail closed
+    assert read_control_token(_k8s(core), ENV_ID) is None
+    assert read_self_action_token(_k8s(core), ENV_ID) is None
+
+
+def test_the_checksum_key_is_read_in_its_stored_form() -> None:
+    # Random bytes that are no text: handed over exactly as stored, so no stored value of the key
+    # can fail a bring-up, and what is applied again is what was read.
+    from types import SimpleNamespace
+
+    from kubecoder_controller.auth import read_control_secret_or_raise
+
+    stored = base64.b64encode(b"\xff\xfe\x00").decode()
+    core = FakeCoreV1()
+    core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(data={"checksumKey": stored})
+    assert read_control_secret_or_raise(_k8s(core), ENV_ID).checksum_key == stored
 
 
 # --- CT-10: rename joins the self-action whitelist (own-env allowed, cross-env refused) --

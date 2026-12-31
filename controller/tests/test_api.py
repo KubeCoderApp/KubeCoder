@@ -282,6 +282,7 @@ def _pod_composed_at_the_registrys_digests(context: ControllerContext) -> dict[s
         manifest,
         "control-tok",
         "self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
         images=images,
@@ -2507,6 +2508,7 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
         Manifest.model_validate(on_disk),
         "tok",
         "pvginkel-da-abc.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     )

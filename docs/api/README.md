@@ -156,5 +156,6 @@ unauthenticated, used by Kubernetes probes.
 Beyond surface ③, the controller drives the worker declaratively through a per-env
 **ConfigMap** + pod-spec **env** (with secret env vars projected by `secretKeyRef`
 from the ESO catalog Secret, [D031](../../../KubeCoderSpecs/decisions.md#d031)) and a per-env **Secret**
-holding only the control token. That contract is documented with the worker API in
+holding the control token, the self-action token and the controller's own checksum key, which no
+container receives. That contract is documented with the worker API in
 [`worker-api.md`](worker-api.md#worker-input-contract-mounted).

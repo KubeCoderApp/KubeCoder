@@ -148,6 +148,7 @@ def test_every_work_mount_of_the_composed_dev_container_maps_onto_its_volume(
         manifest,
         "control-tok",
         f"{ENV_ID}.self-tok",
+        "checksum-key",
         None,
         catalog_names=composer.catalog_names(),
     ).pod

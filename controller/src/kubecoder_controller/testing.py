@@ -672,10 +672,13 @@ class FakeCoreV1:
         return self.config_maps[name]
 
     def create_namespaced_secret(self, _ns: str, body: Any, **_kw: Any) -> Any:
-        # mimic k8s: stringData lands in data, base64-encoded
+        # mimic k8s: stringData lands in data, base64-encoded, beside what the body put there
         data = {
-            k: base64.b64encode(v.encode()).decode()
-            for k, v in (body.get("stringData") or {}).items()
+            **(body.get("data") or {}),
+            **{
+                k: base64.b64encode(v.encode()).decode()
+                for k, v in (body.get("stringData") or {}).items()
+            },
         }
         self.secrets[body["metadata"]["name"]] = SimpleNamespace(data=data)
         return body
@@ -841,9 +844,8 @@ def seed_secret_catalog(
     """Seed the ESO-materialised catalog Secret into ``core``, in the shape
     ``create_namespaced_secret`` writes (a ``data`` map of base64 values).
 
-    The VALUES are placeholders and deliberately so: the controller reads the key set and never a
-    value, so a test that depended on one would be asserting behaviour the controller must not
-    have."""
+    The VALUES are placeholders: composition reads the key set alone, and a test about the secret
+    checksums, the one place that reads a value, sets its own."""
     core.secrets[name] = SimpleNamespace(
         data={key: base64.b64encode(b"placeholder").decode() for key in keys}
     )
