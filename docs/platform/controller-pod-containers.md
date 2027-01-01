@@ -15,10 +15,15 @@ This repository builds all four, and all four must be in the registry **before**
 They share one pod, so a missing sidecar image is not a missing feature — it is a control-plane
 outage.
 
-## A sidecar must not be able to take the control plane out of the Service
+## A sidecar that isn't running takes the control plane out of the Service
 
-A pod is an eligible Service endpoint only when *every* container is ready. That single rule decides
-which container gets a readiness probe:
+A pod is an eligible Service endpoint only when *every* container is ready, and a container that isn't
+running is never ready, with a readiness probe or without one. So a sidecar that crash-loops takes the
+API away from the bot, the MCP adapter and every env pod for as long as it waits for its next start.
+No probe setting prevents that: a sidecar's start has to succeed.
+
+What a readiness probe adds is the time in which a container runs and doesn't answer. That decides
+which container gets one:
 
 - **`kubecoder-controller`** — readiness `/readyz`, liveness `/healthz`, both on 8080, plus a
   **`startupProbe`** on `/healthz` (`periodSeconds: 10` × `failureThreshold: 12`) giving the boot a
@@ -32,10 +37,10 @@ which container gets a readiness probe:
   fleet-scaling startup, so none carries one.
 - **`ingress`** — readiness and liveness on its own `= /health` at 8090. Shared fate is correct here:
   if the door is shut the pod genuinely cannot serve anything.
-- **`manual`** — **liveness only**, on `/health` at 8081. A readiness probe would let a crash-looping
-  docs sidecar drop the whole pod out of the Service, taking the API away from the bot, the MCP
-  adapter and every env pod. Liveness-only gives the property wanted: a wedged manual is restarted,
-  `/help*` fails while it is down, the controller keeps serving.
+- **`manual`** — **liveness only**, on `/health` at 8081. A readiness probe would take the whole pod
+  out of the Service for as long as a wedged manual doesn't answer. With liveness alone `/help*` and
+  `/desktop/*` fail until the kubelet restarts it, the controller keeps serving meanwhile, and the
+  pod is out of the Service for the restart alone.
 - **`tunnel-reclaim`** — **no probes at all**. No readiness, for the same shared-fate reason as
   `manual`; and no `httpGet` liveness either, because its listener is loopback-bound and the
   kubelet's probe dials the pod IP.
