@@ -112,7 +112,7 @@ reply shape, because the description is all a caller reads before it calls.
   member, `imageDrift`: ①'s `GET /environments/{envId}/image-drift` answer verbatim when
   `include_image_drift` is set, read on the default client after any wait, and `null` otherwise.
   It is opt-in because ① asks the registry on every such call, under the bring-up's 5 s budget. It
-  lets a driver check that a restart picked up the image a tag points at now (KC-225).
+  lets a driver check that a restart picked up the image a tag points at now.
   `get_session` returns the whole status snapshot, bridged ([session tools](session-tools.md)). `get_timer` returns ①'s `Timer` whole.
   `get_timer_log` returns `{record, started_at, ended_at, text}`: which record's run, that record's
   two times, and the run's whole condensed log, its lines joined by newlines as `get_session_log`

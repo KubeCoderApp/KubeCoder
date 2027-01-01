@@ -70,10 +70,10 @@ workbench renders the entry at all and where `@0` lands it are the operator's ch
 
 **Stop Environment** and **Restart** run no `kc` and take neither model below: each is a controller
 call over `lib/controller.ts` — `POST /environments/{envId}/stop`, `POST
-/environments/{envId}/restart` — with a **modal confirmation** in front of it. Stop's confirmation is
-the one #553 asked for and it lives here rather than in `kc env stop`, which fires immediately like
-every other `kc env` verb: a dialog belongs where there is a window to show it in, and Restart is
-shaped the same way for the same reason.
+/environments/{envId}/restart` — with a **modal confirmation** in front of it. Stop's confirmation
+lives here rather than in `kc env stop`, which fires immediately like every other `kc env` verb: a
+dialog belongs where there is a window to show it in, and Restart is shaped the same way for the same
+reason.
 
 These two alone are gated because of what they cost: the pod this window is attached to, and with it
 every session running in it. Each dialog names the environment — its display name as the last

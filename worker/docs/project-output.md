@@ -86,7 +86,7 @@ Each status line is written in two parts: `<component>: <statement>` before the 
 padding and the marker once it ends. The finished line is the same bytes either way, but a run its
 caller kills mid-statement — `timeout(1)`, a tool's time cap, even `SIGKILL`, since no signal handler
 is involved — has already printed the log's path and the statement it was in, its line cut off where
-the marker would go (KC-218). The log has whatever the statement printed before it was killed.
+the marker would go. The log has whatever the statement printed before it was killed.
 
 ## The run log
 
