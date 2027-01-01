@@ -37,7 +37,7 @@ const socketMode = 0o666
 //
 // It reaps its own children and nothing else: the env pod shares one PID namespace across every
 // container (D117), so this process is never pid 1 and an orphan is the infrastructure container's
-// to collect.
+// to collect. The build daemon is the exception: it adopts what its builds orphan (leftovers).
 func RunDaemon(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: cexecd <socket-path> (got %d arguments)", len(args))
@@ -163,7 +163,8 @@ func (s *Server) serveConn(c *net.UnixConn) {
 
 	if s.builder != nil {
 		// The build slot is held for the whole build, not just its setup: the sweep and the executor
-		// share one directory, so the next build cannot begin until this one has ended.
+		// share one directory, so the next build cannot begin until this one has ended and what it left
+		// running is gone.
 		s.builder.acquire()
 		defer s.builder.release()
 	}
@@ -211,6 +212,13 @@ func (s *Server) serveConn(c *net.UnixConn) {
 		return
 	}
 
+	// finish follows every wait for the command below, and comes before its status goes out.
+	finish := func() {
+		if s.builder != nil {
+			s.builder.finish(ctx, proc.stderr)
+		}
+	}
+
 	// The argv is deliberately NOT logged: it carries the caller's command body, which for the `-s`
 	// script form is an arbitrary script. The executable, the working directory and the outcome are
 	// what the daemon has to say about a command.
@@ -230,6 +238,7 @@ func (s *Server) serveConn(c *net.UnixConn) {
 		slog.Warn("exec started reply could not be sent", "error", sendErr)
 		killGroup(proc.cmd.Process.Pid)
 		_ = proc.cmd.Wait()
+		finish()
 		return
 	}
 
@@ -243,6 +252,7 @@ func (s *Server) serveConn(c *net.UnixConn) {
 	case <-exited:
 		st := status(proc.cmd.ProcessState)
 		slog.Info("exec command finished", "pid", proc.cmd.Process.Pid, "signaled", st.Signaled, "signal", st.Signal, "code", st.Code)
+		finish()
 		rep := Reply{Kind: ReplyExited, Signaled: st.Signaled, Signal: st.Signal, Code: st.Code}
 		if err := writeFrame(c, rep, nil); err != nil {
 			slog.Warn("exec status reply could not be sent", "error", err)
@@ -251,14 +261,17 @@ func (s *Server) serveConn(c *net.UnixConn) {
 		slog.Info("exec client disconnected; killing the command's process group", "pid", proc.cmd.Process.Pid)
 		killGroup(proc.cmd.Process.Pid)
 		<-exited
+		finish()
 	}
 }
 
 // process is a started command plus, for a terminal command, the daemon's copy of the pty master
-// until it has been handed to the client.
+// until it has been handed to the client, and, for a build, its copy of the client's stderr until
+// Builder.finish has had its say there.
 type process struct {
 	cmd    *exec.Cmd
 	master *os.File
+	stderr *os.File
 }
 
 // failure is a ReplyFailed in the making: what went wrong, and which class it belongs to.
@@ -273,7 +286,8 @@ func failf(reason FailReason, format string, args ...any) *failure {
 
 // startProcess starts the request's command in this container. It takes ownership of fds: every
 // return path has closed the daemon's copy of each one, because a retained duplicate of a stream
-// handed to the child is what silently breaks end-of-input propagation.
+// handed to the child is what silently breaks end-of-input propagation. The one it keeps is a started
+// build's stderr, which Builder.finish closes before the client hears the build's status.
 //
 // The child is given a process group of its own — through Setsid for a terminal command, which also
 // makes it the session leader that can claim the pty, and through Setpgid otherwise — so that
@@ -327,6 +341,14 @@ func (s *Server) startProcess(req Request, fds []int) (*process, *failure) {
 	if !req.TTY {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = files[0], files[1], files[2]
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if s.builder != nil {
+			if err := s.builder.left.start(cmd); err != nil {
+				return nil, failf(FailStart, "%s", err)
+			}
+			stderr := files[2]
+			files = files[:2]
+			return &process{cmd: cmd, stderr: stderr}, nil
+		}
 		if fail := start(cmd, scope); fail != nil {
 			return nil, fail
 		}

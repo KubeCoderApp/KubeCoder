@@ -20,7 +20,8 @@ import (
 // It runs twice per request, once for the pre-build reset and once for the build itself, and tells
 // them apart the way the daemon builds them: the reset reads a context off disk, every real build
 // reads one off stdin. Each run traces its phase, and the reset copies the Dockerfile it was pointed
-// at out to the parent, where the sweep cannot reach it.
+// at out to the parent, where the sweep cannot reach it. BUILD_STEP is shell the build runs, as a
+// Dockerfile's RUN step would be.
 const fakeExecutor = `#!/bin/sh
 root=$(dirname "$0")
 phase=build
@@ -40,6 +41,9 @@ if [ "$phase" = reset ] && [ -n "$RESET_HANG" ] && [ ! -e "$root/../reset-hung" 
 	sleep 300
 fi
 sleep "${EXECUTOR_SLEEP:-0}"
+if [ "$phase" = build ]; then
+	eval "${BUILD_STEP:-}"
+fi
 echo "$phase end" >> "$root/../trace"
 mkdir -p "$root/buildcontext/sub" "$root/1"
 : > "$root/buildcontext/deleted-from-the-repo"

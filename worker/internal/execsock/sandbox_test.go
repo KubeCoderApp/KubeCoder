@@ -3,6 +3,7 @@ package execsock
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,11 +14,19 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
 )
 
-// TestMain lets this test binary stand in for the worker binary as the box's init: a boxed request
-// makes the daemon re-exec its own executable under sandbox.InitName.
+// TestMain lets this test binary stand in for the worker binary twice: as the box's init, since a boxed
+// request makes the daemon re-exec its own executable under sandbox.InitName, and as the build daemon,
+// which newBuildDaemonProcess starts as a process of its own.
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == sandbox.InitName {
+	switch filepath.Base(os.Args[0]) {
+	case sandbox.InitName:
 		os.Exit(sandbox.RunInit(os.Args[1:], os.Stderr))
+	case buildDaemonArgv0:
+		if err := serveBuilds(os.Getenv(kanikoRootVar), os.Args[1], os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }

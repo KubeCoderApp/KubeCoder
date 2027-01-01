@@ -54,7 +54,9 @@ flag:
 The socket carries only the request, the started reply and the final status. Two disposal rules keep
 descriptor handling honest: the daemon closes its own copy of everything it hands on — a retained pty
 master would keep the pty open past the child's exit and the client's read would never end — and a
-message the receiver rejects has its descriptors closed on every error path.
+message the receiver rejects has its descriptors closed on every error path. The `kanikod` mode keeps
+one copy longer, a build's stderr, which it closes before it sends the final status
+([image-builder-daemon.md](image-builder-daemon.md#ending-what-a-build-left-running-d313)).
 
 Descriptors arrive **close-on-exec from the kernel** (`MSG_CMSG_CLOEXEC` on a raw-conn `recvmsg`).
 `net.UnixConn.ReadMsgUnix` cannot pass that flag, and setting it after the fact races a concurrent
@@ -190,7 +192,9 @@ finished (the pid and the status), and the disconnect kill. **The argv is delibe
 it carries the caller's command body, which for the `-s` form is an arbitrary script.
 
 It reaps its own children and nothing else. The env pod shares one PID namespace (D117), so this
-process is never pid 1 and an orphan is the infrastructure container's to collect.
+process is never pid 1 and an orphan is the infrastructure container's to collect. The `kanikod` mode
+is the exception: it adopts, reaps and ends what its builds orphan
+([image-builder-daemon.md](image-builder-daemon.md#ending-what-a-build-left-running-d313)).
 
 ## Testing
 

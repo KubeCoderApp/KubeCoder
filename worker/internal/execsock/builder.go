@@ -1,8 +1,10 @@
 package execsock
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -52,10 +54,13 @@ const (
 	// resetWaitDelay is how long the reset's Wait holds on, once the executor has exited or been
 	// killed, for a pipe a straggler still holds: past it the reset returns rather than hold the slot.
 	resetWaitDelay = 5 * time.Second
+	// tellGrace is how long a line to a client that has gone away is waited on: its stderr can still
+	// have a reader, and can as well be a full pipe that nobody will ever empty.
+	tellGrace = time.Second
 )
 
 // Builder is the `kanikod` mode of this transport: a serialize gate plus a request transform over the
-// same server the tool sidecars run as `cexecd`. Two properties define it.
+// same server the tool sidecars run as `cexecd`. Three properties define it.
 //
 //   - **Every request runs the executor and nothing else.** The client's argv is not a command, it is
 //     the executor's ARGUMENTS: the daemon prepends /kaniko/executor and the chart-supplied flag list
@@ -66,6 +71,8 @@ const (
 //     the wait is the client's to bound (R9); the daemon deliberately imposes no build timeout at all
 //     — a client that goes away has its build killed by the existing disconnect path, which is the
 //     only bound a build has.
+//   - **A build leaves no process behind.** However it ended, what it started and did not end is
+//     killed before its slot goes to the next build.
 type Builder struct {
 	root  string
 	flags []string
@@ -75,6 +82,7 @@ type Builder struct {
 	// changes. Everything else is a previous build's residue.
 	keep map[string]bool
 	gate chan struct{}
+	left leftovers
 }
 
 // NewBuilder takes the boot snapshot of root and returns the builder mode for a Server, carrying the
@@ -182,8 +190,7 @@ func (b *Builder) reset(ctx context.Context) error {
 		return fmt.Errorf("write the reset Dockerfile: %w", err)
 	}
 	argv := resetArgv(b.root)
-	// What the reset has to say goes to the daemon's log; the client's streams carry the build it
-	// asked for and nothing else.
+	// What the reset has to say goes to the daemon's log, never to the client's streams.
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -191,11 +198,62 @@ func (b *Builder) reset(ctx context.Context) error {
 		return nil
 	}
 	cmd.WaitDelay = resetWaitDelay
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := b.left.start(cmd); err != nil {
+		return err
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
 	}
 	return nil
+}
+
+// finish ends what a build left running and says so on the build's own stderr, which it closes. It
+// runs once the executor has been waited for and before the client hears the build's status, so the
+// line reaches a client that is still listening. ctx ends when the client goes away.
+func (b *Builder) finish(ctx context.Context, stderr *os.File) {
+	ended, err := b.left.end()
+	var said strings.Builder
+	if len(ended) > 0 {
+		slog.Info("ended what the build left running", "count", len(ended), "processes", names(ended))
+		noun := "processes"
+		if len(ended) == 1 {
+			noun = "process"
+		}
+		fmt.Fprintf(&said, "kanikod: ended %d %s this build left running: %s\n", len(ended), noun, names(ended))
+	}
+	if err != nil {
+		slog.Warn("could not end everything the build left running", "error", err)
+		fmt.Fprintf(&said, "kanikod: could not end everything this build left running: %s\n", err)
+	}
+	tell(ctx, stderr, said.String())
+}
+
+// tell writes text to a client's stderr and closes the daemon's copy of it. The write goes straight to
+// whatever the client's stderr is, so it can block on a reader that does not read: like the build, it
+// is bounded by the client's lifetime, and by tellGrace after that.
+func tell(ctx context.Context, stderr *os.File, text string) {
+	if text == "" {
+		_ = stderr.Close()
+		return
+	}
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		_, _ = io.WriteString(stderr, text)
+		_ = stderr.Close()
+	}()
+	select {
+	case <-written:
+		return
+	case <-ctx.Done():
+	}
+	select {
+	case <-written:
+	case <-time.After(tellGrace):
+		slog.Warn("the build's client is gone and nobody reads its stderr; the line went to this log alone")
+	}
 }
 
 // resetArgv is the reset's own executor invocation: the smallest build there is, read from a context
@@ -296,19 +354,28 @@ func dockerfileArg(args []string) string {
 
 // RunBuildDaemon is the `kanikod` invocation name's arm: it binds the exec socket named by its first
 // argument and serves builds on it until SIGTERM/SIGINT, taking every remaining argument as an
-// executor flag to prepend to each build. Serving is what holds the builder container open.
+// executor flag to prepend to each build. Serving is what holds the builder container open, and the
+// process is a child subreaper for as long as it does (leftovers).
 func RunBuildDaemon(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: kanikod <socket-path> [executor flag…]")
 	}
-	builder, err := NewBuilder(kanikoRoot, args[1:])
+	return serveBuilds(kanikoRoot, args[0], args[1:])
+}
+
+// serveBuilds is RunBuildDaemon over a given kaniko root.
+func serveBuilds(root, socket string, executorFlags []string) error {
+	builder, err := NewBuilder(root, executorFlags)
 	if err != nil {
 		return err
 	}
-	srv, err := Listen(args[0], WithBuilder(builder))
+	if err := builder.left.adopt(); err != nil {
+		return err
+	}
+	srv, err := Listen(socket, WithBuilder(builder))
 	if err != nil {
 		return err
 	}
-	slog.Info("build daemon serving", "socket", args[0], "executorFlags", strings.Join(args[1:], " "))
+	slog.Info("build daemon serving", "socket", socket, "executorFlags", strings.Join(executorFlags, " "))
 	return serveUntilSignal(srv)
 }

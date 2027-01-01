@@ -58,11 +58,14 @@ what the transfer cost, which is what makes a fat context self-evident rather th
 The two halves are [image-builder-client.md](../../worker/docs/image-builder-client.md) and
 [image-builder-daemon.md](../../worker/docs/image-builder-daemon.md).
 
-Two consequences the design accepts:
+Three consequences the design accepts:
 
 - **One build at a time.** kaniko is a one-build-per-process design that unpacks into a fixed
   directory, so the daemon serializes builds. A second caller waits, and the wait is bounded
   client-side.
+- **A process does not outlive its build.** A server started in a `RUN` step would hold its port in the
+  whole pod, so the daemon ends whatever a build leaves running
+  ([image-builder-daemon.md](../../worker/docs/image-builder-daemon.md#ending-what-a-build-left-running-d313)).
 - **No output-file flags.** `--tar-path` and the rest of the executor's output-file family write into
   the builder's own filesystem, which the dev container cannot read and the daemon deletes before the
   next build, so the client refuses them rather than passing them through.

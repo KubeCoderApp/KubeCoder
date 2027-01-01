@@ -41,8 +41,9 @@ Three orderings in the client are load-bearing:
   crossing, so the build's own exit status is the answer and the closing transfer line — a *success*
   line — is not printed.
 
-Everything the client itself writes goes to **stderr**, so a caller redirecting stdout gets only what
-the executor wrote. That includes the two-line transfer report, whose closing line lands whenever the
+Everything the client itself writes goes to **stderr**, as does the daemon's one line about
+[what a build left running](image-builder-daemon.md#ending-what-a-build-left-running-d313), so a
+caller redirecting stdout gets only what the executor wrote. The client's own part includes the two-line transfer report, whose closing line lands whenever the
 stream finishes — after the executor has started, so it may interleave with its logging. That is
 inherent to descriptor pass-through (the kernel moves those bytes; nothing relays them) and is
 deliberately not papered over with buffering.

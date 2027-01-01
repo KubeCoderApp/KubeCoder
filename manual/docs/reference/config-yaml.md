@@ -642,6 +642,12 @@ builder are cleared before the next build starts — including those of a build 
 through, which is the case that would otherwise leave half an image in the way. So a failed build is
 not a reason to restart the environment: run the next one.
 
+**Nothing a build starts outlives it.** A server that a `RUN` step starts, to try the image out for
+example, is ended when the build ends, one that put itself in the background included, so its port is
+free again. The build's output says so:
+`kanikod: ended 17 processes this build left running: nginx`. This holds for a build that failed or
+that you interrupted too.
+
 Two things have to be true for the builder to exist: this key, **and** your deployment carrying an
 image builder at all ([`kaniko`](controller-yaml.md#kaniko)). If the deployment has none, the key
 still parses and the environment starts without a builder, carrying a **warning** that says this

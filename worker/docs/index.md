@@ -57,9 +57,9 @@ the root [`docs/`](../../docs/index.md).
   sandboxed session carries and the box the daemon runs its command in, `0666` + mount reachability as
   the whole boundary, and the disconnect-kills-the-process-group rule.
 - [image-builder-daemon.md](image-builder-daemon.md) — `kanikod` (D199): why every request runs the
-  kaniko executor and nothing else, the two flags the daemon appends last, the pre-build root reset
-  (D210) and boot-snapshot sweep that together keep one build from corrupting the next, and what it
-  refuses outright.
+  kaniko executor and nothing else, the two flags the daemon appends last, how it ends every process a
+  build left running and no other container's (D313), the pre-build root reset (D210) and boot-snapshot
+  sweep that together keep one build from corrupting the next, and what it refuses outright.
 - [image-builder-client.md](image-builder-client.md) — `kaniko`: the flags it owns and the ones it
   refuses, kaniko's dockerfile resolution applied while the tree still exists,
   queue-wait-then-stream with its pipe and EPIPE rules, the three designed failure messages, and how

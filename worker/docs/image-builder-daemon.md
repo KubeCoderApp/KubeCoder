@@ -32,7 +32,46 @@ timeout at all** — a client that goes away has its build killed by the transpo
 disconnect path, and the client's own lifetime is the only bound a build has. Do not add a
 server-side timer.
 
-## Clearing what the last build left
+## Ending what a build left running (D313)
+
+A process a build starts can outlive it: a service a `RUN` step put in the background, one that made
+itself a daemon, or the running step of a build whose client went away. It would run on as root in the
+builder and keep its port, which is the whole pod's, until the environment restarts. So once the
+executor has exited, **however the build ended**, the daemon kills every process the build left, and
+only then answers the client and frees the build slot. Killing the executor's process group is not
+enough: kaniko gives each step a group of its own, and a daemon leaves even that.
+
+**Ancestry says whose a process is.** Every container of the pod is in one PID namespace (D117), so
+`kanikod`, which is root, sees every process of the environment, and a pid says nothing about its
+container. The daemon is therefore a **child subreaper**: a process that loses its parent becomes
+`kanikod`'s own child instead of pid 1's, however it detached. Everything a build started is then below
+`kanikod`, and nothing another container runs ever is. The daemon kills its children round by round,
+each round adopting what the killed ones had below them, until it has no child left. A child's pid
+cannot be reused before the daemon reaps it, so no signal can land on another process.
+
+Two things follow from adopting:
+
+- **The daemon reaps orphans while the build runs**, on `SIGCHLD`. A step that stops its own service
+  and waits for the pid to disappear would otherwise wait on a zombie. The executor is the one child
+  left alone, because `os/exec` waits for it.
+- **A process that survives its `SIGKILL`** is stuck in the kernel. After 5 seconds the daemon gives up
+  on it, says so, and goes on, so that it does not hold the build slot.
+
+**The build's output says so.** One line goes to the client's stderr, where everything that is not the
+executor's goes ([image-builder-client.md](image-builder-client.md)); a build that left nothing gets
+none:
+
+```
+kanikod: ended 17 processes this build left running: nginx
+```
+
+It names programs and never their arguments. The daemon keeps its copy of the client's stderr for this
+line and closes it before it sends the build's status, so the line arrives while the client still
+listens. It is written for a client that went away too, since its stderr can still have a reader, such
+as the log it was redirected to. The write goes straight to that descriptor and can block on a full
+pipe: the client's lifetime bounds it, plus one second once the client is gone.
+
+## Clearing the files the last build left
 
 Every build runs in the same container as the one before it, and kaniko clears neither kind of
 leftover that produces. What lands under `/kaniko` survives `--cleanup`, because that directory is
@@ -59,8 +98,8 @@ configuration. `FROM scratch` is the smallest build kaniko accepts — a zero-by
 refused with `no build stages` — and it reaches no registry: no base image to pull, no step to run,
 nothing pushed. It is also the one build this daemon runs from a `dir://` context rather than from
 stdin, because the stdin it holds belongs to the build that follows. What the reset has to say goes
-to the daemon's log, never to the client's streams, which carry the build the client asked for and
-nothing else.
+to the daemon's log, never to the client's streams, which carry the build the client asked for and the
+one line about [what it left running](#ending-what-a-build-left-running-d313).
 
 A reset that itself fails is a **warning, not a refusal** — `resetting the container root failed;
 running the build anyway`, and the build runs. What a failed reset left behind is not knowable from
