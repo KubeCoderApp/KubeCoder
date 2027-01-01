@@ -1,4 +1,4 @@
-# The manual image (registry:5000/kubecoder-manual): the MkDocs site, built strict, served by nginx
+# The manual image (kubecoder-manual): the MkDocs site, built strict, served by nginx
 # as the controller pod's `manual` sidecar on port 8081.
 #
 # Build context is the workspace ROOT (kaniko builds with context "."), so COPY paths are relative
@@ -26,9 +26,9 @@ RUN uv sync --frozen --only-group manual
 
 # The origin baked into every absolute URL the build mints (<link rel="canonical">, sitemap.xml, the
 # llms.txt entries), read by mkdocs.yml's !ENV tag into site_url. Nothing passes this arg — CI least
-# of all — so what the site carries is the default, and that default is a SENTINEL: the ship stage's
-# /docker-entrypoint.d script below rewrites it per instance at container start.
-ARG MANUAL_URL=https://kubecoder.home/help/
+# of all — so what the site carries is the default, and that default is a PLACEHOLDER: the ship
+# stage's /docker-entrypoint.d script below rewrites it per instance at container start.
+ARG MANUAL_URL=https://kubecoder.example.com/help/
 ENV KUBECODER_MANUAL_URL=$MANUAL_URL
 
 RUN uv run --no-sync mkdocs build --strict -f manual/mkdocs.yml --site-dir /site
@@ -49,8 +49,9 @@ COPY --from=build /site /usr/share/nginx/html/help
 # place either path is a file on disk. A build with no prior packaging run fails at this COPY.
 COPY vscode-desktop/build /usr/share/nginx/html/desktop
 
-# The served origin is stamped at container START, from the instance's own externalBaseUrl: one
-# image serves every stage and the artifact Promote-PRD promotes is the one dev validated (D178).
+# The instance's own address and DNS suffix are written in at container START, from its
+# externalBaseUrl and exposure.dnsSuffix: one image serves every stage and the artifact a promotion
+# carries to production is the one dev validated (D178).
 # The stock nginx entrypoint runs this before nginx starts, because the image sets no ENTRYPOINT;
 # it needs the executable bit to be run rather than skipped.
 COPY manual/docker-entrypoint.d/40-substitute-manual-origin.sh /docker-entrypoint.d/

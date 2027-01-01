@@ -201,14 +201,14 @@ untouched. For the identity on its own:
 "window.title": "${kubecoderRootName}"
 ```
 
-What it renders, for an environment whose id is `pvginkel-iotsupport-123456`:
+What it renders, for an environment whose id is `acme-widgets-123456`:
 
 | Window opened as | Display name | `${kubecoderRootName}` renders |
 | --- | --- | --- |
-| folder | unset | `IoTSupport [KubeCoder: pvginkel-iotsupport-123456]` |
-| workspace | unset | `IoTSupport (Workspace) [KubeCoder: pvginkel-iotsupport-123456]` |
-| folder | set | `IoTSupport-Env-1 [KubeCoder: pvginkel-iotsupport-123456]` |
-| workspace | set | `IoTSupport-Env-1 [KubeCoder: pvginkel-iotsupport-123456]` |
+| folder | unset | `Widgets [KubeCoder: acme-widgets-123456]` |
+| workspace | unset | `Widgets (Workspace) [KubeCoder: acme-widgets-123456]` |
+| folder | set | `Widgets-Env-1 [KubeCoder: acme-widgets-123456]` |
+| workspace | set | `Widgets-Env-1 [KubeCoder: acme-widgets-123456]` |
 
 So the label is the environment's **display name** when one is set, and the folder or workspace name
 otherwise; the ` (Workspace)` marker appears **only** on that fallback; and the environment's id is
@@ -226,8 +226,8 @@ template of your own, beside whichever of VS Code's own variables you already us
 
 | Display name | `${kubecoderEnvironmentName}` renders |
 | --- | --- |
-| set | `IoTSupport-Env-1` |
-| unset | `pvginkel-iotsupport-123456` |
+| set | `Widgets-Env-1` |
+| unset | `acme-widgets-123456` |
 
 With no display name set it falls back to the environment's **id** — never to the folder or workspace
 name, which this variable does not look at.

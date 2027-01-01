@@ -50,7 +50,8 @@ client's does. There is no session affinity to arrange, and no server-side notif
   `http://kubecoder-mcp.<namespace>.svc.cluster.local:8080/mcp` from another, `<namespace>` being
   KubeCoder's.
 - **From outside** — at `https://<hostname>/mcp`, if your deployment publishes a public hostname for
-  the adapter. Without one it is in-cluster only, and it is never reachable at `kubecoder.home`.
+  the adapter. Without one it is in-cluster only, and it is never reachable at
+  `kubecoder.example.com`.
 
 Five more paths answer at that same address, and none of them takes a credential: `/` is a one-line
 page reading *KubeCoder MCP connector*, so opening the adapter's hostname in a browser shows what you

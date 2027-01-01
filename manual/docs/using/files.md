@@ -19,7 +19,7 @@ Two ways to tell, neither of which involves guessing:
 ## The address
 
 ```
-\\<env-id>.home\work
+\\<env-id>.envs.example.com\work
 ```
 
 That is the environment's own hostname — the same one its [port links](telegram.md#the-environment-list-and-the-card)
@@ -27,8 +27,8 @@ use — and the share is always named `work`. Copy the line off the card rather 
 environment id ends in a short random suffix, and the card has the exact one.
 
 On Windows, paste it into Explorer's address bar or map it as a network drive. On macOS, use
-**Go → Connect to Server** with `smb://<env-id>.home/work`. On Linux, `smb://<env-id>.home/work` in
-a file manager, or mount it with `mount -t cifs`.
+**Go → Connect to Server** with `smb://<env-id>.envs.example.com/work`. On Linux,
+`smb://<env-id>.envs.example.com/work` in a file manager, or mount it with `mount -t cifs`.
 
 You will be asked for a username and password. Those are **your own KubeCoder file-share
 credentials**, set up when this KubeCoder was deployed — they are not your GitHub login and not
@@ -41,13 +41,13 @@ saves them for that one environment only, and the next environment asks again. S
 every environment with a wildcard entry in Windows Credential Manager, from a normal command prompt:
 
 ```
-cmdkey /add:*.home /user:<username> /pass
+cmdkey /add:*.envs.example.com /user:<username> /pass
 ```
 
 `cmdkey` asks for the password and stores it. From then on Explorer opens any environment's share
-without a prompt. The entry covers every SMB server whose name ends in `.home`, not only KubeCoder's,
-so Windows offers these credentials to any other share there too. `cmdkey /list` shows the entry and
-`cmdkey /delete:*.home` removes it.
+without a prompt. The entry covers every SMB server whose name ends in `.envs.example.com`, not only
+KubeCoder's, so Windows offers these credentials to any other share there too. `cmdkey /list` shows
+the entry and `cmdkey /delete:*.envs.example.com` removes it.
 
 Without a saved entry, Windows offers your own Windows sign-in first, which gets in only when it
 carries the share's password. A Microsoft account set to sign in with Windows Hello alone carries no

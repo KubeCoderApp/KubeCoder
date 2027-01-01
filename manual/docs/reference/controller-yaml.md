@@ -94,9 +94,10 @@ where it declares none, Kubernetes' default applies — `Always` for `:latest` o
 
 The [`images`](#images) references and the [`samba`](#samba) and [`kaniko`](#kaniko) blocks are
 not container specs, so there is no policy to declare there and they follow Kubernetes' default.
-Each one but `images.worker` and `images.vsix` is run by digest when its registry is one
-`digestRegistries` names. Anywhere else, only `:latest` or no tag is pulled again once a node holds
-the image, so give any other image there a full version tag.
+`images.localHome` and the `kaniko` image are run by digest when their registry is one
+`digestRegistries` names; `images.worker`, `images.vsix` and the `samba` image always run as
+written. Of an image run as written, only `:latest` or no tag is pulled again once a node holds it,
+so give any other one a full version tag.
 
 **Every container in an environment pod runs as [`storage.homeUid`](#storage) — 1000 by default —
 unless its own spec says otherwise.** Third-party images rarely have a user with that id, and one
@@ -124,9 +125,9 @@ start — logging the problem and exiting — when:
   pair belongs. The message quotes the offending entry back at you, and every malformed entry across
   every service is listed at once;
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
-  `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and all three of its
-  keys). Everything else has a default, and `services`, `toolchains`, `whitelist`, `kubeconfigs`,
-  `nodes`, `env` and `secrets` default to empty;
+  `internalBaseUrl`, `profiles`, `exposure` (and its `dnsSuffix`), `storage` (and its `zfsHostPath`)
+  or `images` (and all three of its keys). Everything else has a default, and `services`,
+  `toolchains`, `whitelist`, `kubeconfigs`, `nodes`, `env` and `secrets` default to empty;
 - `defaultProfile` does not name a key of `profiles`;
 - `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
 - a toolchain has a non-positive `shmSize`, an `activationWrapper` that is empty or whose first
@@ -268,7 +269,7 @@ defaultProfile: claude-dev
 # The origin an operator's browser reaches the controller at. REQUIRED; must be an
 # http(s) origin with a host. Every tappable link KubeCoder mints is built under it —
 # the SSH and VS Code tunnel open links, and the container-logs link.
-externalBaseUrl: https://kubecoder.home
+externalBaseUrl: https://kubecoder.example.com
 
 # The in-cluster origin an environment's own pod dials to reach the controller, handed
 # to the pod as KUBECODER_CONTROLLER_URL. REQUIRED; validated like externalBaseUrl.
@@ -276,7 +277,7 @@ internalBaseUrl: http://kubecoder-controller:8080
 
 # Your Headlamp container-logs deep link, carrying a literal {env_id} token. OPTIONAL;
 # unset means an environment carries no logs link at all. Never validated.
-headlampLogsUrl: https://headlamp.home/c/main/pods/kubecoder-prd/{env_id}/logs
+headlampLogsUrl: https://headlamp.example.com/c/main/pods/kubecoder/{env_id}/logs
 
 # The IANA timezone projected into every dev container as TZ, and the zone every
 # timer's cron is read in. Never validated.
@@ -291,12 +292,13 @@ profiles:
   claude-dev:
     mainContainer:                    # a raw Kubernetes container spec
       name: dev
-      image: registry:5000/kube-coder-dev:latest   # on a digestRegistries registry: no policy
+      # On a digestRegistries registry: no policy.
+      image: registry.example.com:5000/kube-coder-dev:latest
       resources:
         limits:
           memory: 4Gi                 # REQUIRED — omitting it refuses startup
     env:                              # setup-wide plain env vars for every env on this profile;
-      - { name: KEYCLOAK_REALM, value: homelab-dev }   # a repo's own `env:` overrides by name
+      - { name: KEYCLOAK_REALM, value: acme-dev }   # a repo's own `env:` overrides by name
     homeOverlays: [.cache]            # persistent home dirs every env on this profile gets
 
 # THE SERVICE CATALOG — sidecars a repository selects by name in its `services:`.
@@ -340,31 +342,31 @@ toolchains:
 
 # Which GitHub namespaces environments may be created from.
 whitelist:
-  - { namespace: pvginkel, kind: user }
+  - { namespace: jdoe, kind: user }
   - { namespace: acme, kind: org }
 
 # Where environment pods are allowed to land.
 placement:
   nodeAffinity:
-    - { key: homelab.local/storage, value: zpool5 }
-    - { key: homelab.local/performance, value: high }
+    - { key: example.com/storage, value: tank }
+    - { key: example.com/performance, value: high }
   tolerations:
-    - { key: homelab.local/performance, operator: Equal, value: high, effect: NoSchedule }
+    - { key: example.com/performance, operator: Equal, value: high, effect: NoSchedule }
 
-# How environments are reachable from outside the cluster. OPTIONAL, and so is every
-# key in it: an absent block is exactly the block below.
+# How environments are reachable from outside the cluster. The two annotation maps are your DNS
+# provider's and your HTTP edge's own keys; each is OPTIONAL, and absent = no annotations.
 exposure:
-  dnsSuffix: home                     # <env-id>.home; default home
+  dnsSuffix: envs.example.com         # REQUIRED — an environment is <env-id>.<dnsSuffix>
   serviceAnnotations:                 # on each environment's own LoadBalancer Service
-    dns.webathome.org/hostname: "{host}"
+    dns.example.com/hostname: "{host}"
   frontServiceAnnotations:            # on each sslOffload port's front Service
-    nginx.webathome.org/server-name: "{host}"
-    nginx.webathome.org/enable-ssl: "yes"
-    nginx.webathome.org/target-port: "{port}"
+    nginx.example.com/server-name: "{host}"
+    nginx.example.com/enable-ssl: "yes"
+    nginx.example.com/target-port: "{port}"
 
 storage:
   zfsMountPath: /zfs                  # where the controller mounts the share
-  zfsHostPath: /zpool5/kubecoder      # REQUIRED — the same dataset's path on the node
+  zfsHostPath: /tank/kubecoder        # REQUIRED — the same dataset's path on the node
   homeUser: ubuntu                    # default ubuntu
   homeUid: 1000                       # default 1000
 
@@ -372,20 +374,20 @@ github:
   apiBaseUrl: https://api.github.com  # default — where repositories are ENUMERATED
   cloneHost: github.com               # default — the one host repositories are CLONED from
 
-images:
-  worker: registry:5000/kubecoder-worker:latest                  # REQUIRED
-  vsix: registry:5000/kubecoder-vsix:latest                      # REQUIRED
-  localHome: registry:5000/kube-coder-dev-local-home:latest      # REQUIRED
+images:                               # all three REQUIRED
+  worker: registry.example.com:5000/kubecoder-worker:latest
+  vsix: registry.example.com:5000/kubecoder-vsix:latest
+  localHome: registry.example.com:5000/kube-coder-dev-local-home:latest
 
 # OPTIONAL (default empty). The registries whose images every environment start runs
 # by digest. Empty = every image runs as written.
 digestRegistries:
-  - host: registry:5000               # REQUIRED — an image reference's part before the first /
+  - host: registry.example.com:5000   # REQUIRED — an image reference's part before the first /
     plainHttp: true                   # default false: ask over HTTPS
 
 # OPTIONAL. Present = every environment pod gets a Samba share of its /work.
 samba:
-  image: registry:5000/samba:latest
+  image: registry.example.com:5000/kubecoder-samba:latest
   configMap: kubecoder-samba-config
   credentialSecret: kubecoder-samba-credential
   resources:
@@ -403,7 +405,7 @@ kaniko:
     limits: { memory: 4Gi }           # REQUIRED
   executorFlags:                      # REQUIRED (an empty list is legal)
     - --insecure
-    - --insecure-registry=registry:5000
+    - --insecure-registry=registry.example.com:5000
     - --skip-tls-verify
     - --cleanup
     - --snapshot-mode=redo
@@ -412,7 +414,7 @@ kaniko:
 
 # The admission gate: how many environments may run on each node.
 nodes:
-  srvk8s4:
+  node-1:
     maxEnvironments: 5
 
 # What the controller writes into a repository that has no .kubecoder/config.yaml.
@@ -444,7 +446,7 @@ sshd:
   authorizedKeys:                     # REQUIRED (non-empty) when enabled
     - ssh-ed25519 AAAA… you@workstation
   stepCa:                             # OPTIONAL; absent = a bare host key, so every
-    caUrl: https://ca.home            # client answers one host-key prompt per environment
+    caUrl: https://ca.example.com     # client answers one host-key prompt per environment
     provisioner: kubecoder-jwk        # the PASSWORD and the CA ROOT PATH are env vars, not keys
 
 # OPTIONAL. Enabled = every environment gets a VS Code tunnel, attaching a local
@@ -482,12 +484,13 @@ The profile an environment gets when its `.kubecoder/config.yaml` declares no `p
 
 ### `externalBaseUrl`
 
-The origin an operator's browser reaches the controller at — for a homelab deployment, the hostname
-the ingress serves.
+The origin an operator's browser reaches the controller at — normally the hostname your ingress
+serves.
 
 - **Required**, no default.
 - Must be an `http://` or `https://` origin with a host; a port and a path are allowed. A value like
-  `kubecoder.home`, with no scheme, **refuses startup** rather than silently minting broken links.
+  `kubecoder.example.com`, with no scheme, **refuses startup** rather than silently minting broken
+  links.
 - It is what every tappable link KubeCoder surfaces is built from: the **Open** button's
   `<externalBaseUrl>/environments/<env-id>/ssh/open`, the
   [VS Code tunnel](../behavior/tunnel.md) link's
@@ -863,10 +866,10 @@ repointing a label repoints placement.
 ```yaml
 placement:
   nodeAffinity:
-    - { key: homelab.local/storage, value: zpool5 }
-    - { key: homelab.local/performance, value: high }
+    - { key: example.com/storage, value: tank }
+    - { key: example.com/performance, value: high }
   tolerations:
-    - { key: homelab.local/performance, operator: Equal, value: high, effect: NoSchedule }
+    - { key: example.com/performance, operator: Equal, value: high, effect: NoSchedule }
 ```
 
 - **`nodeAffinity`** — a list of `{key, value}` pairs, stamped onto every environment pod as a
@@ -883,37 +886,39 @@ Both default to empty.
 
 How an environment is reachable from outside the cluster: the DNS suffix its address is minted
 under, and the annotations your DNS and your HTTP edge read off the Services KubeCoder gives it.
-The block is **optional**, and so is every key in it — the defaults are the values below, so a
-deployment that sets nothing keeps the addresses and annotations it already has.
+The block is **required** for its `dnsSuffix`; the two annotation maps are optional, and a map you
+leave out stamps nothing.
 
 ```yaml
 exposure:
-  dnsSuffix: home
+  dnsSuffix: envs.example.com
   serviceAnnotations:
-    dns.webathome.org/hostname: "{host}"
+    dns.example.com/hostname: "{host}"
   frontServiceAnnotations:
-    nginx.webathome.org/server-name: "{host}"
-    nginx.webathome.org/enable-ssl: "yes"
-    nginx.webathome.org/target-port: "{port}"
+    nginx.example.com/server-name: "{host}"
+    nginx.example.com/enable-ssl: "yes"
+    nginx.example.com/target-port: "{port}"
 ```
 
-- **`dnsSuffix`** — the suffix every environment address is built on. An environment's own address
-  is `<env-id>.<dnsSuffix>`, and a port with [`sslOffload`](config-yaml.md#ports) gets
-  `<port-name>.<env-id>.<dnsSuffix>`. That address is also a principal in the environment's SSH
-  host certificate, so the name you SSH to is the name the certificate is signed for. Write the
-  suffix **without** a leading dot, as a lowercase DNS name — `home`, `envs.example.com`; anything
-  else **refuses startup**, as does one that breaks a DNS name's length limits: at most 63
-  characters in any one dot-separated label, and 253 in all. Default `home`.
+- **`dnsSuffix`** — **required**, no default: the suffix every environment address is built on. An
+  environment's own address is `<env-id>.<dnsSuffix>`, and a port with
+  [`sslOffload`](config-yaml.md#ports) gets `<port-name>.<env-id>.<dnsSuffix>`. That address is also
+  a principal in the environment's SSH host certificate, so the name you SSH to is the name the
+  certificate is signed for. Write the suffix **without** a leading dot, as a lowercase DNS name —
+  `internal`, `dev.example.com`; anything else **refuses startup**, as do a missing suffix and one
+  that breaks a DNS name's length limits: at most 63 characters in any one dot-separated label, and
+  253 in all.
 - **`serviceAnnotations`** — the annotations stamped on the one LoadBalancer Service each
   environment gets. This is what publishes the environment's DNS name, so the keys are your DNS
-  provider's, not KubeCoder's: the default is the key the homelab's own dnsmasq controller watches,
-  and an external-dns deployment writes its keys here instead. Each value is a template, in which
-  `{host}` is the environment's address. An empty map is valid: the Service is created either way
-  and simply carries no annotations, so KubeCoder does nothing to publish the environment's name.
+  provider's, not KubeCoder's: with external-dns, for one, they are external-dns's own. Each value
+  is a template, in which `{host}` is the environment's address. Default: empty. The Service is
+  created all the same, but carries no annotations, and KubeCoder does nothing to publish the
+  environment's name.
 - **`frontServiceAnnotations`** — the annotations stamped on the extra ClusterIP Service KubeCoder
   creates for each `sslOffload` port, which is what an HTTP edge routes and terminates TLS on.
-  `{host}` is that port's own address and `{port}` its number. The front Service is created for
-  every offloaded port whatever this map says; the map is only the vocabulary your edge reads.
+  `{host}` is that port's own address and `{port}` its number. Default: empty. The front Service is
+  created for every offloaded port whatever this map says; the map is only the vocabulary your edge
+  reads.
 
 Every template is **rendered at start-up** with the placeholders its own map offers, and one that
 does not render **refuses startup** rather than stamping a broken annotation on every environment —
@@ -998,15 +1003,15 @@ by tag. Each entry:
 
 | Key | Meaning |
 | --- | --- |
-| `host` | the registry as it appears at the front of an image reference, up to the first `/`: `registry:5000` in `registry:5000/samba:latest`. A bare host with an optional port — no scheme, no path. **Required**, and no two entries may name the same host |
+| `host` | the registry as it appears at the front of an image reference, up to the first `/`: `registry.example.com:5000` in `registry.example.com:5000/kube-coder-dev:latest`. A bare host with an optional port — no scheme, no path. **Required**, and no two entries may name the same host |
 | `plainHttp` | `true` asks the registry over plain HTTP rather than HTTPS. Default `false` |
 
 At every environment start the controller asks these registries for the current digest of each
 image the environment runs from one of them: the profile's dev image, the selected services and
-toolchains, [`samba`](#samba), [`kaniko`](#kaniko) and [`images.localHome`](#images). The pod runs
-each at that digest, which Kubernetes pulls `IfNotPresent`, so a node that already holds the build
-starts without pulling it. A new build of a tag reaches each environment when it next starts — no
-deploy, and no restart of an environment already running. `images.worker`, `images.vsix` and a
+toolchains, [`kaniko`](#kaniko) and [`images.localHome`](#images). The pod runs each at that digest,
+which Kubernetes pulls `IfNotPresent`, so a node that already holds the build starts without pulling
+it. A new build of a tag reaches each environment when it next starts — no deploy, and no restart of
+an environment already running. `images.worker`, `images.vsix`, the [`samba`](#samba) image and a
 repository's own [inline tools](config-yaml.md#tools) are never looked up, and no registry outside
 this list is ever contacted. Empty, nothing is looked up and every image runs as written.
 
@@ -1029,7 +1034,7 @@ presence of the block is the deployment-wide on/off switch.
 
 | Key | Meaning |
 | --- | --- |
-| `image` | the Samba image |
+| `image` | the Samba image, run as written and never by digest |
 | `configMap` | the ConfigMap holding `smb.conf` and the user-creation script |
 | `credentialSecret` | the dedicated Secret holding the share's credential |
 | `resources` | a raw Kubernetes resources block. It **must** carry `limits.memory` |
@@ -1085,9 +1090,10 @@ should not turn it on: the builder is a root container.
 | `executorFlags` | the flags prepended to **every** build this deployment runs. **Required**; an empty list is legal and means none |
 
 All three are required when the block is present, and a fourth key refuses startup. `executorFlags`
-is required rather than defaulted because it is where registry policy lives — the shipped list
-carries `--insecure-registry=registry:5000` — so a block that omitted it would compose a builder that
-silently cannot reach the registry. Changing one is a chart edit, not a new KubeCoder release.
+is required rather than defaulted because it is where registry policy lives, such as the
+`--insecure-registry` a registry on plain HTTP needs — so a block that omitted it would compose a
+builder that silently cannot reach the registry. Changing one is a chart edit, not a new KubeCoder
+release.
 
 All three values are read **once, when the builder container starts**, so editing any of them here
 reaches a running environment when its pod is next built — the deploy's own roll, or a
@@ -1103,7 +1109,7 @@ The **admission gate**: a per-node cap on how many environments may run there, k
 
 ```yaml
 nodes:
-  srvk8s4:
+  node-1:
     maxEnvironments: 5
 ```
 

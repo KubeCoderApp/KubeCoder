@@ -1,6 +1,6 @@
 # KubeCoder
 
-KubeCoder gives a project its own development environment inside the homelab Kubernetes cluster.
+KubeCoder gives a project its own development environment inside a Kubernetes cluster.
 One environment is one pod: your repositories checked out on a durable shared home, Claude Code
 sessions running against them, the services and toolchains the project needs alongside, and — when
 you want to look over its shoulder — a VS Code window you attach to from your laptop.

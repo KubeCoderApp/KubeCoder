@@ -22,7 +22,7 @@ environment, or it runs one in none. There is no per-repository switch, and noth
 ## The address
 
 ```
-ssh ubuntu@<env-id>.home
+ssh ubuntu@<env-id>.envs.example.com
 ```
 
 That is the environment's own hostname — the same one its [file share](../using/files.md) and its
@@ -39,17 +39,17 @@ whoever deployed this KubeCoder. Nothing you write into `~/.ssh/authorized_keys`
 environment is read.
 
 **Host trust — where the deployment has a host CA.** A KubeCoder can be configured to sign each
-environment's host key into a host certificate, covering both `<env-id>.home` and `<env-id>`
-([`sshd.stepCa`](../reference/controller-yaml.md#sshd)); it is optional, and without it environments
-serve bare host keys. Whoever deployed this KubeCoder knows which it is — and so does the card,
-since an environment that *should* be certified and is not
+environment's host key into a host certificate, covering both `<env-id>.envs.example.com` and
+`<env-id>` ([`sshd.stepCa`](../reference/controller-yaml.md#sshd)); it is optional, and without it
+environments serve bare host keys. Whoever deployed this KubeCoder knows which it is — and so does
+the card, since an environment that *should* be certified and is not
 [says so as a warning](#when-you-cannot-get-in).
 
 Where there is one, a single `@cert-authority` line in your `~/.ssh/known_hosts`, naming that CA's
 public key and the host pattern it may vouch for, trusts every environment there will ever be:
 
 ```
-@cert-authority *.home ssh-ed25519 AAAA… host-ca
+@cert-authority *.envs.example.com ssh-ed25519 AAAA… host-ca
 ```
 
 No per-environment entry, no host-key prompt on an environment you have never opened, and no
@@ -66,7 +66,7 @@ user. For plain `ssh`, `sftp` and `scp`, a stanza saves you typing `ubuntu@` and
 when it is not your default identity:
 
 ```
-Host *.home
+Host *.envs.example.com
   User ubuntu
   IdentityFile ~/.ssh/id_ed25519
 ```
@@ -85,10 +85,11 @@ rather than a failure.
 Tap **Open** on the environment's card. It hands your local VS Code a Remote-SSH link and opens a
 **new** window on the environment's working directory — or, when the project root holds exactly one
 `*.code-workspace` file, that workspace file — leaving whatever you already had open where it was.
-From the editor instead of the card, *Remote-SSH: Connect to Host…* with `ubuntu@<env-id>.home`
-reaches the same place. So does [the desktop extension](../using/vscode-desktop.md), which puts two
-buttons on the environment's row: an arrow that opens it in the window you are already in, and a
-window-with-plus that opens a new one.
+From the editor instead of the card, *Remote-SSH: Connect to Host…* with
+`ubuntu@<env-id>.envs.example.com` reaches the same place. So does
+[the desktop extension](../using/vscode-desktop.md), which puts two buttons on the environment's
+row: an arrow that opens it in the window you are already in, and a window-with-plus that opens a
+new one.
 
 The first connection to an environment downloads the VS Code server into the environment's home,
 which [survives a pod restart](persistence.md), so later connections skip it. Each start keeps only
@@ -114,13 +115,13 @@ and it is put back; nothing else reinstates it.
 
 ## From a terminal, and from a file manager
 
-- **A shell.** `ssh ubuntu@<env-id>.home` lands you in the environment with its own `PATH` and its
-  own variables, so `kc` and the project's tooling are there exactly as they are in a tunnel
-  terminal.
+- **A shell.** `ssh ubuntu@<env-id>.envs.example.com` lands you in the environment with its own
+  `PATH` and its own variables, so `kc` and the project's tooling are there exactly as they are in a
+  tunnel terminal.
 - **Files.** `sftp` and `scp` work, and so does any SFTP client. For browsing `/work` in a desktop
   file manager, [the file share](../using/files.md) is the friendlier route.
-- **Port forwarding.** `ssh -L 8080:localhost:8080 ubuntu@<env-id>.home` brings a port the
-  environment listens on to your own machine, including one that is not in its
+- **Port forwarding.** `ssh -L 8080:localhost:8080 ubuntu@<env-id>.envs.example.com` brings a port
+  the environment listens on to your own machine, including one that is not in its
   [`ports:`](../reference/config-yaml.md#ports).
 - **Agent forwarding is refused.** `ssh -A` gets no agent inside the environment. The environment
   holds the credentials it is meant to hold, and your workstation's keys are not among them.

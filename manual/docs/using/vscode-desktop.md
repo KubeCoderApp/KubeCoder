@@ -21,7 +21,7 @@ yourself, on your laptop, once. The two are separate and both can be running in 
 The extension is published by your KubeCoder, not by a marketplace. Download it and install it from
 the file:
 
-1. Download <https://kubecoder.home/desktop/kubecoder-desktop.vsix>.
+1. Download <https://kubecoder.example.com/desktop/kubecoder-desktop.vsix>.
 2. In VS Code, open the Extensions view, and from its `…` menu choose **Install from VSIX…**.
 3. Pick the file you downloaded.
 
@@ -182,14 +182,15 @@ link and the code, and the page opened for you. It is one login for the whole fl
 environment.
 
 **On Windows, Open Files over SMB checks the share before it opens anything.** The press checks
-that `\\<env-id>.home\work` can be reached first, and hands the share to the file manager only once
-that check has answered. Where it cannot be reached, nothing opens. What you get instead is a
-warning naming the path — that it could not be reached, or that there was no answer within sixty
-seconds — and then *Open Explorer and paste the path into its address bar.* A **Copy path** button
-on that warning puts the path on your clipboard, so it never has to be retyped. A check still
-going after two seconds raises a *KubeCoder: connecting to `\\<env-id>.home\work`* notification you
-can cancel; cancelling ends the press with a warning saying the share was still connecting, carrying
-that same instruction and button, and nothing opens even if the share answers a moment later.
+that `\\<env-id>.envs.example.com\work` can be reached first, and hands the share to the file
+manager only once that check has answered. Where it cannot be reached, nothing opens. What you get
+instead is a warning naming the path — that it could not be reached, or that there was no answer
+within sixty seconds — and then *Open Explorer and paste the path into its address bar.* A
+**Copy path** button on that warning puts the path on your clipboard, so it never has to be retyped.
+A check still going after two seconds raises a *KubeCoder: connecting to
+`\\<env-id>.envs.example.com\work`* notification you can cancel; cancelling ends the press with a
+warning saying the share was still connecting, carrying that same instruction and button, and
+nothing opens even if the share answers a moment later.
 Pasting the path into Explorer yourself is the ordinary route to the share — see
 [reaching an environment's files](files.md). On Linux the share goes straight to the file manager,
 with no check in front of it.
@@ -397,9 +398,9 @@ planned. Use a second VS Code window with a different setting scope if you need 
   Session and Open Files over SMB all need a running environment; and the right-click menu carries
   only the verbs that environment's status allows.
 - **Open Files over SMB opened nothing, and warned about the path instead.** On Windows the
-  extension checks that `\\<env-id>.home\work` can be reached before opening it, and opens nothing
-  when it cannot — the machine cannot reach the share, or you cancelled the wait. Take the path off
-  the message with **Copy path** and paste it into Explorer's address bar yourself;
+  extension checks that `\\<env-id>.envs.example.com\work` can be reached before opening it, and
+  opens nothing when it cannot — the machine cannot reach the share, or you cancelled the wait. Take
+  the path off the message with **Copy path** and paste it into Explorer's address bar yourself;
   [reaching an environment's files](files.md) has the address and the credentials the share asks
   for.
 - **A session row has no attach arrow.** It attaches only sessions of the environment this window is

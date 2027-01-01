@@ -151,7 +151,7 @@ imageBuilder: true
 # already declare some; a name you declare here wins over the profile's value.
 env:
   - name: KEYCLOAK_REALM
-    value: kensho-dev
+    value: acme-dev
 
 # Environment variables projected from the deployment's secret catalog: ENV_VAR: <catalog key>.
 # `kc catalog` lists the catalog's key names, marking any every environment already gets.
@@ -184,10 +184,10 @@ ports:
   - name: web
     port: 3000
     type: http
-    sslOffload: true        # https://web.<env-id>.home, TLS terminated at the edge
+    sslOffload: true        # https://web.<env-id>.envs.example.com, TLS terminated at the edge
   - name: api
     port: 8080
-    type: http              # http://<env-id>.home:8080
+    type: http              # http://<env-id>.envs.example.com:8080
 
 # Extra directories in the environment's home that survive a pod restart, on top of the
 # built-in ones and your profile's. One direct child of the home directory per entry.
@@ -608,9 +608,9 @@ imageBuilder: true
 ```
 
 ```sh
-kaniko --destination registry:5000/my-app:dev   # build and push
-kaniko --no-push                                # build only, to prove the Dockerfile
-kaniko -h                                       # the flags it owns, and the ones it refuses
+kaniko --destination registry.example.com:5000/my-app:dev   # build and push
+kaniko --no-push                      # build only, to prove the Dockerfile
+kaniko -h                             # the flags it owns, and the ones it refuses
 ```
 
 The build context defaults to your current directory and the dockerfile to `Dockerfile` inside it;
@@ -671,7 +671,7 @@ sidecar you reach with [`kc cexec`](cli/kc-cexec.md) — with one caveat about *
 ```yaml
 env:
   - name: KEYCLOAK_REALM      # the variable name your code reads
-    value: kensho-dev         # the value, written here in plain text
+    value: acme-dev           # the value, written here in plain text
 ```
 
 **Your deployment may already declare some.** An environment profile can carry a setup-wide `env`
@@ -908,11 +908,12 @@ via `services[].expose`). Each entry:
 
 How the port is reached:
 
-- plain `http` → `http://<env-id>.home:<port>`
-- `https` (your app serves its own TLS) → `https://<env-id>.home:<port>`
-- `http` + `sslOffload: true` → **`https://<name>.<env-id>.home`**, no port number: the platform
-  terminates TLS for that hostname and forwards plain HTTP to your app, which needs no certificate
-- `tcp` / `udp` / `tcp/udp` → reachable on `<env-id>.home:<port>`, but not a URL
+- plain `http` → `http://<env-id>.envs.example.com:<port>`
+- `https` (your app serves its own TLS) → `https://<env-id>.envs.example.com:<port>`
+- `http` + `sslOffload: true` → **`https://<name>.<env-id>.envs.example.com`**, no port number: the
+  platform terminates TLS for that hostname and forwards plain HTTP to your app, which needs no
+  certificate
+- `tcp` / `udp` / `tcp/udp` → reachable on `<env-id>.envs.example.com:<port>`, but not a URL
 
 The port **number** must be between **1 and 65535**. And no two ports may resolve to the **same
 Service port** — the same number *and* an overlapping transport. `tcp/udp` counts as both TCP and

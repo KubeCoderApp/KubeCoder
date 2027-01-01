@@ -100,7 +100,7 @@ open the chat — until then the chat shows the bot's description, which says wh
 do. The bar arrives on a welcome message, sent silently, with Home below it:
 
 > I can help you create and manage your KubeCoder environments. If you're new to KubeCoder, please
-> see the manual (https://kubecoder.home/help/).
+> see the manual (https://kubecoder.example.com/help/).
 >
 > You can use the bar below to get around.
 
@@ -220,7 +220,7 @@ The card is the environment's home screen:
   carrying a warning swaps the green tick at the top of the card for that same ⚠️, so the header
   cannot read healthy while the body says otherwise;
 - on a running environment, the exposed **port links** (tap to open); and, where this KubeCoder
-  serves the file share at all, a `Files (SMB):` line carrying `\\<env-id>.home\work`, for
+  serves the file share at all, a `Files (SMB):` line carrying `\\<env-id>.envs.example.com\work`, for
   [mounting its `/work` from your desktop](files.md);
 - when a build failed, which setup step failed and the tail of its output, and (where KubeCoder
   offers one) an **Open in Headlamp** link to the pod's logs.

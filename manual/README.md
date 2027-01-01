@@ -31,10 +31,14 @@ markdown inlined).
 The absolute URLs a build mints — each page's `<link rel="canonical">`, `sitemap.xml` and its
 `.gz` twin, and the page entries in those two files — come from `site_url`, which `mkdocs.yml` reads
 from the `KUBECODER_MANUAL_URL` environment variable and `manual/Dockerfile` feeds from its
-`MANUAL_URL` build arg. Both fall back to `https://kubecoder.home/help/`, and nothing overrides
-them: that origin is a **sentinel** the image rewrites to the serving instance's own before nginx
-starts, so a local build carries it and no served copy does
+`MANUAL_URL` build arg. Both fall back to `https://kubecoder.example.com/help/`, and nothing
+overrides them: that origin is a placeholder, and so is `envs.example.com`, the DNS suffix a page
+writes an environment's address with. The image rewrites both to the serving instance's own before
+nginx starts, so a local build carries them and no served copy does
 ([../docs/conventions/operator-manual.md](../docs/conventions/operator-manual.md)).
+
+**Every other name on a page is made up and must contain neither placeholder**: the rewrite replaces
+text, so a sample host such as `registry.envs.example.com` would be served half rewritten.
 
 ## Preview it
 
