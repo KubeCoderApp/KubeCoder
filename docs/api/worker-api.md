@@ -1042,7 +1042,7 @@ env.json `kubeconfigs` entries above are what the worker lists in CLAUDE.md.
   (D242), not a per-env credential, and it is never written into any file the pod carries: the
   worker's MCP registration references the variable, not its value.
 - `KUBECODER_ENVIRONMENT_ID` (the env-id, set on every env pod so an in-env agent can introspect
-  which environment it is — #53 / D085; single `KUBECODER_` prefix per D106),
+  which environment it is — D085; single `KUBECODER_` prefix per D106),
   `KUBECODER_CONTROL_PORT`.
 - `KUBECODER_ENVIRONMENT_NAME` — the env's **display name** (D112/D113), the startup seed for
   `/run/kubecoder/env-name`. **Omitted entirely when no name is set** (never an empty string) — its

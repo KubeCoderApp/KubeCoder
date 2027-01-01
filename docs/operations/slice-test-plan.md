@@ -135,13 +135,12 @@ slice's live evidence is durable proof later slices cite, not a transient doc.
 
 Your dispatch states the generation bar for this pass. Route every finding through it:
 
-- **Clears the bar** (the first pass absorbs small in-scope touch-ups; later passes blocking
-  breakage only) → append a phase to the slice's `plan.md` (`### P<id> — <title>` heading +
+- **Clears the bar** → append a phase to the slice's `plan.md` (`### P<id> — <title>` heading +
   `Target:` line, placed in document order) describing the outcome needed — evidence in, fix
   design out. Report `findings`; the loop re-enters, executes the appended phases, and re-runs
   this plan as the next round.
-- **Below the bar** (minor, cosmetic, out of scope) → one line in your verdict's `cards` list;
-  the close-out files it on the issue tracker.
+- **Below the bar** (minor, cosmetic, out of scope) → an entry in the slice's close-out report,
+  through the tool your dispatch names.
 - **Never fix product code in this phase** — with the one exception your dispatch's bar
   states: mechanical residue (comment or formatting fixes with no behaviour change, in files
   the slice's diff already touched) is fixed and committed on the spot, never carded. Never
