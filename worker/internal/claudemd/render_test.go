@@ -481,6 +481,16 @@ func TestWaitingOnWork(t *testing.T) {
 		if !strings.Contains(out, "pgrep -f") {
 			t.Errorf("pgrep self-match warning missing (ctx %+v)", ctx)
 		}
+		// Its killing twin: the match reaches every session's Bash calls, and the pid is the way out.
+		for _, want := range []string{
+			"`pkill -f` also kills every Bash call whose command line holds the pattern",
+			"those of other sessions in the pod",
+			"by the pid you saved when you started it, or with `timeout(1)`",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("pkill warning missing %q (ctx %+v)", want, ctx)
+			}
+		}
 		// The reminder Claude Code adds after a slow command, quoted so a session knows it: it
 		// shortens no wait and changes no test run.
 		for _, want := range []string{

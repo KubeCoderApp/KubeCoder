@@ -151,7 +151,10 @@ unprompted behaviour on the same footing, in the environments that render it):
   pid — and is what keeps the ban from being improvised around: a prohibition with no legitimate wait
   beside it is how the `pgrep -f` self-match spin got written. The first is a **category** rather
   than a command name — which waiters an environment has is its own configuration — while `kill -0`
-  needs nothing and is true everywhere. The fourth paragraph answers the reminder Claude Code adds
+  needs nothing and is true everywhere. It closes on `pkill -f`, whose match does harm outside the
+  session too: Claude Code's wrapper around a Bash command holds the command's text, and the pod's
+  containers share one process namespace, so one session's `pkill -f 'while :; do'` also ended the
+  command another session was waiting with. The fourth paragraph answers the reminder Claude Code adds
   after a slow command, and quotes it so a session knows which one is meant. The reminder asks for
   slow commands to finish sooner and for test suites to be split and run at the same time. Sessions
   that took it to be about a wait on a run loop or a lock cut that wait from most of an hour to ten
