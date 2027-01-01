@@ -356,9 +356,11 @@ def assert_no_watch_thread_leaked(
     canonical leak (``stop()`` without a join) sits in ``watch.py``'s retry backoff and replays
     ``on_change`` when it expires, so a window of any width lets a test whose body ran that long
     hand its live threads to the next test and pass."""
-    leaked = live_watch_threads() - before
-    for thread in leaked.intersection(doomed):
+    # Every doomed thread, not only the listed ones: a thread leaves ``threading.enumerate()``
+    # just before ``is_alive()`` turns false.
+    for thread in doomed:
         thread.join(timeout=WATCH_THREAD_JOIN_SECONDS)
+    leaked = live_watch_threads() - before
     alive = sorted(t.name for t in leaked if t.is_alive())
     assert not alive, (
         f"watch thread(s) {', '.join(alive)} outlived this test — wrap the WatchLoop.start() in "
