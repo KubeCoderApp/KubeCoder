@@ -32,7 +32,7 @@ WATCH_REQUEST_TIMEOUT_SECONDS = WATCH_TIMEOUT_SECONDS + 30
 # this long without an event/resync — well past one server timeout window (CT-02/CT-04).
 STALENESS_DEADLINE_SECONDS = 2 * WATCH_TIMEOUT_SECONDS
 # Non-zero exit code the crash-only watchdog uses so the kubelet restarts the pod with a
-# fresh watch (matches the DockerImages reference; D-B).
+# fresh watch.
 CRASH_EXIT_CODE = 99
 # How often the watchdog re-checks freshness.
 WATCHDOG_TICK_SECONDS = 5.0

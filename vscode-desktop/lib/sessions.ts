@@ -60,7 +60,7 @@ export function sessionRowId(envId: string, name: string): string {
 }
 
 // Render a recorded absolute cwd in the operator-facing relative-under-`/work` form (D087):
-// `/work/DesignAssistant` → `DesignAssistant`, `/work/a/b` → `a/b`; `/work` itself, a bare
+// `/work/Widgets` → `Widgets`, `/work/a/b` → `a/b`; `/work` itself, a bare
 // `/work/` and any non-`/work` path render verbatim. The trailing slash on the prefix is
 // load-bearing — it is what keeps `/workshop` from reading as a child of `/work`. Display-only:
 // nothing here is stored, matched or sent. Mirrors the worker's `workpath.Display` and the bot's

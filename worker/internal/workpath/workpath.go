@@ -11,8 +11,8 @@ import "strings"
 const workPrefix = "/work/"
 
 // Display renders an absolute cwd in the operator-facing relative-under-/work form (D087): a cwd
-// beginning with the literal prefix "/work/" shows the segment after it (/work/DesignAssistant ->
-// DesignAssistant, /work/a/b -> a/b); /work itself and any non-/work cwd (/home/me, /tmp/x,
+// beginning with the literal prefix "/work/" shows the segment after it (/work/Widgets ->
+// Widgets, /work/a/b -> a/b); /work itself and any non-/work cwd (/home/me, /tmp/x,
 // /workshop) render absolute verbatim.
 //
 // This render is NOT presentation-only. Its output IS the launch-cwd candidate list (internal/cwds

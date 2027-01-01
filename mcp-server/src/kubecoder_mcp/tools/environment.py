@@ -39,7 +39,7 @@ Env = Annotated[
     str,
     Field(
         description="The environment id the operation targets (e.g. the "
-        "controller-minted `pvginkel-designassistant-a3efb1`)."
+        "controller-minted `acme-widgets-a3efb1`)."
     ),
 ]
 

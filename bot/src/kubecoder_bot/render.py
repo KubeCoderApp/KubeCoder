@@ -1634,7 +1634,7 @@ def _relative_age(then: datetime, now: datetime) -> str:
 def _display_cwd(cwd: str) -> str:
     """Render a recorded absolute cwd in the operator-facing relative-under-``/work`` form (D087):
     a cwd beginning with the literal prefix ``/work/`` shows the segment after it
-    (``/work/DesignAssistant`` → ``DesignAssistant``, ``/work/a/b`` → ``a/b``); ``/work`` itself
+    (``/work/Widgets`` → ``Widgets``, ``/work/a/b`` → ``a/b``); ``/work`` itself
     and any non-``/work`` cwd (``/home/me``, ``/tmp/x``, the non-match ``/workshop``) render the
     absolute path verbatim. The trailing slash on the prefix is load-bearing — it keeps ``/work``
     and ``/workshop`` from being mistaken for children of ``/work``. Display-only: the bot never

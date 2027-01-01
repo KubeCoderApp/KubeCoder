@@ -81,7 +81,7 @@ def cause_text(exc: BaseException) -> str:
     one readable sentence's worth, whatever was raised.
 
     Three classes, and only two contribute the exception's own words. A :class:`ProblemException`
-    stringifies to its title (*"node srvk8s4 is at its environment limit"*) — prose this controller
+    stringifies to its title (*"node node-1 is at its environment limit"*) — prose this controller
     wrote for the operator, and exactly what a start-refused message exists to embed. A
     ``kubernetes`` ``ApiException`` — what a failed pod delete raises — is reduced to the parts that
     identify the failure, **status, reason and the ``Status`` body's ``message``**: its ``__str__``

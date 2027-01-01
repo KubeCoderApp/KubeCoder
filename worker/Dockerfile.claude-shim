@@ -2,9 +2,9 @@
 # /bin/claude — and stands in for the real Claude Code install in the k3s CI gate's environments,
 # where `images.localHome` mounts it as a read-only Kubernetes ImageVolume.
 #
-# The image ROOT *is* the home directory's `.local` (mirroring
-# DockerImages/kube-coder-dev-local-home, whose root is /home/ubuntu/.local), so the binary here
-# reaches a pod as ~/.local/bin/claude — the path the dev container already has on PATH.
+# The image ROOT *is* the home directory's `.local`, as it is of every image `images.localHome`
+# names, so the binary here reaches a pod as ~/.local/bin/claude — the path the dev container
+# already has on PATH.
 #
 # Because it is mounted, never executed as a container, it needs no OS userland, no ENTRYPOINT, and
 # no EXPOSE.

@@ -2,11 +2,10 @@
 
 KubeCoder is three apps with two wire contracts between them. This directory is the
 **complete, authoritative description** of those contracts — Markdown reference docs, not an
-OpenAPI document ([D006](../../../KubeCoderSpecs/decisions.md#d006)). All orchestration goes through the controller
-API boundary ([D043](../../../KubeCoderSpecs/decisions.md#d043)).
+OpenAPI document (D006). All orchestration goes through the controller API boundary (D043).
 
 There are exactly **two surfaces**, separated by direction and trust boundary
-([D007](../../../KubeCoderSpecs/decisions.md#d007)):
+(D007):
 
 | # | Surface | Direction | Producer → Consumer | Doc |
 |---|---|---|---|---|
@@ -17,7 +16,7 @@ The numbers are stable anchors, so ② is a gap rather than a renumbering: the c
 callback surface it named is gone, and what replaced it — a fleet-wide stream the client
 subscribes to — is part of surface ①. Nothing is pushed north; every northbound connection is
 dialled by the client that reads it. There is deliberately **no worker→controller surface**
-([D002](../../../KubeCoderSpecs/decisions.md#d002)).
+(D002).
 
 ## Contract style
 
@@ -49,18 +48,16 @@ and review agents — verify against code and tests anyway; narrative depth has 
 ```
 
 - **bot** — a menu adapter; touches no Kubernetes and no OpenBao
-  ([D040](../../../KubeCoderSpecs/decisions.md#d040)). Surface ① is its whole world: the calls it makes and the fleet
-  stream it subscribes to run over that one surface, and its only inbound HTTP is its health
-  probes.
+  (D040). Surface ① is its whole world: the calls it makes and the fleet stream it subscribes to run
+  over that one surface, and its only inbound HTTP is its health probes.
 - **controller** — owns all orchestration: serves ①, drives the worker over ③, clones the
-  repos ([D045](../../../KubeCoderSpecs/decisions.md#d045)), and mounts the ZFS share every env pod shares as one
-  durable home `/home/<user>` ([D061](../../../KubeCoderSpecs/decisions.md#d061)). Env/pod state comes from its **k8s
-  watch** plus ③ — never a worker callback.
+  repos (D045), and mounts the ZFS share every env pod shares as one durable home `/home/<user>`
+  (D061). Env/pod state comes from its **k8s watch** plus ③ — never a worker callback.
 - **worker** — serves ③ for on-request, in-pod actions; reads its per-env configuration from a
-  mounted ConfigMap + env it does not fetch ([D003](../../../KubeCoderSpecs/decisions.md#d003)). Its scope is set up,
-  launch and resume Claude sessions, and run the tunnel ([D033](../../../KubeCoderSpecs/decisions.md#d033)). Service
-  sidecars are native containers with their own readiness — the worker does not resurface them. It
-  also supervises the env's `sshd`, whose host identity the controller pushes over ③.
+  mounted ConfigMap + env it does not fetch (D003). Its scope is set up, launch and resume Claude
+  sessions, and run the tunnel (D033). Service sidecars are native containers with their own
+  readiness — the worker does not resurface them. It also supervises the env's `sshd`, whose host
+  identity the controller pushes over ③.
 
 ## Cross-cutting conventions (all REST surfaces)
 
@@ -69,7 +66,7 @@ and review agents — verify against code and tests anyway; narrative depth has 
 - **No versioning, no `/v1` prefix.** Paths are bare (`/environments`,
   `/capabilities/code-tunnel`). These APIs are internal to the pod network,
   deployed as a set, and freely breaking — a controller/worker skew is resolved by
-  restarting the pod on the new image ([D026](../../../KubeCoderSpecs/decisions.md#d026)).
+  restarting the pod on the new image (D026).
 - Times are RFC 3339 UTC (`2026-06-16T18:30:00Z`). Memory/CPU are Kubernetes
   quantity strings (`"8Gi"`).
 
@@ -77,14 +74,14 @@ and review agents — verify against code and tests anyway; narrative depth has 
 Each hop carries a bearer token; tokens are **not** shared across hops — and no two **named
 clients** share one either, each holding its own opaque credential. Hop ①'s other token names an
 *env*, not a client, so every in-pod client of that env presents the same one
-([D101](../../../KubeCoderSpecs/decisions.md#d101)).
+(D101).
 
 | Hop | Token | Source |
 |---|---|---|
 | named client → controller (①) | that client's own **opaque** credential | one ESO leaf via the chart for the static clients; minted by the controller and held hashed on its share for the rest ([`controller-api.md`](controller-api.md)) |
-| in-pod client → controller (①) | **per-env** self-action token | controller-generated per env, in the env Secret ([D102](../../../KubeCoderSpecs/decisions.md#d102)) |
-| controller → worker (③) | **per-env** control token | controller-generated per env, in the env Secret ([D004](../../../KubeCoderSpecs/decisions.md#d004)) |
-| operator → bot | n/a | Telegram user-id allowlist ([D040](../../../KubeCoderSpecs/decisions.md#d040)) |
+| in-pod client → controller (①) | **per-env** self-action token | controller-generated per env, in the env Secret (D102) |
+| controller → worker (③) | **per-env** control token | controller-generated per env, in the env Secret (D004) |
+| operator → bot | n/a | Telegram user-id allowlist (D040) |
 
 `Authorization: Bearer <token>`. Absent, unparseable or unrecognized → `401`
 (`type: unauthenticated`) — a token minted for another hop is simply unrecognized here, so it is a
@@ -92,7 +89,7 @@ clients** share one either, each holding its own opaque credential. Hop ①'s ot
 recognize being used outside what it authorizes (surface ①'s per-env self-action principal — see
 [`controller-api.md`](controller-api.md)). The controller has **no** OpenBao
 identity of its own — the secret *catalog* is materialised by ESO and projected
-into env pods by reference ([D031](../../../KubeCoderSpecs/decisions.md#d031)).
+into env pods by reference (D031).
 
 ### Errors — RFC 9457 problem+json
 Every non-2xx a surface **raises** carries `Content-Type: application/problem+json`:
@@ -100,9 +97,9 @@ Every non-2xx a surface **raises** carries `Content-Type: application/problem+js
 ```json
 {
   "type": "admission-blocked",
-  "title": "node srvk8s4 is at its environment limit",
+  "title": "node node-1 is at its environment limit",
   "status": 409,
-  "node": "srvk8s4", "runningEnvironments": 5, "maxEnvironments": 5,
+  "node": "node-1", "runningEnvironments": 5, "maxEnvironments": 5,
   "overflowEnvironments": 0, "overflowSlots": 1, "exemptEnvironments": 0
 }
 ```
@@ -140,13 +137,13 @@ immediately, unless the call carries a `wait`, which holds it until the environm
 budget runs out ([controller-api.md](controller-api.md#the-wait-query--holding-a-call-until-the-environment-is-there));
 the terminal outcome arrives as a state frame on surface ①'s fleet stream, and is always observable
 by polling. The one synchronous refusal is the admission gate (`409`,
-[D023](../../../KubeCoderSpecs/decisions.md#d023)).
+D023).
 
 ### Listing
 List endpoints return `{ "items": [ … ] }` — except `GET /environments`, whose envelope carries a
 second key naming the envs it could not project ([`controller-api.md`](controller-api.md)). Env
 counts are small; `/repos` is large (~350) and **not cached** — fetched per request, paginated +
-sorted ([D047](../../../KubeCoderSpecs/decisions.md#d047)).
+sorted (D047).
 
 ### Health
 Every service exposes `GET /healthz` (liveness) and `GET /readyz` (readiness),
@@ -155,7 +152,6 @@ unauthenticated, used by Kubernetes probes.
 ## The internal input contract (controller → worker, non-HTTP)
 Beyond surface ③, the controller drives the worker declaratively through a per-env
 **ConfigMap** + pod-spec **env** (with secret env vars projected by `secretKeyRef`
-from the ESO catalog Secret, [D031](../../../KubeCoderSpecs/decisions.md#d031)) and a per-env **Secret**
-holding the control token, the self-action token and the controller's own checksum key, which no
-container receives. That contract is documented with the worker API in
-[`worker-api.md`](worker-api.md#worker-input-contract-mounted).
+from the ESO catalog Secret, D031) and a per-env **Secret** holding the control token, the
+self-action token and the controller's own checksum key, which no container receives. That contract
+is documented with the worker API in [`worker-api.md`](worker-api.md#worker-input-contract-mounted).

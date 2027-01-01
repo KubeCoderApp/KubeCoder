@@ -1,13 +1,13 @@
 # Surface ① — Controller REST API (north, inbound)
 
 **Producer:** controller. **Consumer:** the Telegram bot and the MCP adapter
-([D151](../../../KubeCoderSpecs/decisions.md#d151)), plus the in-pod clients that call for their own environment under
-the per-env self-action principal below ([D101](../../../KubeCoderSpecs/decisions.md#d101)). Everything the operator can
-do is a call here ([D043](../../../KubeCoderSpecs/decisions.md#d043)). Cross-cutting conventions (no versioning,
-problem+json, idempotency, async-with-events) are in [`README.md`](README.md); base URL is the
-controller Service, e.g. `http://kubecoder-controller-prd:8080`.
+(D151), plus the in-pod clients that call for their own environment under the per-env self-action
+principal below (D101). Everything the operator can do is a call here (D043). Cross-cutting
+conventions (no versioning, problem+json, idempotency, async-with-events) are in
+[`README.md`](README.md); base URL is the controller Service, e.g.
+`http://kubecoder-controller-prd:8080`.
 
-### Authentication — named client principals + per-env self-action principal ([D102](../../../KubeCoderSpecs/decisions.md#d102), [D224](../../../KubeCoderSpecs/decisions.md#d224))
+### Authentication — named client principals + per-env self-action principal (D102, D224)
 
 Every route requires `Authorization: Bearer <token>` **except** the **eight open routes** — the two
 health probes, the three browser-followed redirects (`GET .../tunnel/open`, `GET .../ssh/open`,
@@ -66,18 +66,18 @@ in [`README.md`](README.md) holds.
 
 The central object. One per running/stopped dev environment. The controller
 reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no database
-([D019](../../../KubeCoderSpecs/decisions.md#d019)).
+(D019).
 
 ```jsonc
 {
-  "envId": "pvginkel-designassistant-a3efb1",  // <slug>-<6 hex>; slug = lower(namespace-project) (D027)
+  "envId": "acme-widgets-a3efb1",              // <slug>-<6 hex>; slug = lower(namespace-project) (D027)
   "name": null,                                // optional display name (D112); null when unset → callers fall back to envId. Given at create, set/cleared via POST .../rename
   "managedBy": "pilot",                        // the client that manages the env, set once at create; ALWAYS PRESENT, null when no client does. See below
-  "repo": "pvginkel/DesignAssistant",          // the repo the manifest came from (the create reference)
+  "repo": "acme/Widgets",                      // the repo the manifest came from (the create reference)
   "ref": "develop",                            // branch from the manifest (D027) — NOT a create input
   "repos": [                                   // every repo the env declares, the primary FIRST — see "Declared repos" below. ALWAYS PRESENT, in every status
-    { "url": "https://github.com/pvginkel/DesignAssistant.git", "dir": "/work/DesignAssistant", "shared": false, "ref": "develop" },
-    { "url": "https://github.com/netide/Thing.git", "dir": "/work/libs/thing", "shared": true, "ref": null }
+    { "url": "https://github.com/acme/Widgets.git", "dir": "/work/Widgets", "shared": false, "ref": "develop" },
+    { "url": "https://github.com/jdoe/Thing.git", "dir": "/work/libs/thing", "shared": true, "ref": null }
   ],
   "profile": "claude-dev",                     // the profile the env is COMPOSED on, re-derived from the on-disk manifest: its `profile` when the catalog holds that name, else the deployment default. That fallback is the projection's alone — composition never substitutes a profile, it refuses one the catalog does not hold
   "status": "running",                         // see state machine
@@ -87,7 +87,7 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
   "pod": {                                     // null iff no live pod — a stopped env; a deleting one keeps it until the pod is gone
     "phase": "Running",                        // mirrors k8s pod phase
     "ready": true,                             // k8s pod Ready = AND of all containers (worker + sidecars)
-    "nodeName": "srvk8s4",
+    "nodeName": "node-1",
     "startedAt": "2026-06-16T18:25:10Z",
     "restartCount": 0,                         // a plain count of involuntary restarts
     "restartReason": null,                     // the WHY of the last involuntary restart — the raw k8s token (OOMKilled/Error/CrashLoopBackOff/Evicted); null on a clean pod. A pod FACT beside the count, not an advisory: D165 binds the advisory surface to `issues`
@@ -122,12 +122,12 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
                                                // mirroring `controllerConfig.codeTunnel.enabled` — see the note below
                     "autoStart": false,        // that same block's `autoStart`, not a per-repo or per-profile setting
                     "state": "active",
-                    "url": "https://kubecoder.home/environments/pvginkel-designassistant-a3efb1/tunnel/open" },
+                    "url": "https://kubecoder.example.com/environments/acme-widgets-a3efb1/tunnel/open" },
     "editor":     { "state": "running",        // none | starting | running | failed — VS Code's web server behind the
                                                // worker's gate, in EVERY env with no switch — see the note below
                     "address": "10.42.3.17:44558",  // the pod's IP and the gate's port; present iff `running`, else null
-                    "basePath": "/code/pvginkel-designassistant-a3efb1",  // on every read, a stopped env's included
-                    "opens": "/work/DesignAssistant/DesignAssistant.code-workspace" },  // present iff `running`, else null
+                    "basePath": "/code/acme-widgets-a3efb1",  // on every read, a stopped env's included
+                    "opens": "/work/Widgets/Widgets.code-workspace" },  // present iff `running`, else null
     "fleetAdmin": { "enabled": false },        // may the Claude in this env act on the WHOLE fleet, through KubeCoder's
                                                // own north MCP adapter? RESOLVED, not the repository's ask — see the note below
     "github":     { "level": "rw" },           // none | rw
@@ -139,7 +139,7 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
     "sshd":       { "enabled": true,           // is an unprivileged sshd composed into env pods? DEPLOYMENT-WIDE like
                                                // samba, mirroring `controllerConfig.sshd.enabled` — see the note below
                     "state": "running",        // disabled | awaiting-identity | starting | running | failed
-                    "url": "https://kubecoder.home/environments/pvginkel-designassistant-a3efb1/ssh/open" }
+                    "url": "https://kubecoder.example.com/environments/acme-widgets-a3efb1/ssh/open" }
   },
 
   "services": [                                // native sidecars composed from controller-owned YAML (D029); re-derived from the on-disk manifest, then filtered to what the live POD holds — an entry the pod does not hold, or one naming no catalog service (pod or not), is absent here, not listed as failed
@@ -152,28 +152,28 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
       } },
     { "name": "minio", "state": "ready",
       "exposedPorts": [ { "port": 9000, "type": "http",
-                          "url": "http://pvginkel-designassistant-a3efb1.home:9000" } ],
+                          "url": "http://acme-widgets-a3efb1.envs.example.com:9000" } ],
       "lastTermination": null }
   ],
 
   "ports": [                                   // application ports the repo exposes
     { "name": "web", "port": 5000, "type": "http",   // type ∈ http | https | tcp | udp | tcp/udp (D084); only http/https carry a url, the L4 types are addressed as host:port
-      "url": "http://pvginkel-designassistant-a3efb1.home:5000" }
+      "url": "http://acme-widgets-a3efb1.envs.example.com:5000" }
   ],
 
   "endpoints": {
-    "dnsName": "pvginkel-designassistant-a3efb1.home",
-    "loadBalancerIP": "10.2.1.37"              // held for the env's lifetime, even stopped
+    "dnsName": "acme-widgets-a3efb1.envs.example.com",
+    "loadBalancerIP": "192.0.2.37"             // held for the env's lifetime, even stopped
   },
 
-  "logsUrl": "https://kubecoder.home/logs/pvginkel-designassistant-a3efb1",
+  "logsUrl": "https://kubecoder.example.com/logs/acme-widgets-a3efb1",
                                                // the controller's OWN short redirect to the env pod's Headlamp
                                                // container logs (D171); DERIVED (externalBaseUrl + our route),
                                                // never configured on a consumer. null iff controllerConfig
                                                // .headlampLogsUrl is unset. NOT gated on status — see below.
 
   "memoryLimit": "8Gi",                        // read from the composed profile's main-container YAML (D030), so it follows the `profile` field above, its fallback included
-  "storage": { "envFolder": "/zpool-dev/pvginkel-designassistant/envs/a3efb1" },  // <zfsHostPath>/<slug>/envs/<hash>
+  "storage": { "envFolder": "/tank/acme-widgets/envs/a3efb1" },  // <zfsHostPath>/<slug>/envs/<hash>
 
   "createdAt": "2026-06-16T18:24:55Z",
   "updatedAt": "2026-06-16T18:25:40Z",
@@ -182,8 +182,8 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
 ```
 
 The env **is** its manifest repo, so there is no `project` object — the other repos come from the
-manifest ([D027](../../../KubeCoderSpecs/decisions.md#d027)) — and no `capabilities.secrets`, because secrets are env
-vars the manifest names ([D031](../../../KubeCoderSpecs/decisions.md#d031)).
+manifest (D027) — and no `capabilities.secrets`, because secrets are env vars the manifest names
+(D031).
 
 **Declared repos (`repos`):** one `{url, dir, shared, ref}` entry per repo the environment
 declares. The primary repo comes **first**: `url` is the one the controller clones it from, on the
@@ -195,34 +195,32 @@ never the manifest's relative `path`. The list is present in **every** status an
 off the on-disk manifest on every read, so an extra added to `config.yaml` is listed before the
 restart that clones it, and after an edit the list can run ahead of the running pod. An env with no
 readable manifest — `recovery` mode, no `config.yaml`
-([D060](../../../KubeCoderSpecs/decisions.md#d060)), or an invalid one — lists its primary repo
-alone, with `ref: null`.
+(D060), or an invalid one — lists its primary repo alone, with `ref: null`.
 
-**Environment `mode` ([D205](../../../KubeCoderSpecs/decisions.md#d205)):** every environment declares one of two
-modes, and the pair is closed — a third is a decision, not an omission. `recovery` is what a config
-fault costs: the pod is a **constant** floor (the dev container from deployment values, the env's
-own dataset, its tokens and the worker daemon — no services, tools, ports, overlays or shared
-repos, and `github: none`), so a broken `.kubecoder/config.yaml` never costs a working pod
-and never leaves an env without one. The mode is **durable state written only by bring-up**, from
-that attempt's own outcome, so it survives a stop and every op transition and a stopped env in
-`recovery` is still in `recovery`; a bring-up that composes the env's own manifest successfully is
-the only way out. Consumers key their banners off this field and never off issue prose. *Live
-migration:* none is performed and none is owed — an environment whose `metadata.json` predates the
-field reads as `normal`, which is what it was, and the first metadata write after the deploy
-rewrites the record with the field present.
+**Environment `mode` (D205):** every environment declares one of two modes, and the pair is closed —
+a third is a decision, not an omission. `recovery` is what a config fault costs: the pod is a **constant**
+floor (the dev container from deployment values, the env's own dataset, its tokens and the worker
+daemon — no services, tools, ports, overlays or shared repos, and `github: none`), so a broken
+`.kubecoder/config.yaml` never costs a working pod and never leaves an env without one. The mode is **durable
+state written only by bring-up**, from that attempt's own outcome, so it survives a stop and every
+op transition and a stopped env in `recovery` is still in `recovery`; a bring-up that composes the
+env's own manifest successfully is the only way out. Consumers key their banners off this field and
+never off issue prose. *Live migration:* none is performed and none is owed — an environment whose
+`metadata.json` predates the field reads as `normal`, which is what it was, and the first metadata
+write after the deploy rewrites the record with the field present.
 
-**Port `type` ([D084](../../../KubeCoderSpecs/decisions.md#d084)):** the enum on `ports[].type` and
-`services[].exposedPorts[].type` is `http | https | tcp | udp | tcp/udp`. `http`/`https` carry an
-application `url` (`http(s)://dns:port`); `tcp`, `udp` and `tcp/udp` carry `url: null` and are
-addressed as a bare `host:port`. The composed env LoadBalancer Service derives its k8s ports from
-the type: `http`/`https`/`tcp` → one port, protocol `TCP`; `udp` → one port, protocol `UDP`;
-`tcp/udp` → **two** entries on the same port number (`TCP` then `UDP`). That Service also sets
-`externalTrafficPolicy: Local`, which preserves the client source IP.
+**Port `type` (D084):** the enum on `ports[].type` and `services[].exposedPorts[].type` is `http |
+https | tcp | udp | tcp/udp`. `http`/`https` carry an application `url` (`http(s)://dns:port`);
+`tcp`, `udp` and `tcp/udp` carry `url: null` and are addressed as a bare `host:port`. The composed
+env LoadBalancer Service derives its k8s ports from the type: `http`/`https`/`tcp` → one port,
+protocol `TCP`; `udp` → one port, protocol `UDP`; `tcp/udp` → **two** entries on the same port
+number (`TCP` then `UDP`). That Service also sets `externalTrafficPolicy: Local`, which preserves
+the client source IP.
 
-**Offloaded-port `url` ([D086](../../../KubeCoderSpecs/decisions.md#d086)):** an `http` port that opts into HTTPS edge
-offload (`sslOffload: true` in the manifest) has `url = https://<port-name>.<dns-name>` (e.g.
-`https://web.pvginkel-designassistant-a3efb1.home`) — **forced `https`, no `:port`** — instead of
-`http://<dns-name>:<port>`, which keeps working (the home nginx terminates TLS for that hostname and
+**Offloaded-port `url` (D086):** an `http` port that opts into HTTPS edge offload (`sslOffload:
+true` in the manifest) has `url = https://<port-name>.<dns-name>` (e.g.
+`https://web.acme-widgets-a3efb1.envs.example.com`) — **forced `https`, no `:port`** — instead of
+`http://<dns-name>:<port>`, which keeps working (the edge proxy terminates TLS for that hostname and
 proxies to the plain-HTTP upstream). Derivation only — the `Port` field set is unchanged.
 
 **Dead-weight repo copies:** the controller detects repo copies on disk that are no longer wired
@@ -234,11 +232,11 @@ on the wire: what a consumer sees is a warning `issues` entry whose prose names 
 next read rather than at the next bring-up. Removal is the bulk `POST .../repos/cleanup`, which
 takes no body and deletes every copy the env currently reports; there is no per-copy selector.
 
-**Headlamp logs link (`logsUrl`, [D171](../../../KubeCoderSpecs/decisions.md#d171)):** the **controller's own** short
-route `<externalBaseUrl>/logs/<envId>` — the same shape and trailing-slash rule as the surfaced
-tunnel `url` — which `307`-redirects to the operator's real Headlamp container-logs deep link. That
-deep link is **never** surfaced. The value is **derived**, never configured on a consumer: the
-controller builds it from config it already requires plus a route it owns. It is `null` **iff**
+**Headlamp logs link (`logsUrl`, D171):** the **controller's own** short route
+`<externalBaseUrl>/logs/<envId>` — the same shape and trailing-slash rule as the surfaced tunnel
+`url` — which `307`-redirects to the operator's real Headlamp container-logs deep link. That deep
+link is **never** surfaced. The value is **derived**, never configured on a consumer: the controller
+builds it from config it already requires plus a route it owns. It is `null` **iff**
 `controllerConfig.headlampLogsUrl` is unset — exactly when the route would `404` — so a consumer
 renders the link iff it is present. Unlike the tunnel link it is **not** gated on env status or on a
 live worker: a stopped, failed or provisioning env still carries it. It rides the shared projection
@@ -256,26 +254,26 @@ since an env keeps the input it was composed with until then.
 switch, not the repository's ask: the env's `capabilities.fleetAdmin` and the MCP adapter reference
 this controller was handed must **both** hold. An env that asks on a deployment that can hand it no
 adapter reads `false` here and carries a warning on `issues` naming the deployment as the missing
-half ([D199](../../../KubeCoderSpecs/decisions.md#d199)) — the two are mutually exclusive by construction, and the env
-starts either way. A manifest-less env (recovery, or a `config.yaml` deleted or gone invalid after
-compose) reads `false` on `github.level`'s footing beside it: nothing records the grant its running
-pod was composed with ([D045](../../../KubeCoderSpecs/decisions.md#d045)). Per-env, unlike `samba` and `sshd` —
-two envs on one deployment differ. Resolved at read time, not read back off the running pod: an ask
-turned on (or an adapter the deployment gains) after a pod was composed reads `true` from the next
-read, and the pod carries the adapter from its next roll — an env keeps the input it was composed
-with until then, as `codeTunnel` above; the mirror case reads `false` over a pod still carrying one.
+half (D199) — the two are mutually exclusive by construction, and the env starts either way. A
+manifest-less env (recovery, or a `config.yaml` deleted or gone invalid after compose) reads `false`
+on `github.level`'s footing beside it: nothing records the grant its running pod was composed with
+(D045). Per-env, unlike `samba` and `sshd` — two envs on one deployment differ. Resolved at read
+time, not read back off the running pod: an ask turned on (or an adapter the deployment gains) after
+a pod was composed reads `true` from the next read, and the pod carries the adapter from its next
+roll — an env keeps the input it was composed with until then, as `codeTunnel` above; the mirror
+case reads `false` over a pod still carrying one.
 
 **Capacity exemption (`capabilities.capacityExempt`):** `enabled` is the env's own
 `.kubecoder/config.yaml` `capabilities.capacityExempt` (default `false`), with no deployment half.
 An exempt env holds no slot under its node's `maxEnvironments`: it is left out of the admission
 gate's count whatever its status or pod, and its `start`, `restart` and `reset` are never refused on
 that count — only on a target node with no cap entry, like any env's
-([D140](../../../KubeCoderSpecs/decisions.md#d140)). Its pod's memory still counts in `GET /capacity`'s
-`committedMemory`. A **create** is held to the count like any other: it is admitted before the
-checkout that carries the key exists. Resolved at read time from the env's **current** manifest, so
-an edit to the key reads from the next read with no restart, and the gate applies it from then on. A
-manifest-less env (recovery, or a `config.yaml` absent or invalid) reads `false` and is counted:
-the file must be there for the env to be exempt. Per-env, like `fleetAdmin`.
+(D140). Its pod's memory still counts in `GET /capacity`'s `committedMemory`. A **create** is held
+to the count like any other: it is admitted before the checkout that carries the key exists.
+Resolved at read time from the env's **current** manifest, so an edit to the key reads from the next
+read with no restart, and the gate applies it from then on. A manifest-less env (recovery, or a
+`config.yaml` absent or invalid) reads `false` and is counted: the file must be there for the env to
+be exempt. Per-env, like `fleetAdmin`.
 
 **SSH transport (`capabilities.sshd`):** `enabled` is **deployment-wide** — it mirrors
 `controllerConfig.sshd.enabled`, so it is identical on every env in a snapshot and says the sshd is
@@ -284,9 +282,9 @@ presence exactly like `codeTunnel`'s: an env the controller holds no status for 
 unreachable) reads `disabled`. `url` is the controller's own
 `<externalBaseUrl>/environments/{envId}/ssh/open` redirect, present **iff** `state` is `running`,
 never the raw `vscode://vscode-remote/ssh-remote+…` deep link that route targets
-([D089](../../../KubeCoderSpecs/decisions.md#d089)). A `failed` sshd, one stuck `awaiting-identity`, and one running
-without a certificate while `stepCa` is configured ride `issues` as warnings like any other
-advisory — they touch neither pod readiness nor lifecycle, and carry no discriminator to branch on.
+(D089). A `failed` sshd, one stuck `awaiting-identity`, and one running without a certificate while
+`stepCa` is configured ride `issues` as warnings like any other advisory — they touch neither pod
+readiness nor lifecycle, and carry no discriminator to branch on.
 
 **Web editor (`capabilities.editor`):** VS Code's own web server, which the worker runs from the
 pod's start in **every** environment of every deployment and publishes on the pod's address alone,
@@ -346,7 +344,7 @@ environment, which never takes a managed one ([How a timer runs](#how-a-timer-ru
 - *Live migration:* none is performed and none is owed. A `metadata.json` that predates the field
   reads `null`.
 
-### `status` state machine ([D012](../../../KubeCoderSpecs/decisions.md#d012))
+### `status` state machine (D012)
 
 ```
             create                          ┌── stop ──▶ stopping ──▶ stopped
@@ -395,8 +393,8 @@ than the grace window ago.
 
 A pod wedged in a **transitional** state that a graceful Stop cannot clear (a stuck `stopping`, or a
 never-ready `starting`/`provisioning`) is cleared by the operator-triggered **Kill**
-(`POST …/kill`, [D111](../../../KubeCoderSpecs/decisions.md#d111)): a zero-grace pod deletion that sets `op=stop`, so the
-env converges to `stopped`. Unlike the recovery backstop, it is never automatic.
+(`POST …/kill`, D111): a zero-grace pod deletion that sets `op=stop`, so the env converges to
+`stopped`. Unlike the recovery backstop, it is never automatic.
 
 An environment counts against the admission gate when its status is `provisioning`, `starting` or
 `running` **or** it holds a pod object — **either** term, not both — unless it is capacity-exempt
@@ -404,11 +402,10 @@ An environment counts against the admission gate when its status is `provisionin
 phase: Running, Pending, Terminating, and a Failed corpse alike. A pod is what holds memory on the
 node and its lifecycle is independent of the status, so an `error`/`stopping`/`deleting` env whose
 pod is still scheduled keeps its slot until that pod is gone
-([D140](../../../KubeCoderSpecs/decisions.md#d140), the gate's fail-closed posture). The status term
-is what keeps a `provisioning` env that has no pod yet counted against the node it is heading for,
-so concurrent creates still serialise. A non-exempt env counts zero only when it is **both** pod-less
-and in a non-counting status — a `stopped` env, or an `error` one whose pod is gone
-([D066](../../../KubeCoderSpecs/decisions.md#d066)).
+(D140, the gate's fail-closed posture). The status term is what keeps a `provisioning` env that has
+no pod yet counted against the node it is heading for, so concurrent creates still serialise. A
+non-exempt env counts zero only when it is **both** pod-less and in a non-counting status — a
+`stopped` env, or an `error` one whose pod is gone (D066).
 
 ---
 
@@ -466,13 +463,13 @@ a client and the controller must outlast it; the deployment's own ladder is
 ### `POST /environments` — create an environment
 An environment is created **from a GitHub reference**; its configuration (profile, branch,
 services, ports, secrets, memory) comes from the repo's `.kubecoder/config.yaml` manifest, which the
-controller reads from the on-disk checkout and which is never sent over this surface ([D027](../../../KubeCoderSpecs/decisions.md#d027),
-[D038](../../../KubeCoderSpecs/decisions.md#d038)). Validated synchronously, executed asynchronously.
+controller reads from the on-disk checkout and which is never sent over this surface (D027, D038).
+Validated synchronously, executed asynchronously.
 
 Request:
 ```jsonc
 {
-  "repo": "pvginkel/DesignAssistant",   // "owner/Name" — required
+  "repo": "acme/Widgets",               // "owner/Name" — required
   "managed": false,                     // optional, default false — true records the calling client as the env's manager
   "name": null                          // optional — the env's display name; absent, null or blank: none
 }
@@ -499,27 +496,26 @@ Synchronous validation, in order; each refuses with **no env created**:
 3. **`403 namespace-not-whitelisted`** iff the repo's owner is not a whitelisted namespace.
 4. **`409 name-conflict`** iff the trimmed `name` casefold-matches another env's display label (its
    `name` if set, else its `envId`).
-5. **`409 admission-blocked`** ([D023](../../../KubeCoderSpecs/decisions.md#d023)), on either of two triggers. The target
-   node's counted environments have reached its configured `maxEnvironments` — a per-node **count**
-   cap, not a memory sum (env pods are composed with a 0 memory request, so the count is the only
-   capacity governor — [D124](../../../KubeCoderSpecs/decisions.md#d124)); extensions `node`, `runningEnvironments`,
-   `maxEnvironments`, `overflowEnvironments`, `overflowSlots` and `exemptEnvironments`.
-   `maxEnvironments` is the node's own cap even when a scheduled timer run's start is refused past
-   its overflow allowance ([How a timer runs](#how-a-timer-runs)); `overflowEnvironments` is how
-   many of the counted environments sit on a timer overflow slot — their pod carries the overflow
-   lease; `overflowSlots` is the deployment's `timers.overflowSlots`; and `exemptEnvironments` is
-   how many capacity-exempt environments (`capabilities.capacityExempt`) are on the node by the
-   same status-or-pod rule, none of them in `runningEnvironments`. Or the target node has **no**
-   `maxEnvironments` entry at all: the gate fails closed ([D140](../../../KubeCoderSpecs/decisions.md#d140)) rather than admitting past a cap that is not configured,
-   and that refusal carries the `node` extension alone.
+5. **`409 admission-blocked`** (D023), on either of two triggers. The target node's counted
+   environments have reached its configured `maxEnvironments` — a per-node **count** cap, not a
+   memory sum (env pods are composed with a 0 memory request, so the count is the only capacity
+   governor — D124); extensions `node`, `runningEnvironments`, `maxEnvironments`,
+   `overflowEnvironments`, `overflowSlots` and `exemptEnvironments`. `maxEnvironments` is the node's
+   own cap even when a scheduled timer run's start is refused past its overflow allowance ([How a
+   timer runs](#how-a-timer-runs)); `overflowEnvironments` is how many of the counted environments
+   sit on a timer overflow slot — their pod carries the overflow lease; `overflowSlots` is the
+   deployment's `timers.overflowSlots`; and `exemptEnvironments` is how many capacity-exempt
+   environments (`capabilities.capacityExempt`) are on the node by the same status-or-pod rule, none
+   of them in `runningEnvironments`. Or the target node has **no** `maxEnvironments` entry at all:
+   the gate fails closed (D140) rather than admitting past a cap that is not configured, and that
+   refusal carries the `node` extension alone.
 
 There is **no** synchronous *config* check, and none to make: the controller builds the env off a
-**full working clone** taken during async bring-up ([D045](../../../KubeCoderSpecs/decisions.md#d045)). A **missing**
-`.kubecoder/config.yaml` is written with a default rather than rejected
-([D060](../../../KubeCoderSpecs/decisions.md#d060)); a **refused** one — unparseable, failing validation, rejected by an
-admission guard or by composition — does not stop the environment either, and neither does a secret
-catalog the controller cannot read. Bring-up composes the **constant recovery floor** instead
-([D205](../../../KubeCoderSpecs/decisions.md#d205)): the pod runs with the checkout mounted and nothing else, `mode` is
+**full working clone** taken during async bring-up (D045). A **missing** `.kubecoder/config.yaml` is
+written with a default rather than rejected (D060); a **refused** one — unparseable, failing
+validation, rejected by an admission guard or by composition — does not stop the environment either,
+and neither does a secret catalog the controller cannot read. Bring-up composes the **constant
+recovery floor** instead (D205): the pod runs with the checkout mounted and nothing else, `mode` is
 `recovery`, and the env carries one `error`-severity entry on `issues` whose `detail` is the refusal
 itself — so the dev can fix the file from inside the environment and apply it with a restart.
 Nothing refused is realized (the floor declares no overlays, repos, services, tools or ports) and
@@ -534,12 +530,12 @@ entry, each `tools[].use`, each `secrets` **value**, each `secretFiles` key, the
 catalog entry declares (the operator's file names none of those last, but a sidecar started without
 one is healthy-looking and broken on every request, so it refuses alike), the catalog key the
 `github` level itself needs — required of the env that **asks** for the level, never of the
-deployment ([D176](../../../KubeCoderSpecs/decisions.md#d176)) — and every `capabilities` grant
-name, checked against the grant names the deployment's `controllerConfig.kubeconfigs` entries
-declare and refused with that declared set listed. A single refusal names **every** miss, so a
-config with three dangling names is fixed in one edit rather than one restart per name. Nothing is
-substituted, nothing is dropped, and no `warning` is filed for an unresolved name: an environment in
-`normal` mode is composed from exactly its config.
+deployment (D176) — and every `capabilities` grant name, checked against the grant names the
+deployment's `controllerConfig.kubeconfigs` entries declare and refused with that declared set
+listed. A single refusal names **every** miss, so a config with three dangling names is fixed in one
+edit rather than one restart per name. Nothing is substituted, nothing is dropped, and no `warning`
+is filed for an unresolved name: an environment in `normal` mode is composed from exactly its
+config.
 
 Where the refusal lands depends on the path, and both destinations already exist. A **running** env's
 `POST …/restart` gets `422 validation-error` before it stops, pod untouched (below). Every **cold**
@@ -551,15 +547,15 @@ failure: a catalog that does not hold it refuses as `422`/recovery like the rest
 itself (below).
 
 `Environment` re-derives `profile`, the `memoryLimit` that follows it and `services` from the
-manifest **as read at that moment** ([D045](../../../KubeCoderSpecs/decisions.md#d045)), not from what the pod was
-composed with, so what it reads can disagree with what the pod runs — the file edited since
-bring-up, the catalog entry withdrawn under it, or both. The projection resolves that disagreement
-in the pod's favour and never claims what the environment is not running: a `profile` the catalog
-does not hold reads as the deployment default, a `services` entry it does not hold is absent, and
-`Environment.services` lists a service only when the environment's **pod** declares the container
-composition builds for it. An environment with **no pod** — stopped, or not yet created — is not
-filtered that way. A `recovery` env is not this case at all: it projects no `services` and no
-`ports` whatever its file says, because the floor declares none.
+manifest **as read at that moment** (D045), not from what the pod was composed with, so what it
+reads can disagree with what the pod runs — the file edited since bring-up, the catalog entry
+withdrawn under it, or both. The projection resolves that disagreement in the pod's favour and never
+claims what the environment is not running: a `profile` the catalog does not hold reads as the
+deployment default, a `services` entry it does not hold is absent, and `Environment.services` lists
+a service only when the environment's **pod** declares the container composition builds for it. An
+environment with **no pod** — stopped, or not yet created — is not filtered that way. A `recovery`
+env is not this case at all: it projects no `services` and no `ports` whatever its file says,
+because the floor declares none.
 
 *Live migration:* this rule re-classifies the **running** fleet immediately. The deploy that ships
 it boot-rolls every environment with a live pod through `stop` → `start`, and `start` is a cold
@@ -577,9 +573,8 @@ every key).
 
 On success: **`202 Accepted`**, body = `Environment` (`status: "provisioning"`),
 `Location: /environments/{envId}`. The repo is appended to the recents MRU
-([D028](../../../KubeCoderSpecs/decisions.md#d028)). Terminal outcome via `environment.ready` /
-`environment.error`. Multiple envs per repo are allowed (the hex suffix
-distinguishes them).
+(D028). Terminal outcome via `environment.ready` / `environment.error`. Multiple envs per repo are
+allowed (the hex suffix distinguishes them).
 
 ### `GET /environments` — list
 Query (optional): `status=<EnvStatus>`, `repo=<owner/name>`, `managedBy=<client>`. The filters
@@ -587,7 +582,7 @@ combine. `200` → `EnvironmentListResponse` —
 `{ "items": [ Environment, … ], "unprojectable": [ "<envId>", … ] }`. The one list route that does
 **not** answer the shared `ListResponse[T]` envelope: the fleet is the one list that must also
 name what it could not project. Also how the bot reconciles after downtime
-([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+(D024).
 - `unprojectable` holds the env-ids whose record is still on the share and whose projection
   faulted — the `metadata.json` could not be read or decoded. Those are **present** environments
   the controller could not describe on this call, **not** departed ones, and the condition is
@@ -622,7 +617,7 @@ each frame is one `data:` line holding the same JSON `GET /environments/{envId}`
 `: keepalive` comment line every 20s keeps an idle stream inside the ingress's read timeout. This is
 the in-pod client's **only** state path — it replaces polling and re-reading, and the snapshot on
 connect is the whole recovery path, since there is **no event store and no replay**
-([D024](../../../KubeCoderSpecs/decisions.md#d024)): a reconnect re-reads the truth.
+(D024): a reconnect re-reads the truth.
 - Reachable in-pod by the env's own self-action principal (`read` — see Authentication): a token for
   a **different** env → `403 forbidden`, an absent/garbage bearer → `401`. Several clients in one
   pod may hold their own streams at once.
@@ -662,10 +657,10 @@ caller's `restart`. An env with no pod answers both lists empty.
 Tears the pod down, keeping the env folder, Service, LB IP, Secret and ConfigMap; a non-exempt
 env's slot at the admission gate frees when its pod is **gone**, not when the op is recorded — a
 `stopping` one whose pod is still terminating still counts. `~/.claude` lives in the shared ZFS
-home, so there is nothing to archive ([D061](../../../KubeCoderSpecs/decisions.md#d061)). No request body. Also reachable in-pod by the
-env's own self-action principal (`stop` is on the self-action whitelist — see Authentication), so a
-dev can shut their environment down without leaving it; the answer is written before the teardown
-reaps the caller.
+home, so there is nothing to archive (D061). No request body. Also reachable in-pod by the env's own
+self-action principal (`stop` is on the self-action whitelist — see Authentication), so a dev can
+shut their environment down without leaving it; the answer is written before the teardown reaps the
+caller.
 - **Drops the `error`-severity `issues`** (warnings survive), so an env the operator deliberately
   stopped carries neither the failure that preceded it nor its `statusReason` rider — the response
   itself already reads clean.
@@ -677,14 +672,14 @@ reaps the caller.
 The recovery **escape hatch** for a pod wedged in a transitional state that a graceful Stop cannot
 clear — a stuck `stopping`, or a never-ready `starting`/`provisioning`. Identical to Stop — same
 `op=stop` (so the env converges to `stopped` and is **not** re-created), same kept objects
-([D111](../../../KubeCoderSpecs/decisions.md#d111)), same drop of the `error`-severity `issues`, same responses and same
-`409`/`404` — **except** that the pod is deleted **immediately, at zero grace**, from any state.
+(D111), same drop of the `error`-severity `issues`, same responses and same `409`/`404` — **except**
+that the pod is deleted **immediately, at zero grace**, from any state.
 
 ### `POST /environments/{envId}/start`
 Recreates the pod against the existing folder, reusing the env's tokens; capabilities re-apply
-(Claude `--resume` — [D041](../../../KubeCoderSpecs/decisions.md#d041)). No request body. Query
-(optional): `wait`, `waitMs` — [the wait](#the-wait-query--holding-a-call-until-the-environment-is-there); an already-`running` env is the
-idempotent early return, so its wait reads the predicate directly.
+(Claude `--resume` — D041). No request body. Query (optional): `wait`, `waitMs` — [the
+wait](#the-wait-query--holding-a-call-until-the-environment-is-there); an already-`running` env is
+the idempotent early return, so its wait reads the predicate directly.
 - `202` → `Environment` (`starting`), or `200` unchanged when already `running` (idempotent) — with
   a `wait` that held, the same rule over the post-wait snapshot, so a satisfied `wait=ready` answers
   `200`.
@@ -712,9 +707,9 @@ gone:
 2. `.kubecoder/config.yaml` is re-read **fresh off disk** and a candidate composed from it —
    `422 validation-error` or `503 secret-catalog-unavailable`;
 3. the per-node admission gate `start` applies, minus the restarting env's own slot
-   (`409 admission-blocked`, on either [D023](../../../KubeCoderSpecs/decisions.md#d023) trigger — a capacity-exempt env
-   on the no-cap-entry trigger alone, never on the count), run **ahead of** the stop rather than
-   inside the start, so a refusal here leaves the env up;
+   (`409 admission-blocked`, on either D023 trigger — a capacity-exempt env on the no-cap-entry
+   trigger alone, never on the count), run **ahead of** the stop rather than inside the start, so a
+   refusal here leaves the env up;
 4. `stop` → `start`.
 
 - `202` → `Environment` — **always**; a restart always schedules a bring-up, so it has no
@@ -729,17 +724,15 @@ gone:
   as its `detail` — that full message reaching the dev beside a still-running pod is what refusing
   before the stop is *for*; the absent arm carries authored prose naming `.kubecoder/config.yaml`,
   never the controller's on-disk path. Absent **refuses** rather than falling back to
-  [D060](../../../KubeCoderSpecs/decisions.md#d060)'s default: that default onboards a repo that never had a manifest,
-  and composing a *running* env from it would strip the repos, services and tools it is running
-  with.
+  D060's default: that default onboards a repo that never had a manifest, and composing a *running*
+  env from it would strip the repos, services and tools it is running with.
 - `503 secret-catalog-unavailable` → the **secret catalog** the controller admits manifest secret
   names against is unusable: the ESO-materialised catalog Secret could not be read at all (absent,
   or the API read failed), or it read fine but omits a key **the deployment declares for itself** —
   exactly the catalog keys its `controllerConfig.kubeconfigs` entries name
-  ([D085](../../../KubeCoderSpecs/decisions.md#d085)) and the values of its deployment-wide
-  `controllerConfig.secrets` map, the latter required even of an env whose manifest declares that
-  variable itself. A deployment that declares neither requires no key, and this arm cannot fire for
-  it at all. `github-rw` is not one of them: it is
+  (D085) and the values of its deployment-wide `controllerConfig.secrets` map, the latter required
+  even of an env whose manifest declares that variable itself. A deployment that declares neither
+  requires no key, and this arm cannot fire for it at all. `github-rw` is not one of them: it is
   required of the env whose manifest **asks** for `github: rw`, and refused per name as `422` like
   every other manifest-named key. An **upstream dependency** failure, not unprocessable input —
   neither the request nor the operator's `.kubecoder/config.yaml` is at fault. Fleet-wide when it
@@ -792,7 +785,7 @@ Authentication), which is how `kc env check` reaches it.
 ### `DELETE /environments/{envId}`
 Removes everything: pod, env-tier Service (LB IP + DNS name), per-env
 Secret/ConfigMap, and the env's storage folder (`rm -rf`). The shared ZFS home
-(`/home/<user>`) is **untouched** — it is shared across all envs ([D061](../../../KubeCoderSpecs/decisions.md#d061)).
+(`/home/<user>`) is **untouched** — it is shared across all envs (D061).
 - `202` → `Environment` (`deleting`). Event `environment.deleted` when gone.
 - Already-gone → `404` (the bot treats 404-on-delete as success).
 
@@ -804,12 +797,12 @@ in a **running** pod through the existing `environment.starting`/`.started` even
 checkout from the on-disk manifest and re-provisioning, **empty**, only what that freshly-read
 manifest declares. The env-id, Service, LB IP, DNS name, `metadata.json` and the shared ZFS home
 (`/home/<user>`, a different tree) survive
-([D061](../../../KubeCoderSpecs/decisions.md#d061)/[D090](../../../KubeCoderSpecs/decisions.md#d090)), as does the project's shared-clone pool
-— a **sibling** of the env folder, never in reach. The env's code-tunnel reservation is unregistered
-*before* the wipe removes the on-disk identity that names it, so a reset never leaks the old slot:
-where the deployment enabled the tunnel the re-provision takes a fresh registration, and where it
-did not it takes none. No request body. Query (optional): `wait`, `waitMs` —
-[the wait](#the-wait-query--holding-a-call-until-the-environment-is-there).
+(D061/D090), as does the project's shared-clone pool — a **sibling** of the env folder, never in
+reach. The env's code-tunnel reservation is unregistered *before* the wipe removes the on-disk
+identity that names it, so a reset never leaks the old slot: where the deployment enabled the tunnel
+the re-provision takes a fresh registration, and where it did not it takes none. No request body.
+Query (optional): `wait`, `waitMs` — [the
+wait](#the-wait-query--holding-a-call-until-the-environment-is-there).
 - `409 conflict` iff the env is not `stopped` — **every** other status, `error` included (an errored
   env is not resettable; recover it with `/start`).
 - `409 admission-blocked` on either trigger (reset adds a running slot, so it applies the same gate
@@ -817,7 +810,7 @@ did not it takes none. No request body. Query (optional): `wait`, `waitMs` —
 - `202` → `Environment` (`starting`) — the pre-bring-up snapshot; the async bring-up runs against the
   cleared folder. `404 not-found`.
 
-### `POST /environments/{envId}/rename` — set or clear the display name ([D112](../../../KubeCoderSpecs/decisions.md#d112))
+### `POST /environments/{envId}/rename` — set or clear the display name (D112)
 Metadata only — never touches `envId`. Permitted in **any** state except `deleting`. Also reachable
 in-pod by the env's own self-action principal (`rename` is on the self-action whitelist — see
 Authentication). Request body:
@@ -881,10 +874,9 @@ content search: the path glob below is the only search.
 **The view.** A path names what the dev container sees at it.
 
 - `/work` is the env's own `work/` folder. A shared repo
-  ([D122](../../../KubeCoderSpecs/decisions.md#d122)) overmounted at `/work/<path>` replaces
-  everything beneath that path with the project's shared clone; where shared paths nest, the deepest
-  mount wins, and per-env content a mount shadows is invisible. A directory that exists only to be
-  mounted over is there, holding its mount point.
+  (D122) overmounted at `/work/<path>` replaces everything beneath that path with the project's
+  shared clone; where shared paths nest, the deepest mount wins, and per-env content a mount shadows
+  is invisible. A directory that exists only to be mounted over is there, holding its mount point.
 - The shared-repo set is read from the env's on-disk `.kubecoder/config.yaml` the way the
   `Environment` projection reads it: none in `recovery` mode, none when the file is absent. A file
   that is present but invalid — unparseable, or declaring a shared repo the pod could never mount —
@@ -1026,7 +1018,7 @@ Each frame's kind is its SSE `event:` field; its `data:` is one line of compact 
   complete. A projection the controller re-derives unchanged rides no frame at all.
 - **Unidentified and never replayed.** No `id:` field on a state-channel frame, no cursor, no
   resume. A client that missed frames recovers from the last state it holds plus its own fetch —
-  there is no event store ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+  there is no event store (D024).
 - **A `gone` frame carries the env-id and nothing else** — no name, no repo, no last state, because a
   client holding last-known state already has them. It is what keeps a departed env from standing as
   a tombstone in that client forever, and it rides the wire **once** per departure.
@@ -1095,34 +1087,32 @@ An environment's **whole** Claude Code session set, both kinds, carrying the sam
 changes — which includes a Claude **turn boundary**, since a session's `title`, `lastActivityAt` and
 `working` move with one, and a headless session's send and interrupt. A frame's `working` is the
 worker's verdict as of the `/status` pull behind it, not a live read. The set is **not** a field on
-`Environment` ([D233](../../../KubeCoderSpecs/decisions.md#d233)), and no field on `Environment`
-reports a session's liveness — the boot `claude` session's own state rides this channel like every
-other session's — so a turn boundary moves no `state` frame.
+`Environment` (D233), and no field on `Environment` reports a session's liveness — the boot `claude`
+session's own state rides this channel like every other session's — so a turn boundary moves no
+`state` frame.
 
 - **Whole-set, never a delta, coalescing per env, latest-wins.** A frame replaces what a subscriber
   holds for that env, and a client that stops draining holds one pending set per env rather than a
   queue.
 - **Unidentified and never replayed.** No `id:` field, no cursor, no resume — the state channel's
-  rule, for the same reason ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+  rule, for the same reason (D024).
 - **Seeded on connect.** A subscriber attaching is sent one frame per environment the controller
   holds a set for, before any further change. There is no fleet-wide session fetch to reconcile
   against, so the seed is what lets a subscriber tell "no sessions" from "not told yet". The seed
   and a set published concurrently are **one** frame, not two.
 - **An empty set rides the wire.** `{"sessions": []}` is what an env with none carries — the key is
-  always present here ([D083](../../../KubeCoderSpecs/decisions.md#d083)) — so "no sessions" is stated rather than left
-  to silence.
+  always present here (D083) — so "no sessions" is stated rather than left to silence.
 - **An environment whose worker cannot answer reports the set its next boot restores.** The live
   set comes off the worker-status cache entry, and while that entry exists it is the only source.
   With no entry — a stopped environment, and a **running** one whose worker is unreachable — the
   controller reads the worker's own session registry off the share instead
-  ([D099](../../../KubeCoderSpecs/decisions.md#d099)). That set is **interactive rows only**: a
-  headless session is an in-memory reservation the worker never persists, so a list carrying one
-  would promise a session the next boot does not bring back. Every row of it carries
-  `state: running` — the field is live liveness, the registry's own status is the restore
-  disambiguator, and a row that ran when the pod went down is exactly what comes back — so a
-  consumer tints those rows by the **environment's** status, never by the row's. Every row carries
-  `working: false`: no live worker stands behind it. Starting the environment is what replaces the
-  set, and ending a session is what takes a row off it.
+  (D099). That set is **interactive rows only**: a headless session is an in-memory reservation the
+  worker never persists, so a list carrying one would promise a session the next boot does not bring
+  back. Every row of it carries `state: running` — the field is live liveness, the registry's own
+  status is the restore disambiguator, and a row that ran when the pod went down is exactly what
+  comes back — so a consumer tints those rows by the **environment's** status, never by the row's.
+  Every row carries `working: false`: no live worker stands behind it. Starting the environment is
+  what replaces the set, and ending a session is what takes a row off it.
 - **The `gone` frame is that env's last word on this channel too.** A departure drops the env's set,
   and no session frame follows it.
 
@@ -1137,7 +1127,7 @@ and pushes nothing.
   holds for that timer, and a client that stops draining holds one pending value per timer rather
   than a queue. A write that leaves a timer as it was pushes no frame for it.
 - **Unidentified and never replayed.** No `id:` field, no cursor, no resume — the state channel's
-  rule ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+  rule (D024).
 - **Seeded on connect.** A subscriber attaching is sent one `timer` frame per timer the controller
   holds, before any further change — every project's, in no promised order. The seed and a change
   published concurrently are **one** frame, not two.
@@ -1165,7 +1155,7 @@ makes no call each push one frame. A client that wants changes alone compares th
 - **One value, latest-wins.** A subscriber holds one pending reading rather than a queue: one that
   stops draining is handed the newest reading, not each one it missed.
 - **Unidentified and never replayed.** No `id:` field, no cursor, no resume — the state channel's
-  rule ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+  rule (D024).
 - **Seeded on connect.** A subscriber attaching is sent the reading as the route answers it then,
   `no-reading-yet` too, before any poll's frame. The seed and a reading published concurrently are
   **one** frame, not two.
@@ -1193,14 +1183,13 @@ The editor attach, offered **iff the deployment enabled it**
 so every route below answers `409 capability-unavailable` and `tunnel/open` its bare `404` — from
 each env's next roll, since a pod keeps the input it was composed with (`worker-api.md`'s rule for
 every value in that file). There is **one shared tunnel identity** across all envs — the operator
-does a device login at most once, ever ([D042](../../../KubeCoderSpecs/decisions.md#d042)); a per-env login is never
-required. The surfaced `url` is always the controller-built https redirect link
+does a device login at most once, ever (D042); a per-env login is never required. The surfaced `url`
+is always the controller-built https redirect link
 `https://<externalBaseUrl>/environments/{envId}/tunnel/open`, never the worker's raw
-`vscode://vscode-remote/tunnel+<name>/<path>?windowId=_blank` deep link, which stays **internal**
-as that redirect's target: custom-scheme links are not tappable in clients like Telegram
-([D089](../../../KubeCoderSpecs/decisions.md#d089); the deep link itself is [D088](../../../KubeCoderSpecs/decisions.md#d088)). Tapping the
-link opens the project in the operator's **local** VS Code over the tunnel — not a web/browser
-editor.
+`vscode://vscode-remote/tunnel+<name>/<path>?windowId=_blank` deep link, which stays **internal** as
+that redirect's target: custom-scheme links are not tappable in clients like Telegram (D089; the
+deep link itself is D088). Tapping the link opens the project in the operator's **local** VS Code
+over the tunnel — not a web/browser editor.
 
 Past the gate every route in this family maps a worker-origin failure the same way: `409` →
 `409 capability-unavailable` — the one error the worker's three tunnel routes raise (the env's input
@@ -1214,7 +1203,7 @@ surface's own problem+json rather than as a raw `500`.
 ### `POST /environments/{envId}/tunnel` — start
 No request body. `200` → a **tunnel status**, one of:
 ```jsonc
-{ "state": "active", "url": "https://kubecoder.home/environments/pvginkel-designassistant-a3efb1/tunnel/open" }
+{ "state": "active", "url": "https://kubecoder.example.com/environments/acme-widgets-a3efb1/tunnel/open" }
 { "state": "starting" }
 { "state": "login_required",                       // only on the FIRST login across all envs, ever
   "verificationUri": "https://github.com/login/device", "userCode": "ABCD-1234",
@@ -1231,13 +1220,13 @@ holds the set); every other route here stays bearer-token-protected. This is the
 tunnel `url` points to.
 No request body and no response body — the target is in the `Location` header. **307** to the worker's raw
 `vscode://vscode-remote/tunnel+<name>/<path>?windowId=_blank` deep link iff the env has an
-**active** tunnel ([D089](../../../KubeCoderSpecs/decisions.md#d089)); every other outcome — inactive /
-`login_required` / unknown / stopped / unreachable env — is a bare **404** with no body, so an
-unauthenticated caller cannot tell them apart.
+**active** tunnel (D089); every other outcome — inactive / `login_required` / unknown / stopped /
+unreachable env — is a bare **404** with no body, so an unauthenticated caller cannot tell them
+apart.
 
 The surfaced `url` and this redirect's origin come from the controller-owned config field, authoring
 key `externalBaseUrl` (python `external_base_url`), **REQUIRED** (no default), an http(s) origin
-([D058](../../../KubeCoderSpecs/decisions.md#d058)).
+(D058).
 
 ### `DELETE /environments/{envId}/tunnel` — stop
 No request body. `204`. Idempotent. The operator's tmux/Claude session is unaffected.
@@ -1258,10 +1247,10 @@ holds the set); every other route here stays bearer-token-protected. No request 
 body — the target is in the
 `Location` header. **307** to the worker's raw
 `vscode://vscode-remote/ssh-remote+ubuntu@<dnsName>/<path>?windowId=_blank` deep link **iff** the
-env's `capabilities.sshd.state` is `running` ([D089](../../../KubeCoderSpecs/decisions.md#d089)'s shape); every other
-outcome — unknown / stopped / unreachable env, sshd disabled, or any other state — is a bare **404**
-with no body, so an unauthenticated caller cannot tell them apart. The `ubuntu@` authority is the
-worker's, so the link needs no client-side `Host` stanza.
+env's `capabilities.sshd.state` is `running` (D089's shape); every other outcome — unknown / stopped
+/ unreachable env, sshd disabled, or any other state — is a bare **404** with no body, so an
+unauthenticated caller cannot tell them apart. The `ubuntu@` authority is the worker's, so the link
+needs no client-side `Host` stanza.
 
 ---
 
@@ -1306,9 +1295,9 @@ sessions per env, of two kinds; the list and the
 status snapshot are unified across both. Every shape here is the surface-③ shape and carries the
 same fields `worker-api.md` states — but not byte-for-byte: a proxied read the controller
 re-serializes through its own models carries an unset optional present-but-`null` and an empty list
-with its key present, where the worker omits both ([D083](../../../KubeCoderSpecs/decisions.md#d083)). That two-surface
-rule lives in [`worker-api.md`](worker-api.md#status-snapshot-shape-both-kinds); the two list routes
-below state their own empty-case shape on **this** surface.
+with its key present, where the worker omits both (D083). That two-surface rule lives in
+[`worker-api.md`](worker-api.md#status-snapshot-shape-both-kinds); the two list routes below state
+their own empty-case shape on **this** surface.
 
 Past the gate every route in this family (headless included) maps a worker-origin
 failure the same way: `404` → `404 not-found`; `409` → `409 session-busy` (the busy signal
@@ -1323,10 +1312,10 @@ display label, forwarded verbatim:
 ```jsonc
 { "sessions": [
     { "name": "claude",   "title": "Reviewing the deploy chart",  "state": "running",
-      "mode": "interactive", "cwd": "/work/DesignAssistant",
+      "mode": "interactive", "cwd": "/work/Widgets",
       "lastActivityAt": "2026-06-16T18:40:11Z", "working": true, "sessionId": null },
     { "name": "claude-2", "title": "Porting the title algorithm", "state": "stopped",
-      "mode": "headless",    "cwd": "/work/DesignAssistant",
+      "mode": "headless",    "cwd": "/work/Widgets",
       "lastActivityAt": "2026-06-16T18:10:02Z", "working": false, "sessionId": "8c1f…" }
   ] }
 ```
@@ -1345,7 +1334,7 @@ is involved, and it is outside the shared proxy gate. `404 not-found` → unknow
 candidate launch directories the picker offers, plus `configuredCwd` — the folder a cwd-less start
 launches in — each a **`/work`-relative** display path (the D087 form):
 ```jsonc
-{ "cwds": ["DesignAssistant", "DesignAssistant/docs"], "configuredCwd": "DesignAssistant" }
+{ "cwds": ["Widgets", "Widgets/docs"], "configuredCwd": "Widgets" }
 ```
 A candidate is every folder holding a **tracked `CLAUDE.md`** — a file `git ls-files` lists under
 that exact name — in a git repo the env can see; a repo with no commit offers none. Ordered
@@ -1368,10 +1357,10 @@ here too, where the worker's own surface drops it.
 
 ### `POST /environments/{envId}/sessions` — start a session
 **Optional** request body carrying the operator's chosen launch `cwd`
-([D104](../../../KubeCoderSpecs/decisions.md#d104)) and the session's first instruction; absent ⇒
-the bare behaviour (the worker auto-assigns the name and launches in the env's configured cwd with
-no first turn). `cwd` is a **`/work`-relative or absolute** path the controller forwards verbatim
-for the worker to resolve through its single rule (D091) and record as the session's cwd (D081).
+(D104) and the session's first instruction; absent ⇒ the bare behaviour (the worker auto-assigns the
+name and launches in the env's configured cwd with no first turn). `cwd` is a **`/work`-relative or
+absolute** path the controller forwards verbatim for the worker to resolve through its single rule
+(D091) and record as the session's cwd (D081).
 
 `initialPrompt` is the launched session's **first user turn**, forwarded verbatim and validated
 nowhere in the controller — the worker hands it to `claude` at spawn, so the session comes up
@@ -1380,7 +1369,7 @@ restore of that session carries none, and it is **not** a channel to a running s
 has none for interactive sessions). It changes no `cwd` semantics.
 ```jsonc
 // request body (optional) — absent ⇒ launch in the env's configured cwd with no first turn
-{ "cwd": "DesignAssistant/docs", "initialPrompt": "Run the slice's test phase." }
+{ "cwd": "Widgets/docs", "initialPrompt": "Run the slice's test phase." }
 ```
 `200` → a **session op result**, proxied verbatim from the worker. The worker's create path is
 **optimistic** (D157) — it answers as soon as tmux has spawned Claude, before Claude's `SessionStart`
@@ -1538,12 +1527,11 @@ worker's own forgiving `POST /projects/{verb}` decode:
 
 ### `GET /repos` — repos in the whitelisted namespaces
 Every repo whose owner is a whitelisted namespace, read live from the GitHub API per request and
-**never cached** ([D047](../../../KubeCoderSpecs/decisions.md#d047)). Query: `sort` ∈ `name` (default) | `last-activity`;
-`page` ≥ 1 (default 1); `perPage` 1–200 (default 50). An out-of-range or unknown value is a
-`422 validation-error`.
+**never cached** (D047). Query: `sort` ∈ `name` (default) | `last-activity`; `page` ≥ 1 (default 1);
+`perPage` 1–200 (default 50). An out-of-range or unknown value is a `422 validation-error`.
 ```jsonc
-{ "items": [ { "repo": "pvginkel/DesignAssistant", "namespace": "pvginkel",
-               "name": "DesignAssistant", "description": "…",
+{ "items": [ { "repo": "acme/Widgets", "namespace": "acme",
+               "name": "Widgets", "description": "…",
                "lastActivityAt": "2026-06-16T18:40:00Z" } ] }   // pushed_at; the last-activity sort key
 ```
 `502 github-unreachable` iff enumeration fails for **every** whitelisted namespace — a distinct slug
@@ -1553,12 +1541,11 @@ repos are still returned.
 
 ### `GET /repos?q=<text>` — fuzzy search
 Token-based, prefix-anchored, typo-tolerant matches over each repo's **namespace + name only**
-([D076](../../../KubeCoderSpecs/decisions.md#d076)): query and data are normalized (NFD, diacritics stripped, lowercased)
-and the query is tokenized on whitespace; a repo matches iff **every** query token prefix-matches the
-namespace **or** the name by Damerau-Levenshtein within a length-scaled budget
-`min(floor(len/4), 3)`. A blank query → empty. `200` →
-`{ "items": [ { …repo…, "distance": 2 } ] }`, `distance` being the sum of each query token's best
-distance, ranked best-first.
+(D076): query and data are normalized (NFD, diacritics stripped, lowercased) and the query is
+tokenized on whitespace; a repo matches iff **every** query token prefix-matches the namespace **or**
+the name by Damerau-Levenshtein within a length-scaled budget `min(floor(len/4), 3)`. A blank query
+→ empty. `200` → `{ "items": [ { …repo…, "distance": 2 } ] }`, `distance` being the sum of each
+query token's best distance, ranked best-first.
 
 ### `GET /repos/recent` — recently used
 The last 10 repos an env was created for (controller-owned MRU). `200` → the same `RepoItem` shape,
@@ -1566,7 +1553,7 @@ carrying `repo`/`namespace`/`name` only (`description` and `lastActivityAt` are 
 
 There is **no** `hasConfig` field — discovering it needs a clone, so the controller
 doesn't pretend to know. A repo without a `.kubecoder/config.yaml` is **not** rejected:
-`POST /environments` clones it and drops in a default manifest ([D060](../../../KubeCoderSpecs/decisions.md#d060)).
+`POST /environments` clones it and drops in a default manifest (D060).
 
 ---
 
@@ -1580,7 +1567,7 @@ doesn't pretend to know. A repo without a `.kubecoder/config.yaml` is **not** re
 
 ### `GET /capacity` — node capacity view
 ```jsonc
-{ "node": "srvk8s4", "allocatableMemory": "60Gi",
+{ "node": "node-1", "allocatableMemory": "60Gi",
   "usedMemory": "21Gi",          // whole-node usage (NodeMetrics); null when metrics are unavailable
   "committedMemory": "9Gi",      // summed container limits of every env's live pod, capacity-exempt envs' included
   "runningEnvironments": 1,      // the admission gate's slot count on this node — NOT environments.length, and no exempt env
@@ -1589,41 +1576,42 @@ doesn't pretend to know. A repo without a `.kubecoder/config.yaml` is **not** re
   "overflowSlots": 2,            // the deployment's timers.overflowSlots: slots above the cap for scheduled timer runs
   "exemptEnvironments": 0,       // capacity-exempt envs on this node, none of them in runningEnvironments
   "environments": [
-    { "envId": "pvginkel-designassistant-a3efb1", "status": "running",
+    { "envId": "acme-widgets-a3efb1", "status": "running",
       "committedMemory": "9Gi",  // every container's limit in the live pod spec (dev + sidecars)
       "usedMemory": "1200Mi" },  // the pod's usage (PodMetrics); null with no pod or no sample
-    { "envId": "pvginkel-electronicsinventory-77c0aa", "status": "stopped",
+    { "envId": "acme-gadgets-77c0aa", "status": "stopped",
       "committedMemory": "8Gi",  // no pod → the profile's memory limit (prospective size)
       "usedMemory": null }
   ] }
 ```
 
 **The memory figures gate nothing.** Admission is a per-node _count_ cap
-([D066](../../../KubeCoderSpecs/decisions.md#d066)), not a memory sum: env pods are composed with a **0 memory request**
-([D124](../../../KubeCoderSpecs/decisions.md#d124)), so the scheduler does not bound them by memory and the gate is
-`runningEnvironments` vs the node's `maxEnvironments` — the pair the `409 admission-blocked`
-extensions carry on a refusal (above), reported here before one. `runningEnvironments` is the gate's
-own slot count on `node` (a status that counts against admission **or** a live pod, on an env that
-is not capacity-exempt), so it is not `environments.length`: a stopped, pod-less env is a row that
-holds no slot, and so is a capacity-exempt env whatever its status or pod. `maxEnvironments` is
-`null` when that node carries no entry in the controller config's `nodes` map — not "no limit" but
-the misconfiguration the gate refuses everything in ([D140](../../../KubeCoderSpecs/decisions.md#d140)); the count still
-answers. `overflowEnvironments` counts the environments among `runningEnvironments` whose pod
-carries the overflow lease — started by a scheduled timer run on one of the deployment's
-`overflowSlots` above the cap ([How a timer runs](#how-a-timer-runs)) — so `runningEnvironments`
-may exceed `maxEnvironments` by up to `overflowSlots`. `exemptEnvironments` counts the
-capacity-exempt environments on `node` — a status that counts against admission **or** a live pod,
-as the slot count has it — which `runningEnvironments` leaves out; no cap bounds it. The overflow
-pair and `exemptEnvironments` are on the `409 admission-blocked` extensions too. The usage figures are **measured**, via the aggregated
-`metrics.k8s.io` API ([D190](../../../KubeCoderSpecs/decisions.md#d190)): the header `usedMemory` is the **whole node's** — system pods
-included — so it may exceed the sum of the env rows. `committedMemory` sums **every** container's
-memory limit (dev container plus sidecars) in the live pod spec of every env on the node — a status
-that counts against admission **or** a live pod, the slot's own union with the exemption left out —
-so an env holding a pod contributes its committed memory whatever its status says, and a
+(D066), not a memory sum: env pods are composed with a **0 memory request** (D124), so the scheduler
+does not bound them by memory and the gate is `runningEnvironments` vs the node's `maxEnvironments`
+— the pair the `409 admission-blocked` extensions carry on a refusal (above), reported here before
+one. `runningEnvironments` is the gate's own slot count on `node` (a status that counts against
+admission **or** a live pod, on an env that is not capacity-exempt), so it is not
+`environments.length`: a stopped, pod-less env is a row that holds no slot, and so is a
+capacity-exempt env whatever its status or pod. `maxEnvironments` is `null` when that node carries
+no entry in the controller config's `nodes` map — not "no limit" but the misconfiguration the gate
+refuses everything in (D140); the count still answers. `overflowEnvironments` counts the
+environments among `runningEnvironments` whose pod carries the overflow lease — started by a
+scheduled timer run on one of the deployment's `overflowSlots` above the cap ([How a timer
+runs](#how-a-timer-runs)) — so `runningEnvironments` may exceed `maxEnvironments` by up to
+`overflowSlots`. `exemptEnvironments` counts the capacity-exempt environments on `node` — a status
+that counts against admission **or** a live pod, as the slot count has it — which
+`runningEnvironments` leaves out; no cap bounds it. The overflow pair and `exemptEnvironments` are
+on the `409 admission-blocked` extensions too. The usage figures are **measured**, via the
+aggregated `metrics.k8s.io` API (D190): the header `usedMemory` is the **whole node's** — system
+pods included — so it may exceed the sum of the env rows. `committedMemory` sums **every**
+container's memory limit (dev container plus sidecars) in the live pod spec of every env on the node
+— a status that counts against admission **or** a live pod, the slot's own union with the exemption
+left out — so an env holding a pod contributes its committed memory whatever its status says, and a
 capacity-exempt env's pod contributes though it holds no slot; an env with no pod contributes
-nothing to the header total and its row falls back to the profile's memory limit. The count cap deliberately overcommits,
-so `committedMemory` may exceed `allocatableMemory`. A metrics read failure is non-fatal: `200` with
-the allocatable and committed figures and `null` usage fields — "no reading", never a measured zero.
+nothing to the header total and its row falls back to the profile's memory limit. The count cap
+deliberately overcommits, so `committedMemory` may exceed `allocatableMemory`. A metrics read
+failure is non-fatal: `200` with the allocatable and committed figures and `null` usage fields — "no
+reading", never a measured zero.
 
 ---
 
@@ -1699,9 +1687,8 @@ read brings it back to 10 minutes. A poll that makes no call is no failure and k
 
 A **timer** is a prompt the controller runs on a schedule. It belongs to a **project**, not to an
 environment: `repo` (`owner/Name`) names it, and projects compare by slug — the lowercased
-`owner-name` an env-id is built from ([D027](../../../KubeCoderSpecs/decisions.md#d027)) — so a
-case-different reference to the same repository names the same project. No environment of the
-project needs to exist for a timer to be created.
+`owner-name` an env-id is built from (D027) — so a case-different reference to the same repository
+names the same project. No environment of the project needs to exist for a timer to be created.
 
 Two route families serve one set of timers. **`/timers`** is operator-only and names any project.
 **`/environments/{envId}/timers…`** also admits that environment's own self-action token (`timers`,
@@ -2175,7 +2162,7 @@ comparing a verification code the asking machine displays against the one the pr
 approving binds the credential to the machine actually in front of them. The two open routes mint
 nothing: the mint is on the operator-guarded approval, and a human stands between every request and
 every credential. The controller Service is published LAN-only (`isPublic: false`,
-[D171](../../../KubeCoderSpecs/decisions.md#d171)).
+D171).
 
 Parked requests are **process state**, bounded both ways: a **300s TTL**, after which a request is
 no longer answerable however it is reached, and a cap of **16** parked at once, which refuses the
@@ -2221,8 +2208,8 @@ expiry and a lost poll each have their own recovery. The read that answers `appr
 credential and **burns** the request in the same breath, so the next poll answers `gone`. `gone` is
 one answer for three histories — expired, already collected, never held — so an id that never
 existed is indistinguishable from one that has been spent. All three keys are always present
-([D083](../../../KubeCoderSpecs/decisions.md#d083)): `credential` carries a value on that one `approved` response and is
-`null` on every other, and `name` is `null` only on `gone`.
+(D083): `credential` carries a value on that one `approved` response and is `null` on every other,
+and `name` is `null` only on `gone`.
 
 #### `POST /clients/enrollments/{requestId}/approve` — mint against a parked request, and `…/deny` — refuse it
 No request body. `204`. Operator-only, and the answer carries no body in either direction: the
@@ -2280,25 +2267,24 @@ this route also lists.
 holds the set); it carries **no** auth dependency, so it answers `200` with no bearer and with an
 invalid one. The in-pod `kc catalog` reads it token-less to author `config.yaml`. Nothing in the
 payload is a credential — names (catalog keys and env-var names among them), one-line descriptions,
-ports, each entry's memory ceiling, whether a service mounts `/work`, and a toolchain's home paths ([D182](../../../KubeCoderSpecs/decisions.md#d182)); the controller Service is published
-LAN-only (`isPublic: false`).
+ports, each entry's memory ceiling, whether a service mounts `/work`, and a toolchain's home paths
+(D182); the controller Service is published LAN-only (`isPublic: false`).
 
 - **Services / toolchains / profiles** are a **pure read of the mounted controller config**
-  ([D058](../../../KubeCoderSpecs/decisions.md#d058)), emitted in config-file order. Per service:
-  `name`, `description`, `ports`, `memoryLimit` and `mountWork` — `memoryLimit` the catalog
-  container's `resources.limits.memory`, the ceiling its sidecar runs under unless a `services:`
-  `use:` entry sets its own `resources`; `mountWork` the entry's own, `false` where it is unset:
-  whether the service's sidecar mounts the environment's `/work` read-write, each shared repo's
-  overmount inside it. A toolchain carries the first four plus `homeOverlays` — the home paths it
-  already provides — so a repo author can tell from the catalog what selecting it supplies.
-  **Nothing else** (no image, container env / dev credentials, or persistence subfolder). `description` is the one-line catalog blurb
-  ([D183](../../../KubeCoderSpecs/decisions.md#d183)), **distinct** from the `instructions` blurb `kc env describe`
-  surfaces ([D147](../../../KubeCoderSpecs/decisions.md#d147)).
+  (D058), emitted in config-file order. Per service: `name`, `description`, `ports`, `memoryLimit`
+  and `mountWork` — `memoryLimit` the catalog container's `resources.limits.memory`, the ceiling its
+  sidecar runs under unless a `services:` `use:` entry sets its own `resources`; `mountWork` the
+  entry's own, `false` where it is unset: whether the service's sidecar mounts the environment's
+  `/work` read-write, each shared repo's overmount inside it. A toolchain carries the first four
+  plus `homeOverlays` — the home paths it already provides — so a repo author can tell from the
+  catalog what selecting it supplies. **Nothing else** (no image, container env / dev credentials,
+  or persistence subfolder). `description` is the one-line catalog blurb (D183), **distinct** from
+  the `instructions` blurb `kc env describe` surfaces (D147).
 - **Secrets are names only, read live** — the sorted **keys** of the ESO-materialised catalog
-  Secret at request time (keys-only per [D031](../../../KubeCoderSpecs/decisions.md#d031)), **not** a config field.
-  Unreadable or incomplete ⇒ the list is **empty and the response is still `200`**: `/catalog` never
-  returns an error status. So the pure-infallible-config-read property holds for
-  services/toolchains/profiles but **not** for the secrets section.
+  Secret at request time (keys-only per D031), **not** a config field. Unreadable or incomplete ⇒
+  the list is **empty and the response is still `200`**: `/catalog` never returns an error status.
+  So the pure-infallible-config-read property holds for services/toolchains/profiles but **not** for
+  the secrets section.
 - **`deploymentSecrets` marks the secrets every environment already receives** — the deployment's
   `controllerConfig.secrets` map inverted: each catalog key it names, mapped to **every** env-var
   name each env's dev container receives it as (one key mapped under several variables lists them
@@ -2321,9 +2307,9 @@ Both are **unauthenticated** — kubelet probes, two of the eight open routes.
 - `GET /readyz` → `{ "status": "ok" | "not-ready", "checks": { … } }`; `200` iff every check passes,
   `503` otherwise, and the `503` body is this same document, **not** problem+json. The checks are
   `config` (loaded — the process would not have started otherwise, incl. the
-  [D030](../../../KubeCoderSpecs/decisions.md#d030) memory-limit assertion), `k8s` (the API answers a ping), `cacheSynced`
-  (the watch's initial list completed) and `watchAlive`. There is **no** repo-cache check — `/repos`
-  is fetched per request and never cached ([D047](../../../KubeCoderSpecs/decisions.md#d047)).
+  D030 memory-limit assertion), `k8s` (the API answers a ping), `cacheSynced` (the watch's initial
+  list completed) and `watchAlive`. There is **no** repo-cache check — `/repos` is fetched per
+  request and never cached (D047).
 
 ---
 
@@ -2332,10 +2318,10 @@ Both are **unauthenticated** — kubelet probes, two of the eight open routes.
 holds the set); every other route here stays bearer-token-protected. The operator follows this link
 from a Telegram message, in a browser,
 which carries no token; the controller Service is published LAN-only (`isPublic: false`) and the target is
-the operator's own Headlamp ([D171](../../../KubeCoderSpecs/decisions.md#d171)). No request body and no response body —
-the target is in the `Location` header. The path sits at the root, deliberately **not** under
-`/environments/{envId}/…`: it is a redirect *utility*, like the health probes, not a REST operation
-on the `Environment` resource.
+the operator's own Headlamp (D171). No request body and no response body — the target is in the
+`Location` header. The path sits at the root, deliberately **not** under `/environments/{envId}/…`:
+it is a redirect *utility*, like the health probes, not a REST operation on the `Environment`
+resource.
 
 - `307` → the resolved Headlamp deep link, iff the controller-side template is configured.
 - Bare **404**, no problem+json body, iff it is not — the route's **only** failure mode; the
@@ -2357,8 +2343,8 @@ The target resolves from a controller-owned config field, authoring key `headlam
 carrying a literal `{env_id}` token, which the controller substitutes with the env id and never
 validates — a template carrying no token is redirected to verbatim. Unset ⇒ this route `404`s. It is
 optional where the sibling `externalBaseUrl` is required because the controller config is
-`extra=forbid` and chart-delivered ([D085](../../../KubeCoderSpecs/decisions.md#d085)), so a required key would refuse
-startup until the chart delivered the value.
+`extra=forbid` and chart-delivered (D085), so a required key would refuse startup until the chart
+delivered the value.
 
 ---
 

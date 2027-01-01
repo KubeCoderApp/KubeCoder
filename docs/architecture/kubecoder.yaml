@@ -4,12 +4,11 @@
 # (controller, bot, mcp, worker, the desktop VS Code extension, the operator
 # manual, and the controller pod's tunnel-reclaim actuator), the wire surface each
 # realizes, and the dependency edges between them and out to third-party SaaS.
-# KubeCoderDeploy (producer kubecoder-deploy) deploys the prd instances and owns
-# those and the interfaces they expose; its architecture.yaml maps the controller,
-# bot, mcp, manual and tunnel-reclaim images to these product ids (by hint,
-# resolved to UUID from the published dataset), so the ids
-# kubecoder-{controller,bot,mcp,manual} and kube-coder-tunnel-reclaim are
-# load-bearing — do not rename.
+# The instances, and the interfaces they expose, belong to the artifact of the
+# deployment that runs them; it maps the controller, bot, mcp, manual and
+# tunnel-reclaim images to these product ids (by hint, resolved to UUID from the
+# published dataset), so the ids kubecoder-{controller,bot,mcp,manual} and
+# kube-coder-tunnel-reclaim are load-bearing — do not rename.
 #
 # The controller pod's ingress sidecar gets no product here: kubecoder-ingress is
 # stock nginx with a baked routing config (it is ss:nginx, not a KubeCoder product).
@@ -22,7 +21,7 @@ schemaVersion: "0.1"
 producer: kubecoder
 
 applicationComponents:
-  # ---- products (product identities; instances are KubeCoderDeploy's) ----
+  # ---- products (product identities; instances are the deployment's) ----
   - id: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
     label: KubeCoder Controller
     summary: >-
@@ -81,8 +80,9 @@ applicationComponents:
       and Linux — the fleet's desktop control surface. Holds every environment
       in its own Activity Bar panel and carries the verbs; a north client of
       the controller API bearing a minted per-client credential (D227), the
-      first one outside the cluster. Served and self-updated from
-      kubecoder.home (D230); holds no business logic, never dials the worker.
+      first one outside the cluster. Every KubeCoder serves it, and it updates
+      itself from the one it was downloaded from (D230); holds no business
+      logic, never dials the worker.
     introduced: 2026-08-29
     lifecycle: active
     stereotype: SoftwareProduct

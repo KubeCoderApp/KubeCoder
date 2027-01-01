@@ -47,9 +47,8 @@ var (
 // TranscriptTitler is the production TitleDeriver: it locates Claude's transcript through
 // transcriptPath (the single D041 resolution site, transcript.go) and copies Claude Code v2.1.220's
 // OWN resume-list title algorithm — the record fold (qUr/$0h/P0h), the prompt normalizer (oxt)
-// and the precedence chain (P4l), extracted verbatim in
-// KubeCoderSpecs/slices/126_session_title_identification/claude_resume_algorithm.md; the
-// comments below cite those function names. Unlike the tail-bounded readers it reads the WHOLE
+// and the precedence chain (P4l); the comments below cite those names, which are the functions' in
+// that release's minified bundle. Unlike the tail-bounded readers it reads the WHOLE
 // file: the value a level needs (an ai-title emitted once, early in a long uninterrupted
 // session) can sit anywhere in it. Each derivation is memoized in memory on the transcript's
 // (mtime, size) pair so repeated list calls stay cheap — one entry per tracked session's

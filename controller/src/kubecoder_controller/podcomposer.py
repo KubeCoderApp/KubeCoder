@@ -2272,7 +2272,7 @@ class PodComposer:
             "securityContext": {"runAsUser": 0},
             "ports": [{"containerPort": SAMBA_PORT, "name": SAMBA_PORT_NAME}],
             # The dedicated samba-only credential Secret, projected by reference (D031). No `env`
-            # list: the init script reads PASSWORD_pvginkel from this envFrom (chart-side key).
+            # list: the init script reads PASSWORD_<user> from this envFrom (chart-side key).
             "envFrom": [{"secretRef": {"name": samba.credential_secret}}],
             "volumeMounts": [
                 # /work read-write (no readOnly key) — the ONLY env data samba shares.

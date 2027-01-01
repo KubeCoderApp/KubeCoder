@@ -496,8 +496,7 @@ type RuntimeState struct {
 //
 // Each “cwds“ entry is a candidate launch directory in the D087 display form
 // (e.g.
-// “DesignAssistant“, “DesignAssistant/docs“). “configured_cwd“ is the cwd a
-// **cwd-less**
+// “Widgets“, “Widgets/docs“). “configured_cwd“ is the cwd a **cwd-less**
 // start resolves to — the worker's own “config.LaunchCwd()“ — rendered through
 // that same display
 // rule, so a consumer compares it against “cwds“ as a plain string and offers it

@@ -150,7 +150,7 @@ class LivePod:
     # filters the projected service list against these names instead.
     container_names: frozenset[str] = frozenset()
     # Each shared clone the pod's spec overmounts on ``/work`` (D122), as ``(mount path, repo
-    # slug)`` — ``("/work/libs/thing", "netide-thing")``. Read back off the pod for the same reason
+    # slug)`` — ``("/work/libs/thing", "jdoe-thing")``. Read back off the pod for the same reason
     # as ``container_names``: the on-disk config can name shared repos this pod was not composed
     # with, and the project listing of a running env walks what the pod was composed with.
     shared_repo_mounts: frozenset[tuple[str, str]] = frozenset()

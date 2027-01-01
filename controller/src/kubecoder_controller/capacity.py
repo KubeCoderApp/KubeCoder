@@ -3,7 +3,7 @@
 The **gate is a per-node environment *count* cap**, not a memory check (D066): the composer books
 every env container's memory request at 0 (D124), so the scheduler does not bound env pods by memory
 and this count is the only capacity governor — a deliberate overcommit. The cap lives in the
-controller config as a ``nodes`` map (``{srvk8s4: {maxEnvironments: 5}}``); the controller resolves
+controller config as a ``nodes`` map (``{node-1: {maxEnvironments: 5}}``); the controller resolves
 which node an env lands on from the **zpool topology read off node metadata** (the node whose labels
 satisfy the configured env placement). On create/start the gate blocks when the target node already
 runs ``maxEnvironments`` (counted by :meth:`CapacityService._slot_counts_on`), returning

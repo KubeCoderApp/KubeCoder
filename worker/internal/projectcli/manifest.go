@@ -22,7 +22,7 @@ type Manifest struct {
 	Components []Component
 	// Autopatch is the reserved `autopatch:` block. Parsed (so its keys are strict-validated and a
 	// present block is not an unknown-top-level-key error) but consumed by nothing here — it belongs
-	// to the out-of-scope Ansible scheduler.
+	// to a patch scheduler outside KubeCoder.
 	Autopatch *Autopatch
 }
 
@@ -42,8 +42,8 @@ type Component struct {
 }
 
 // Autopatch is the reserved top-level `autopatch:` block. Today it carries only the cadence string;
-// nothing in KubeCoder reads it or checks its form — it is reserved for the out-of-scope Ansible
-// scheduler.
+// nothing in KubeCoder reads it or checks its form — it is reserved for a patch scheduler outside
+// KubeCoder.
 type Autopatch struct {
 	Cycle string
 }

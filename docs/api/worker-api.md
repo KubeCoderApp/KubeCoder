@@ -2,21 +2,20 @@
 
 **Producer:** the worker agent (one per env pod). **Consumer:** the controller.
 
-The worker is a **smart agent** ([D001](../../../KubeCoderSpecs/decisions.md#d001)) with a deliberately
-**small scope** ([D033](../../../KubeCoderSpecs/decisions.md#d033)): set up + launch + resume Claude, run the
-code-tunnel on request, and supervise the env's `sshd` and its web editor. It does **not** clone the repos (the
-controller does, [D045](../../../KubeCoderSpecs/decisions.md#d045)), **not** manage or report the service sidecars
-([D029](../../../KubeCoderSpecs/decisions.md#d029)), and **not** archive Claude history — `~/.claude` lives in the durable
-shared ZFS home ([D061](../../../KubeCoderSpecs/decisions.md#d061)).
+The worker is a **smart agent** (D001) with a deliberately **small scope** (D033): set up + launch +
+resume Claude, run the code-tunnel on request, and supervise the env's `sshd` and its web editor. It
+does **not** clone the repos (the controller does, D045), **not** manage or report the service
+sidecars (D029), and **not** archive Claude history — `~/.claude` lives in the durable shared ZFS
+home (D061).
 
 Declarative wiring arrives without HTTP, via the
 [input contract](#worker-input-contract-mounted) below; this API is only for things
 that must happen while the pod runs and return a result.
 
-## Reachability & auth ([D004](../../../KubeCoderSpecs/decisions.md#d004))
-- The worker listens on a **dedicated control port** (`44555`, [D063](../../../KubeCoderSpecs/decisions.md#d063)) — not in
-  the env LB Service and not in the operator-exposed application ports. The controller reaches it on
-  the **pod IP**, in-cluster; base URL `http://<pod-ip>:44555`.
+## Reachability & auth (D004)
+- The worker listens on a **dedicated control port** (`44555`, D063) — not in the env LB Service and
+  not in the operator-exposed application ports. The controller reaches it on the **pod IP**,
+  in-cluster; base URL `http://<pod-ip>:44555`.
 - Every request carries `Authorization: Bearer <per-env control token>`, validated against the token
   in the per-env Secret; mismatch/absent → `401`. The token is unique per env and **does not rotate
   per bring-up** — the mint/re-read rule is stated once, under the
@@ -57,25 +56,25 @@ the sidecars are native containers with their own probes and reach pod Readiness
 ```
 The per-env **setup** steps (apt `packages` + the `setup` commands, below) are **not** reported here:
 they ride the separate **advisory** `setup` shape on `/status`, the single status surface — there is
-no persisted status file ([D099](../../../KubeCoderSpecs/decisions.md#d099)). A setup-step failure is **non-fatal**, so it
-never holds the env back and leaves this `ReadyzReport` shape and its `status` vocabulary unchanged.
+no persisted status file (D099). A setup-step failure is **non-fatal**, so it never holds the env
+back and leaves this `ReadyzReport` shape and its `status` vocabulary unchanged.
 
 ### `GET /status` — detail
 ```jsonc
 {
-  "envId": "pvginkel-designassistant-a3efb1",
+  "envId": "acme-widgets-a3efb1",
   "phase": "ready",
   "codeTunnel": { "state": "active",         // `inactive` with no `url` on an env whose input carries no `codeTunnel` block
-                  "url": "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank" },
+                  "url": "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/Widgets/Widgets.code-workspace?windowId=_blank" },
   "sshd":       { "state": "running",        // disabled | awaiting-identity | starting | running | failed
-                  "url": "vscode://vscode-remote/ssh-remote+ubuntu@pvginkel-designassistant-a3efb1.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
+                  "url": "vscode://vscode-remote/ssh-remote+ubuntu@acme-widgets-a3efb1.envs.example.com/work/Widgets/Widgets.code-workspace?windowId=_blank",
                   "certificateNotAfter": "2026-06-23T18:25:10Z" },   // the delivered host certificate's expiry; null when none is in play
   "editor":     { "state": "running",        // starting | running | failed — see the editor capability below
-                  "opens": "/work/DesignAssistant/DesignAssistant.code-workspace",     // present iff `state` is `running`
+                  "opens": "/work/Widgets/Widgets.code-workspace",                     // present iff `state` is `running`
                   "port": 44558 },                                                     // the gate's port; present iff `state` is `running`
   "sessions": [                               // the env's WHOLE session set, both kinds; key ABSENT when empty
     { "name": "claude", "title": "Reviewing the deploy chart", "state": "running",
-      "mode": "interactive", "cwd": "/work/DesignAssistant",
+      "mode": "interactive", "cwd": "/work/Widgets",
       "lastActivityAt": "2026-06-16T18:40:11Z", "working": true }
   ],
   "setup": {                                  // advisory per-step setup status; absent until the worker writes it
@@ -100,18 +99,18 @@ never holds the env back and leaves this `ReadyzReport` shape and its `status` v
 second call is owed. The key is **absent** when the set is
 empty, under the same `omitempty` rule as `GET /sessions`; read the absent key as `[]`.
 
-No `services` block ([D029](../../../KubeCoderSpecs/decisions.md#d029)). The `setup` block is **advisory/observability
-only**, a separate vocabulary from the `/readyz` readiness steps whose `failed` is non-blocking. Step
-**names are derived, not authored**: `apt-update`, then `apt-install` (`skipped` when `packages` is
-empty), then one `project-setup-<repoDir>` per `repoDirs` checkout that carries a
-`.kubecoder/project.yaml` (in configured order — a checkout without one contributes no step), then
-one `setup-<n>` per entry in the `setup` list, 1-based in configured order; each step's `command` is
-the command line it ran — for a `project-setup-<repoDir>` step, the runnable line naming that
-checkout, `cd /work/<repoDir> && kc project setup`. `overall` is `failed` if any step failed,
-`succeeded` once every step is succeeded-or-skipped, `running` otherwise. `outputTail` carries a producer-written
-tail of the command's output (the worker owns any byte cap; none is baked into the contract). `steps`
-is omitted when empty, and the whole `setup` object is **absent** until the worker has written a
-status (a stopped env / before first run).
+No `services` block (D029). The `setup` block is **advisory/observability only**, a separate
+vocabulary from the `/readyz` readiness steps whose `failed` is non-blocking. Step **names are
+derived, not authored**: `apt-update`, then `apt-install` (`skipped` when `packages` is empty), then
+one `project-setup-<repoDir>` per `repoDirs` checkout that carries a `.kubecoder/project.yaml` (in
+configured order — a checkout without one contributes no step), then one `setup-<n>` per entry in
+the `setup` list, 1-based in configured order; each step's `command` is the command line it ran —
+for a `project-setup-<repoDir>` step, the runnable line naming that checkout, `cd /work/<repoDir> &&
+kc project setup`. `overall` is `failed` if any step failed, `succeeded` once every step is
+succeeded-or-skipped, `running` otherwise. `outputTail` carries a producer-written tail of the
+command's output (the worker owns any byte cap; none is baked into the contract). `steps` is omitted
+when empty, and the whole `setup` object is **absent** until the worker has written a status (a
+stopped env / before first run).
 
 `setupFinal` is **required** and states whether the `setup` block in *this* response is the advisory
 sequence's last one — no further setup status is coming. A reader cannot derive that from `overall`,
@@ -153,12 +152,12 @@ what.
 
 ## Capability: code-tunnel
 Wraps the VS Code CLI `code tunnel`. There is **one shared tunnel identity** for all envs
-([D042](../../../KubeCoderSpecs/decisions.md#d042)) — a shared, persisted CLI data dir seeded by a single device login, so
-`login_required` is reachable at most once, ever, across all envs. Each env runs its tunnel under the
-controller-minted name `kubecoder-<hash>` (distinct from the `env-id`). The `url` is a
-`vscode://vscode-remote/tunnel+<name>/<path>?windowId=_blank` deep link that opens the project in a
-**new** window of the operator's **local** VS Code over the tunnel — not a web/browser editor link
-([D088](../../../KubeCoderSpecs/decisions.md#d088)). The `windowId=_blank` parameter is what makes it a new window with no
+(D042) — a shared, persisted CLI data dir seeded by a single device login, so `login_required` is
+reachable at most once, ever, across all envs. Each env runs its tunnel under the controller-minted
+name `kubecoder-<hash>` (distinct from the `env-id`). The `url` is a
+`vscode://vscode-remote/tunnel+<name>/<path>?windowId=_blank` deep link that opens the project in a **new**
+window of the operator's **local** VS Code over the tunnel — not a web/browser editor link (D088).
+The `windowId=_blank` parameter is what makes it a new window with no
 `window.openFoldersInNewWindow` set locally.
 
 All three routes answer `409 capability-unavailable` **iff** the env's input contract carries no
@@ -168,7 +167,7 @@ All three routes answer `409 capability-unavailable` **iff** the env's input con
 `200` → the resulting **tunnel status**, `state` ∈ `inactive | starting | login_required | active`.
 An already-running tunnel is a no-op answering the current status; a failed spawn answers `inactive`.
 ```jsonc
-{ "state": "active",  "url": "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank" }
+{ "state": "active",  "url": "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/Widgets/Widgets.code-workspace?windowId=_blank" }
 { "state": "starting" }
 { "state": "login_required",                       // only if the SHARED identity isn't authed yet — once, ever
   "verificationUri": "https://github.com/login/device", "userCode": "ABCD-1234",
@@ -202,15 +201,15 @@ block; the check runs before the operation. `/status`'s `sshd` block is always p
 `200` → the **sshd status**, read-only — the shape `/status` carries:
 ```jsonc
 { "state": "running",                          // disabled | awaiting-identity | starting | running | failed
-  "url": "vscode://vscode-remote/ssh-remote+ubuntu@pvginkel-designassistant-a3efb1.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
+  "url": "vscode://vscode-remote/ssh-remote+ubuntu@acme-widgets-a3efb1.envs.example.com/work/Widgets/Widgets.code-workspace?windowId=_blank",
   "certificateNotAfter": "2026-06-23T18:25:10Z" }
 ```
 `url` is the worker-built Remote-SSH deep link — authority `ubuntu@<sshd.host>` from the input
 contract, path chosen by the same rule as the tunnel deep link's — present **iff** `state` is
 `running`; the controller rewrites it to its own https `ssh/open` redirect before surfacing it
-([D089](../../../KubeCoderSpecs/decisions.md#d089)). `certificateNotAfter` is the delivered host certificate's expiry,
-`null` while none is in play: `awaiting-identity` is the state before the controller's first push,
-and a bare host key with no certificate is a `running` sshd, not a failure.
+(D089). `certificateNotAfter` is the delivered host certificate's expiry, `null` while none is in
+play: `awaiting-identity` is the state before the controller's first push, and a bare host key with
+no certificate is a `running` sshd, not a failure.
 
 ### `PUT /capabilities/sshd/host-identity`
 The controller pushes the env's host key, and its certificate when it holds one — the **whole**
@@ -249,7 +248,7 @@ server on the first request it gets, and nothing of the worker's sends it one.
 `/status`'s `editor` block is always present:
 ```jsonc
 { "state": "running",                                                  // starting | running | failed
-  "opens": "/work/DesignAssistant/DesignAssistant.code-workspace",     // the folder or workspace file on disk; present iff `state` is `running`
+  "opens": "/work/Widgets/Widgets.code-workspace",                     // the folder or workspace file on disk; present iff `state` is `running`
   "port": 44558 }                                                      // the gate's port on the pod's address; present iff `state` is `running`
 ```
 Each start reads the environment's editor token, or makes it, then binds the gate, then starts the
@@ -326,7 +325,7 @@ A single **session view** shape — `name`, `title`, `state`, `mode`, `cwd`, `la
 no consumer re-declares it.
 
 - `cwd` — the session's recorded working directory as the **absolute path under `/work`** (e.g.
-  `/work/DesignAssistant`), a truthful per-session fact (D081); this absolute output form is distinct
+  `/work/Widgets`), a truthful per-session fact (D081); this absolute output form is distinct
   from the manifest input `cwd` (always `/work`-relative; D134) below.
 - `title` — the session's **display label**, derived by the worker from the Claude transcript.
   **Required and never empty** on every view, so a consumer derives no label of its own. It rides
@@ -366,10 +365,10 @@ no consumer re-declares it.
 ```jsonc
 { "sessions": [
     { "name": "claude",   "title": "Reviewing the deploy chart",  "state": "running",
-      "mode": "interactive", "cwd": "/work/DesignAssistant",
+      "mode": "interactive", "cwd": "/work/Widgets",
       "lastActivityAt": "2026-06-16T18:40:11Z", "working": true },
     { "name": "claude-2", "title": "Porting the title algorithm", "state": "stopped",
-      "mode": "headless",    "cwd": "/work/DesignAssistant",
+      "mode": "headless",    "cwd": "/work/Widgets",
       "lastActivityAt": "2026-06-16T18:10:02Z", "working": false, "sessionId": "8c1f…" }
   ] }
 ```
@@ -377,15 +376,14 @@ no consumer re-declares it.
 so an env with no sessions answers `{}` here and on the worker's loopback list — the `sessions` key
 is **absent**, never `null` and never `[]`. Read the absent key as the empty list. The controller
 re-serializes the proxied read through its own models, which never drop an unset field
-([D083](../../../KubeCoderSpecs/decisions.md#d083)), so the same empty answer reaches surface ① as `{"sessions": []}`
-(see [`controller-api.md`](controller-api.md)).
+(D083), so the same empty answer reaches surface ① as `{"sessions": []}` (see
+[`controller-api.md`](controller-api.md)).
 
 ### Start a session
 `POST /sessions` with an **optional** body carrying the operator's chosen launch `cwd`
-([D104](../../../KubeCoderSpecs/decisions.md#d104)) — a **`/work`-relative or absolute** path the worker resolves through
-its single rule (D091) and records as the session's cwd (D081); absent ⇒ the env's configured cwd.
-The body carries no name — every create allocates the lowest free `claude`, `claude-2`, … over the
-live cross-kind union.
+(D104) — a **`/work`-relative or absolute** path the worker resolves through its single rule (D091)
+and records as the session's cwd (D081); absent ⇒ the env's configured cwd. The body carries no name
+— every create allocates the lowest free `claude`, `claude-2`, … over the live cross-kind union.
 
 `initialPrompt` is the session's **first user turn**: the worker hands it to the launched `claude` at
 spawn, so a created session comes up already working on it. It is **one-shot at launch** — nothing
@@ -398,7 +396,7 @@ without one.
 on this surface-③ contract.
 ```jsonc
 // request body (optional) — absent ⇒ launch in the env's configured cwd with no first turn
-{ "cwd": "DesignAssistant/docs", "initialPrompt": "Run the slice's test phase." }
+{ "cwd": "Widgets/docs", "initialPrompt": "Run the slice's test phase." }
 ```
 `200` → a **session op result**. The create is **optimistic** (D157): the worker persists the row,
 emits the open-session signal and answers as soon as tmux has spawned Claude — *before* the
@@ -441,31 +439,31 @@ kinds; `attached` is interactive-only (a tmux client is attached); `status` / `t
 are optional, and how "no value for the other kind" appears on the wire depends on which surface you
 read: **this one omits the key entirely** (the worker's Go projection), while the **controller's
 proxy on surface ① carries it present-but-`null`**, because the controller re-serializes the
-snapshot through models that never drop an unset optional ([D083](../../../KubeCoderSpecs/decisions.md#d083)). A consumer
-must treat both an absent key and a `null` one as "not this kind's field". `lastActivityAt` and
-`title` carry the same meaning here as on the session view above, so the snapshot and the list can
-never disagree about either.
+snapshot through models that never drop an unset optional (D083). A consumer must treat both an
+absent key and a `null` one as "not this kind's field". `lastActivityAt` and `title` carry the same
+meaning here as on the session view above, so the snapshot and the list can never disagree about
+either.
 ```jsonc
 // headless
 { "name": "claude", "title": "Porting the title algorithm", "mode": "headless",
-  "cwd": "/work/DesignAssistant", "lastActivityAt": "2026-06-16T18:40:11Z",
+  "cwd": "/work/Widgets", "lastActivityAt": "2026-06-16T18:40:11Z",
   "status": "busy", "turn": 3, "sessionId": "8c1f…", "agent": "claude", "model": "sonnet" }
 // interactive
 { "name": "claude", "title": "Reviewing the deploy chart", "mode": "interactive",
-  "cwd": "/work/DesignAssistant",
+  "cwd": "/work/Widgets",
   "lastActivityAt": "2026-06-16T18:40:11Z", "attached": true }
 ```
 
 ### Create a headless session
 `POST /sessions/headless` with an **optional** request body (every field optional):
 ```jsonc
-{ "cwd": "DesignAssistant/docs", "resume": "8c1f…", "agent": "claude",
+{ "cwd": "Widgets/docs", "resume": "8c1f…", "agent": "claude",
   "model": "sonnet", "reasoningEffort": "high",
   "env": ["TZ=UTC", "GREETING=hello,world"],
   "disableSlashCommands": true, "strictMcpConfig": true,
   "mcpConfig": [".mcp.json", "{\"mcpServers\":{\"probe\":{\"command\":\"probe\"}}}"],
   "enableCrossSessionMessaging": true, "disableFleetAdmin": true,
-  "sandbox": true, "sandboxWritableDirs": ["/work/DesignAssistant/out"], "sandboxReadOnlyCwd": true }
+  "sandbox": true, "sandboxWritableDirs": ["/work/Widgets/out"], "sandboxReadOnlyCwd": true }
 ```
 `cwd` is a `/work`-relative or absolute launch path (D091); `resume` is a prior `sessionId` to
 resume; `agent` / `model` / `reasoningEffort` select the driven agent's parameters. `env` is an
@@ -660,7 +658,7 @@ hooks'. Each route below names its own caller.
 ```jsonc
 // GET /local/sessions — the session view
 { "name": "claude", "title": "Reviewing the deploy chart", "state": "running",
-  "mode": "interactive", "cwd": "/work/DesignAssistant",
+  "mode": "interactive", "cwd": "/work/Widgets",
   "lastActivityAt": "2026-06-16T18:40:11Z", "working": false }
 ```
 
@@ -675,7 +673,7 @@ directory name — compared **case-insensitively**, with runs of ASCII digits re
 within a repo in `git ls-files` order. The work root is re-listed per call, so a repo cloned into a
 running pod becomes a candidate without a restart.
 ```jsonc
-{ "cwds": ["DesignAssistant", "DesignAssistant/docs"], "configuredCwd": "DesignAssistant" }
+{ "cwds": ["Widgets", "Widgets/docs"], "configuredCwd": "Widgets" }
 ```
 `configuredCwd` is the folder a create with no `cwd` launches in — the worker's resolved launch cwd
 (D091) — in the same D087 display form, so a consumer compares it against `cwds` as a plain string.
@@ -684,7 +682,7 @@ It is **required**: present in every state, whether or not it is among the candi
 An empty discovery drops `cwds` alone: the Go projection carries `omitempty` on the list, so the
 body is `{"configuredCwd": "…"}` — the `cwds` key **absent**, never `null` and never `[]`.
 
-### Viewer-presence claim channel ([D202](../../../KubeCoderSpecs/decisions.md#d202))
+### Viewer-presence claim channel (D202)
 **`POST /local/viewers`** — one VS Code window's snapshot of the tmux client PIDs of the session
 panels it currently has open, sent on a 5 s heartbeat and on panel open/close. **Worker-internal**,
 non-contract JSON body `{ "pids": [<int>, …] }` and nothing else: no window identity and no session
@@ -698,7 +696,7 @@ unclaimed past a grace window; the rule and its jurisdiction fence are the worke
 also its window's heartbeat: it holds `/status`'s [`activity`](#get-status--detail) in use for the
 same 30 s grace.
 
-### SessionStart report ([D099](../../../KubeCoderSpecs/decisions.md#d099))
+### SessionStart report (D099)
 **`POST /local/sessions/started`** — the Claude **SessionStart hook** reports a started session here
 instead of dropping a marker file (markers `sessions/<name>.json` are gone). **Worker-internal** JSON
 body `{ name, sessionId, cwd, lastActivityAt, source }` — the registry slot name plus the
@@ -724,7 +722,7 @@ exactly **one** `status-changed` poke: the registry write fires it on a successf
 route fires it itself only when the fold wrote nothing. Headless sessions do not use this route: the
 engine signals from the turn boundaries it already holds in-process.
 
-### Open-session push channel ([D103](../../../KubeCoderSpecs/decisions.md#d103))
+### Open-session push channel (D103)
 On the same localhost bind, an **open-session** push channel for the in-pod VS Code session-restore
 extension. These shapes are **worker-local, non-contract** (no `kubecoder-contracts` wire type); the
 controller never sees them. The channel is a **separate hub instance + type** from the surface-③
@@ -736,15 +734,15 @@ subscriber and vice-versa.
   `data: {"name":"…","cwd":"…","windowId":"…","launchId":"…"}\n\n` — the session name, its resolved
   absolute cwd, the **originating VS Code window id** when the request that produced the signal
   carried one (`windowId` omitted otherwise, meaning "open in every window";
-  [D143](../../../KubeCoderSpecs/decisions.md#d143)), and the **launch id** of the extension-launched panel whose own
-  process emitted it, omitted otherwise ([D201](../../../KubeCoderSpecs/decisions.md#d201)). A
-  subscriber **declares** its window with an optional `?windowId=` query parameter, never validated
-  and never rejected — an absent or unparseable value degrades to "declared none", which accepts
-  every signal. The launch id takes **no** part in routing or deliverability: it is relayed verbatim
-  so the window that minted it recognises the session as one of its own panels'. Every frame still
-  reaches every subscriber; the consumer applies the routing predicate itself.
+  D143), and the **launch id** of the extension-launched panel whose own process emitted it, omitted
+  otherwise (D201). A subscriber **declares** its window with an optional `?windowId=` query
+  parameter, never validated and never rejected — an absent or unparseable value degrades to
+  "declared none", which accepts every signal. The launch id takes **no** part in routing or
+  deliverability: it is relayed verbatim so the window that minted it recognises the session as one
+  of its own panels'. Every frame still reaches every subscriber; the consumer applies the routing
+  predicate itself.
   ```
-  data: {"name":"claude-2","cwd":"/work/DesignAssistant","windowId":"w1"}
+  data: {"name":"claude-2","cwd":"/work/Widgets","windowId":"w1"}
   ```
 - **`POST /local/sessions/{name}/open`** — ask the extension to open an **existing** session by
   name, **signal-only** (creates no session). Optional body `{ "windowId": "…", "launchId": "…" }`,
@@ -816,7 +814,7 @@ server — **D002 holds**; this adds to the worker's surface, it does not supers
 
 ### `GET /notifications` — subscribe to the notification stream
 - Same per-env **bearer auth** as the rest of ③ — missing/invalid token → `401`
-  ([D004](../../../KubeCoderSpecs/decisions.md#d004)).
+  (D004).
 - `Content-Type: text/event-stream`; the worker emits one SSE `data:` frame per forward plus
   periodic keepalive comments to hold the connection open.
 - The stream carries the MCP tool-call forward (`notification`), emitted when the in-pod Claude
@@ -830,8 +828,7 @@ server — **D002 holds**; this adds to the worker's surface, it does not supers
   from the turn boundaries its engine already holds in-process — a send, an interrupt and the turn's
   resolution. That poke carries no payload and is
   never itself the data source — it is a pure **cache-invalidation** signal
-  ([D126](../../../KubeCoderSpecs/decisions.md#d126)/[D097](../../../KubeCoderSpecs/decisions.md#d097)/[D099](../../../KubeCoderSpecs/decisions.md#d099)); the
-  `kind` set is extensible later.
+  (D126/D097/D099); the `kind` set is extensible later.
 - **Best-effort, no replay/buffering:** a forward is delivered to the currently-connected
   subscriber(s) and **dropped if none is connected** — a forward produced while the controller is
   briefly unsubscribed is lost (a known, accepted limitation).
@@ -840,13 +837,13 @@ Each frame is the **`AgentNotificationForward`** shape (defined in `kubecoder-co
 single source of truth) — a flat envelope keyed by a closed `kind` discriminator:
 ```jsonc
 // notification — Claude asked to push a message to the operator (the bot decides to broadcast)
-data: { "envId": "pvginkel-designassistant-a3efb1", "kind": "notification",
+data: { "envId": "acme-widgets-a3efb1", "kind": "notification",
         "message": "build is green — deploying" }
 
 // status-changed — payload-less poke: any part of the env's worker-status document (phase,
 // advisory setup, the session set, tunnel, sshd, the editor, or activity) changed, re-project it — a Claude turn
 // boundary is one such change. Only envId + kind; message is absent.
-data: { "envId": "pvginkel-designassistant-a3efb1", "kind": "status-changed" }
+data: { "envId": "acme-widgets-a3efb1", "kind": "status-changed" }
 ```
 The worker **forwards, it does not act**: it sends no Telegram message. The controller branches on
 `kind`:
@@ -854,16 +851,14 @@ The worker **forwards, it does not act**: it sends no Telegram message. The cont
 - `notification` → forward `message` verbatim onto surface ①'s fleet-stream notification channel
   (the bot alone decides to broadcast).
 - `status-changed` → re-pull `GET /status` into the cache, reconcile, and re-render the env-detail
-  card ([D126](../../../KubeCoderSpecs/decisions.md#d126)/[D097](../../../KubeCoderSpecs/decisions.md#d097)). It is **not** re-broadcast to the
-  operator like a `notification`.
+  card (D126/D097). It is **not** re-broadcast to the operator like a `notification`.
 
 ## In-pod MCP server (Claude ↔ worker, `127.0.0.1` only)
 
 Separate from surface ③ (and **not** the SSE endpoint above): a **localhost-only MCP server** the
 in-pod Claude connects to over the **MCP Streamable HTTP** transport, bound to **`127.0.0.1:44557`**
-([D074](../../../KubeCoderSpecs/decisions.md#d074)). It carries no bearer token — the **loopback bind is the security
-boundary**, like the localhost session sub-path. It advertises two tools, served verbatim from the
-contracts package:
+(D074). It carries no bearer token — the **loopback bind is the security boundary**, like the
+localhost session sub-path. It advertises two tools, served verbatim from the contracts package:
 
 - **`notification`** — takes a short `message` (Telegram HTML-style markup may be used). A call
   performs **no local action and decides nothing**: the worker forwards it onto the
@@ -886,7 +881,7 @@ byte-identical for every pod. A freshly launched Claude discovers both tools wit
 
 ---
 
-## Env name (surface ③) ([D113](../../../KubeCoderSpecs/decisions.md#d113))
+## Env name (surface ③) (D113)
 
 The worker maintains the per-pod runtime file `/run/kubecoder/env-name` (the env's display name on a
 single line; **absent** when no name is set, so a reader falls back to the pod hostname). It is
@@ -930,35 +925,34 @@ malformed/empty body reads as `""` — a clear):
 # Worker input contract (mounted)
 
 The **non-HTTP** half of the boundary: how the controller tells a worker what env it
-is, without a fetch ([D003](../../../KubeCoderSpecs/decisions.md#d003)). Exact paths/format are the
-implementer's call; this fixes the *content*.
+is, without a fetch (D003). Exact paths/format are the implementer's call; this fixes the *content*.
 
 ### Per-env ConfigMap — e.g. mounted at `/etc/kubecoder/env.json`
 ```jsonc
 {
-  "envId": "pvginkel-designassistant-a3efb1",
-  "cwd": "DesignAssistant",                 // ALWAYS present (the controller defaults the optional manifest key to the repo's dir name); always /work-relative (D134) — see the launch-dir rule below
-  "dnsName": "pvginkel-designassistant-a3efb1.home",   // the env's DNS name (`<env-id>.<deployment dnsSuffix>`) — the authority every URL below is built on, and the same value `sshd.host` carries where that block is composed
+  "envId": "acme-widgets-a3efb1",
+  "cwd": "Widgets",                         // ALWAYS present (the controller defaults the optional manifest key to the repo's dir name); always /work-relative (D134) — see the launch-dir rule below
+  "dnsName": "acme-widgets-a3efb1.envs.example.com",   // the env's DNS name (`<env-id>.<deployment dnsSuffix>`) — the authority every URL below is built on, and the same value `sshd.host` carries where that block is composed
   "memoryLimit": "9Gi",                     // the dev container's memory limit, verbatim from the profile THIS pod was composed with
   "github": { "level": "rw" },              // none | rw
   "codeTunnel": { "autoStart": false,       // present ONLY where the deployment enabled the tunnel (`controllerConfig.codeTunnel`, off by default), and `autoStart` is that same block's — deployment-wide, so identical on every env, with no per-manifest and no per-profile override. Omit the whole object → capability disabled (→ 409 capability-unavailable on all three tunnel routes).
                   "tunnelName": "kubecoder-a3efb1" },   // <=20 chars (VS Code limit) — controller generates a short unique name (kubecoder-<6hex>)
-  "sshd": { "host": "pvginkel-designassistant-a3efb1.home",   // the env's DNS name — the authority the worker builds its ssh-remote deep link on
+  "sshd": { "host": "acme-widgets-a3efb1.envs.example.com",   // the env's DNS name — the authority the worker builds its ssh-remote deep link on
             "port": 44522,                                    // the IN-POD listener; the env Service maps 22 onto it
-            "authorizedKeys": ["ssh-ed25519 AAAA… pieter@workstation"] },   // verbatim OpenSSH public-key lines from `controllerConfig.sshd`, the whole user-auth story (pubkey only, no PAM, no passwords). Deployment-wide, so identical on every env; a change takes effect on the next roll, like the rest of this file. Omit the whole object → capability disabled (→ 409 capability-unavailable on both sshd routes, `state: disabled` on /status).
+            "authorizedKeys": ["ssh-ed25519 AAAA… jdoe@workstation"] },   // verbatim OpenSSH public-key lines from `controllerConfig.sshd`, the whole user-auth story (pubkey only, no PAM, no passwords). Deployment-wide, so identical on every env; a change takes effect on the next roll, like the rest of this file. Omit the whole object → capability disabled (→ 409 capability-unavailable on both sshd routes, `state: disabled` on /status).
   "preamble": { "instructions": "The web app serves on :5000." },   // env-level free text the worker surfaces through `kc env describe`, NOT the rendered CLAUDE.md — that template carries no instruction slot (D147). Static text — no templating. default "" (nothing surfaced)
   "instructionSections": [                  // per-service/per-tool instruction blocks (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a controller-chosen deterministic order. `kc env describe` renders `name` as a heading, `instructions` as the body. default [] (omitted when empty)
     { "name": "postgres", "instructions": "Postgres listens on :5432; connect with psql." }
   ],
   "ports": [                                // the env's application ports as the POD was composed with them (the manifest's `ports`), each with the URL its type derives — an `sslOffload` http port's is the https edge host with NO `:port` (D086), an L4 port has none. The `Port` shape surface ① projects, from the same derivation. default []
-    { "name": "web", "port": 5000, "type": "http", "url": "http://pvginkel-designassistant-a3efb1.home:5000" }
+    { "name": "web", "port": 5000, "type": "http", "url": "http://acme-widgets-a3efb1.envs.example.com:5000" }
   ],
   "services": [                             // the service sidecars the pod carries, in manifest order: the catalog service's own name (the key `instructionSections` uses), the ports it publishes, typed from the catalog entry, and `memoryLimit`, the limit its container was composed with — the catalog container's, or the manifest selector's `resources` override (a Kubernetes quantity; REQUIRED on every entry). A service exposing nothing carries []. default []
-    { "name": "minio", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://pvginkel-designassistant-a3efb1.home:9000" } ], "memoryLimit": "512Mi" }
+    { "name": "minio", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://acme-widgets-a3efb1.envs.example.com:9000" } ], "memoryLimit": "512Mi" }
   ],
   "packages": ["openjdk-8-jdk"],            // apt packages installed BEFORE the setup hooks. default []
   "setup": ["uv sync"],                     // hooks the worker runs in cwd. default []
-  "repoDirs": ["DesignAssistant", "shared-lib"],  // ordered /work-relative dir NAMES of the already-cloned checkouts (primary first, then extras in config order) — the `kc project` fan-out set (D045: the controller clones, this only names the dirs). default []
+  "repoDirs": ["Widgets", "shared-lib"],  // ordered /work-relative dir NAMES of the already-cloned checkouts (primary first, then extras in config order) — the `kc project` fan-out set (D045: the controller clones, this only names the dirs). default []
   "kubeconfigs": [                          // the kubeconfig files the controller file-projected for this env (D085), in projection order — one entry per file the pod carries under ~/.kube, each carrying the deployment's own description of it. Read only to render the CLAUDE.md kubeconfig section (declarative, no fetch and no stat of ~/.kube — D003). default [] — a deployment that declares no kubeconfig projects none and the section is omitted
     { "file": "config", "description": "contexts dev and prd (current prd), read-only on every resource of both clusters except Secrets and the exec, attach, portforward and proxy subresources, plus read-write in prd's development namespace" }
   ],
@@ -978,38 +972,36 @@ each list may be empty.
 **A compose-time snapshot, not a live view.** The controller writes this ConfigMap **only
 immediately before creating the pod that mounts it**, so what a pod reads is what that pod was
 composed from: an edit to the repo's `.kubecoder/config.yaml` reaches the projection on surface ①
-at once ([D045](../../../KubeCoderSpecs/decisions.md#d045)) and this file on the **next** bring-up,
-never behind a running pod's back. That is what makes `dnsName`, `memoryLimit`, `ports`,
-`services`, the capability flags and the blurbs a uniform picture of the running pod rather than of
-the file on disk.
+at once (D045) and this file on the **next** bring-up, never behind a running pod's back. That is
+what makes `dnsName`, `memoryLimit`, `ports`, `services`, the capability flags and the blurbs a
+uniform picture of the running pod rather than of the file on disk.
 
 **Not here:** **no `repo`/`ref`/`repos`** — the controller clones the repos under `/work` before
-composing the pod ([D045](../../../KubeCoderSpecs/decisions.md#d045)), so the worker still **never clones** and `repoDirs`
-carries directory names only. (A repo's default branch may carry a terse `ref:`-only redirection the
-controller follows on a fresh clone before re-reading the full manifest.) **No `tools`** either:
-unlike `packages`, the manifest's `tools` sidecars ([D078](../../../KubeCoderSpecs/decisions.md#d078)) are
-controller-consumed (composed into the pod) and are **not** projected to the worker. Checkout root is
-**`/work`** (repos at `/work/<path>`).
+composing the pod (D045), so the worker still **never clones** and `repoDirs` carries directory
+names only. (A repo's default branch may carry a terse `ref:`-only redirection the controller
+follows on a fresh clone before re-reading the full manifest.) **No `tools`** either: unlike
+`packages`, the manifest's `tools` sidecars (D078) are controller-consumed (composed into the pod)
+and are **not** projected to the worker. Checkout root is **`/work`** (repos at `/work/<path>`).
 
 **Launch dir:** the manifest's `cwd` is optional, defaults to the repo's own directory name, and is
 **always `/work`-relative** — the key takes the filesystem-landing
-rule ([D134](../../../KubeCoderSpecs/decisions.md#d134)): non-blank, non-absolute, no `.`/`..` segment (multi-segment
-allowed), so an absolute value fails the manifest parse and never reaches `env.json`. The worker
-joins it onto `/work` exactly once for the **absolute launch dir** ([D091](../../../KubeCoderSpecs/decisions.md#d091) —
-that rule's absolute-verbatim branch, never `/work/work/…`, serves the ad hoc
-[session `cwd`](#start-a-session), which carries no manifest gate), and Claude launches there, picks
-up its `CLAUDE.md` and scopes resume from it ([D041](../../../KubeCoderSpecs/decisions.md#d041)). If the resolved dir does
-not exist the **tmux** launch path launches in `/work` (else `$HOME`) with a loud warning rather than
-bricking bring-up; the **headless** kind has no such fallback and fails the spawn instead.
+rule (D134): non-blank, non-absolute, no `.`/`..` segment (multi-segment allowed), so an absolute
+value fails the manifest parse and never reaches `env.json`. The worker joins it onto `/work`
+exactly once for the **absolute launch dir** (D091 — that rule's absolute-verbatim branch, never
+`/work/work/…`, serves the ad hoc [session `cwd`](#start-a-session), which carries no manifest
+gate), and Claude launches there, picks up its `CLAUDE.md` and scopes resume from it (D041). If the
+resolved dir does not exist the **tmux** launch path launches in `/work` (else `$HOME`) with a loud
+warning rather than bricking bring-up; the **headless** kind has no such fallback and fails the
+spawn instead.
 
 ### Per-env Secret — the two tokens + the checksum key
 - `controlToken` (→ `KUBECODER_CONTROL_TOKEN`) — the per-env bearer the worker validates on **this**
   API (surface ③).
-- `selfActionToken` (→ `KUBECODER_ENV_TOKEN`, [D102](../../../KubeCoderSpecs/decisions.md#d102)) — the per-env **surface-①
-  self-action bearer**, shaped `"<env-id>.<secret>"` so the controller's guard can split the env-id
-  off, and **distinct** from the control token. An in-pod client presents it **verbatim** to the
-  controller's REST API (see [controller-api.md](controller-api.md)); the controller authorizes it
-  only for the env's own whitelisted self-actions.
+- `selfActionToken` (→ `KUBECODER_ENV_TOKEN`, D102) — the per-env **surface-① self-action bearer**,
+  shaped `"<env-id>.<secret>"` so the controller's guard can split the env-id off, and **distinct**
+  from the control token. An in-pod client presents it **verbatim** to the controller's REST API
+  (see [controller-api.md](controller-api.md)); the controller authorizes it only for the env's own
+  whitelisted self-actions.
 - `checksumKey` — the random key of the env's secret checksums, by which the controller tells
   whether a Secret value the pod read at its start has changed. It is the **controller's own**:
   no container receives it and no client presents it, because whoever holds it can test a guess of a
@@ -1020,27 +1012,26 @@ is **absent** — the Secret, or that key of it. A read that fails, or a stored 
 decode, mints nothing and fails the bring-up: a pod still up holds the tokens it started with, and a
 fresh one would answer every later call with a `401`. The secret **catalog** values are **not** here
 — they are projected as env vars by the controller (next section), referencing the shared ESO catalog
-Secret ([D031](../../../KubeCoderSpecs/decisions.md#d031)).
+Secret (D031).
 
-**Kubeconfig files** ([D085](../../../KubeCoderSpecs/decisions.md#d085)): the controller additionally **file**-projects
-catalog keys as files under `~/.kube` (not env vars) — one per `controllerConfig.kubeconfigs` entry
-whose grant is in effect for the env: an entry declaring no grant is projected for **every** env, an
-entry behind a named grant only where the env's `capabilities.<name>` (or, unstated, that grant's
-deployment default) says so. Which files exist, what they are called and what they hold is the
-**deployment's** declaration — the controller names none of its own
-([D217](../../../KubeCoderSpecs/decisions.md#d217)), and a deployment declaring no entry projects no
-file. No `KUBECONFIG` is set and the files are never merged: `~/.kube/config` is what kubectl reads
-with no flag, and any other file is reached with an explicit `--kubeconfig`. The env.json
-`kubeconfigs` entries above are what the worker lists in CLAUDE.md.
+**Kubeconfig files** (D085): the controller additionally **file**-projects catalog keys as files
+under `~/.kube` (not env vars) — one per `controllerConfig.kubeconfigs` entry whose grant is in
+effect for the env: an entry declaring no grant is projected for **every** env, an entry behind a
+named grant only where the env's `capabilities.<name>` (or, unstated, that grant's deployment
+default) says so. Which files exist, what they are called and what they hold is the **deployment's**
+declaration — the controller names none of its own (D217), and a deployment declaring no entry
+projects no file. No `KUBECONFIG` is set and the files are never merged: `~/.kube/config` is what
+kubectl reads with no flag, and any other file is reached with an explicit `--kubeconfig`. The
+env.json `kubeconfigs` entries above are what the worker lists in CLAUDE.md.
 
 ### Pod-spec env vars
 - `KUBECODER_ENV_TOKEN` — the per-env **self-action token** projected via `secretKeyRef` from the
   per-env Secret's `selfActionToken` key (above), the bearer an in-pod client presents to surface ①
-  ([D102](../../../KubeCoderSpecs/decisions.md#d102)).
+  (D102).
 - `KUBECODER_CONTROLLER_URL` — a **plain** env var carrying the controller's **in-cluster** base URL
   (e.g. `http://kubecoder-controller.<ns>.svc.cluster.local:<port>`), the surface-① origin an in-pod
   client dials with `KUBECODER_ENV_TOKEN`. Sourced from the controller's required `internalBaseUrl`
-  config field ([D102](../../../KubeCoderSpecs/decisions.md#d102)).
+  config field (D102).
 - `KUBECODER_MCP_URL` / `KUBECODER_MCP_TOKEN` — the `fleetAdmin` pair: KubeCoder's own north MCP
   adapter endpoint as a **plain** value, and the adapter's static bearer via `secretKeyRef` from the
   Secret the controller's deployment named. **Both present or both absent**, on the **dev
@@ -1048,15 +1039,15 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   what an environment without fleet reach has. The endpoint alone, never the bearer, also reaches
   the `policy-render` init container, whose render writes it into the registration; no other
   container carries either. The bearer is the adapter's existing shared static token
-  ([D242](../../../KubeCoderSpecs/decisions.md#d242)), not a per-env credential, and it is never written into any file
-  the pod carries: the worker's MCP registration references the variable, not its value.
+  (D242), not a per-env credential, and it is never written into any file the pod carries: the
+  worker's MCP registration references the variable, not its value.
 - `KUBECODER_ENVIRONMENT_ID` (the env-id, set on every env pod so an in-env agent can introspect
-  which environment it is — [#53 / D085](../../../KubeCoderSpecs/decisions.md#d085); single `KUBECODER_` prefix per
-  [D106](../../../KubeCoderSpecs/decisions.md#d106)), `KUBECODER_CONTROL_PORT`.
-- `KUBECODER_ENVIRONMENT_NAME` — the env's **display name** ([D112](../../../KubeCoderSpecs/decisions.md#d112)/[D113](../../../KubeCoderSpecs/decisions.md#d113)),
-  the startup seed for `/run/kubecoder/env-name`. **Omitted entirely when no name is set** (never an
-  empty string) — its absence is what makes the worker leave the runtime file absent. Live changes
-  arrive via the surface-③ `POST /env-name` route above, not by re-reading this var.
+  which environment it is — #53 / D085; single `KUBECODER_` prefix per D106),
+  `KUBECODER_CONTROL_PORT`.
+- `KUBECODER_ENVIRONMENT_NAME` — the env's **display name** (D112/D113), the startup seed for
+  `/run/kubecoder/env-name`. **Omitted entirely when no name is set** (never an empty string) — its
+  absence is what makes the worker leave the runtime file absent. Live changes arrive via the
+  surface-③ `POST /env-name` route above, not by re-reading this var.
 - `KUBECODER_MANUAL_URL` — the operator manual's public address, `<externalBaseUrl>/help/`, derived
   by the controller from its own required config (no key of its own) and stamped on the **dev
   container** of every env pod. The worker renders its `kc` help footer and the per-env `CLAUDE.md`
@@ -1064,65 +1055,63 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   which is a tool sidecar, whose platform env block excludes it deliberately, or a pod composed by
   an older controller.
 - **`HOME` (`/home/<user>`) *is* the single shared ZFS home** mounted into every env pod
-  ([D061](../../../KubeCoderSpecs/decisions.md#d061)) — `~/.claude` (the one shared claude.ai credential + transcripts)
-  and `~/.claude.json` (incl. the operator's MCP config) live there, durable across pods, with no
-  per-env mount and no sync. Overlays layer on top of it ([D096](../../../KubeCoderSpecs/decisions.md#d096)): `.local`
-  arrives as an ImageVolume ([D075](../../../KubeCoderSpecs/decisions.md#d075)), and a controller-derived set of dirs —
-  the three `.vscode-*` server dirs and `.vscode-cli-data`, plus whatever the env's profile, the
-  manifest and the selected toolchains declare — is **per-env persistent** host storage. `.kube`
-  alone is a per-pod `emptyDir`, fresh on every pod start.
-- **No status-file env var** ([D099](../../../KubeCoderSpecs/decisions.md#d099)): there is **no `KUBECODER_STATUS_FILE`**
-  — `GET /status`, served from live in-memory holders, is the **only** status surface (the controller
-  pulls it into a cache). The worker daemon's durable state lives in a **private per-env directory**
-  at the **fixed literal** `/var/lib/kubecoder-worker` (a mount both halves agree on, not an env
-  var); the controller provisions/chowns/lifecycle-manages `<env-id>/state` there and **writes
-  nothing** into it. It reads exactly one thing out of it, and only where no worker can answer: the
-  session registry below, for an environment it holds no worker-status entry for ([D099](../../../KubeCoderSpecs/decisions.md#d099)
-  as narrowed). While a worker answers, the directory is not read at all. Its sole occupant is the
-  **runtime-state registry** `runtime-state.json`, carrying the
-  multi-session `RuntimeState` shape (`{ "sessions": [ <SessionEntry>, … ] }`, each entry `name` /
-  `sessionId` / `cwd` / `lastActivityAt` / `status ∈ {running, was-running}` / optional
-  `wasWorking` / optional `wasWorkingShell` / optional `nudgeQueued` / optional
-  `nudgeExclusion` / optional `title` / optional `transcriptMtime` / optional `transcriptSize`).
-  `lastActivityAt` stores the **last folded derivation, else the seed**: every Claude turn boundary
-  folds the derived last-message instant onto the row ([Turn-boundary poke](#turn-boundary-poke)),
-  and a row no boundary has reached yet still carries
-  what it was seeded with — the create's wall-clock, replaced by the `SessionStart` hook's stamp when
-  that reports. It is the durable **copy** of the live view's field, never its source: the surfaces
+  (D061) — `~/.claude` (the one shared claude.ai credential + transcripts) and `~/.claude.json`
+  (incl. the operator's MCP config) live there, durable across pods, with no per-env mount and no
+  sync. Overlays layer on top of it (D096): `.local` arrives as an ImageVolume (D075), and a
+  controller-derived set of dirs — the three `.vscode-*` server dirs and `.vscode-cli-data`, plus
+  whatever the env's profile, the manifest and the selected toolchains declare — is **per-env
+  persistent** host storage. `.kube` alone is a per-pod `emptyDir`, fresh on every pod start.
+- **No status-file env var** (D099): there is **no `KUBECODER_STATUS_FILE`** — `GET /status`, served
+  from live in-memory holders, is the **only** status surface (the controller pulls it into a
+  cache). The worker daemon's durable state lives in a **private per-env directory** at the **fixed
+  literal** `/var/lib/kubecoder-worker` (a mount both halves agree on, not an env var); the
+  controller provisions/chowns/lifecycle-manages `<env-id>/state` there and **writes nothing** into
+  it. It reads exactly one thing out of it, and only where no worker can answer: the session
+  registry below, for an environment it holds no worker-status entry for (D099 as narrowed). While a
+  worker answers, the directory is not read at all. Its sole occupant is the **runtime-state
+  registry** `runtime-state.json`, carrying the multi-session `RuntimeState` shape (`{ "sessions": [
+  <SessionEntry>, … ] }`, each entry `name` / `sessionId` / `cwd` / `lastActivityAt` / `status ∈
+  {running, was-running}` / optional `wasWorking` / optional `wasWorkingShell` / optional
+  `nudgeQueued` / optional `nudgeExclusion` / optional `title` / optional `transcriptMtime` /
+  optional `transcriptSize`). `lastActivityAt` stores the **last folded derivation, else the seed**:
+  every Claude turn boundary folds the derived last-message instant onto the row ([Turn-boundary
+  poke](#turn-boundary-poke)), and a row no boundary has reached yet still carries what it was
+  seeded with — the create's wall-clock, replaced by the `SessionStart` hook's stamp when that
+  reports. It is the durable **copy** of the live view's field, never its source: the surfaces
   derive per call and fall back to this only where no transcript resolves. `wasWorking` is the
-  worker-internal **restore-nudge evidence**: `true` when the session was still working at the moment
-  the pod went down. **Absent means it was not working** — a row written before the field existed and a row whose evidence could
-  not be established read alike, so the miss is always the harmless one. `wasWorkingShell` qualifies
-  a `true` `wasWorking`: `true` when the session's turn had finished with a background shell still
-  running, `false` when a turn was in flight. **Absent reads as a turn in flight**, so a verdict a
-  worker from before the field recorded nudges and counts as it always did. `nudgeQueued` is the
-  session's own **queued nudge**: `true` when the session asked, ahead of a restart it expected to
-  cause, to be nudged at the next boot. **Absent means no nudge is queued**, so a row written before
-  the field existed degrades to no nudge on the same terms. The boot restore consumes and clears
-  all three; none ever surfaces north of the registry (no `SessionView`, no status snapshot).
-  `nudgeExclusion` (`{ "lastUsedAt"?: <datetime> }`) is present while a restore nudge sent on
-  background-shell evidence is kept out of the environment's [`activity`](#get-status--detail): the
-  restore that sends that nudge sets it, recording the session's newest transcript message before it
-  as `lastUsedAt` (absent when none resolves). It holds across later restores until the session has a
-  turn of its own — a prompt after `lastUsedAt` other than the interrupted nudge's wording — which
-  clears it; a queued nudge clears it too. **Absent means no exclusion is in effect.** It is
-  worker-internal like the evidence fields.
-  `title` is the row's **derived display label** — the durable copy of what `SessionView.title`
-  carries on the live list. **Absent means no title has been established**, and the reader falls
-  back to the entry's `name`, matching the worker's own never-empty rule; a registry file written
-  before the field existed therefore reads as name-titled rows until the worker rewrites them.
-  `transcriptMtime` / `transcriptSize` are the transcript file's modification time and byte size as
-  of the derivation this row's `title` came out of — the pair the worker's in-memory title memo is
-  keyed on, stored so a title can be told stale against a `stat` alone rather than by re-parsing a
-  transcript that has no size bound. They date the **derivation**, not the title, so they carry
-  meaning beside an absent `title` as well: a derivation that resolved no label is still a
-  derivation. **Absent means the row cannot be qualified** and is re-derived; like the two evidence
-  fields, neither ever surfaces north of the registry. The exact file path and its atomic IO are
-  the worker's own; this contract owns only the shape it serializes.
+  worker-internal **restore-nudge evidence**: `true` when the session was still working at the
+  moment the pod went down. **Absent means it was not working** — a row written before the field
+  existed and a row whose evidence could not be established read alike, so the miss is always the
+  harmless one. `wasWorkingShell` qualifies a `true` `wasWorking`: `true` when the session's turn
+  had finished with a background shell still running, `false` when a turn was in flight. **Absent
+  reads as a turn in flight**, so a verdict a worker from before the field recorded nudges and
+  counts as it always did. `nudgeQueued` is the session's own **queued nudge**: `true` when the
+  session asked, ahead of a restart it expected to cause, to be nudged at the next boot. **Absent
+  means no nudge is queued**, so a row written before the field existed degrades to no nudge on the
+  same terms. The boot restore consumes and clears all three; none ever surfaces north of the
+  registry (no `SessionView`, no status snapshot). `nudgeExclusion` (`{ "lastUsedAt"?: <datetime>
+  }`) is present while a restore nudge sent on background-shell evidence is kept out of the
+  environment's [`activity`](#get-status--detail): the restore that sends that nudge sets it,
+  recording the session's newest transcript message before it as `lastUsedAt` (absent when none
+  resolves). It holds across later restores until the session has a turn of its own — a prompt after
+  `lastUsedAt` other than the interrupted nudge's wording — which clears it; a queued nudge clears
+  it too. **Absent means no exclusion is in effect.** It is worker-internal like the evidence
+  fields. `title` is the row's **derived display label** — the durable copy of what
+  `SessionView.title` carries on the live list. **Absent means no title has been established**, and
+  the reader falls back to the entry's `name`, matching the worker's own never-empty rule; a
+  registry file written before the field existed therefore reads as name-titled rows until the
+  worker rewrites them. `transcriptMtime` / `transcriptSize` are the transcript file's modification
+  time and byte size as of the derivation this row's `title` came out of — the pair the worker's
+  in-memory title memo is keyed on, stored so a title can be told stale against a `stat` alone
+  rather than by re-parsing a transcript that has no size bound. They date the **derivation**, not
+  the title, so they carry meaning beside an absent `title` as well: a derivation that resolved no
+  label is still a derivation. **Absent means the row cannot be qualified** and is re-derived; like
+  the two evidence fields, neither ever surfaces north of the registry. The exact file path and its
+  atomic IO are the worker's own; this contract owns only the shape it serializes.
 - **Secret env vars named by the manifest**: the manifest's `secrets:` maps
   `ENV_VAR_NAME → catalog-name` (e.g. `OPENAI_API_KEY → openai-api-key`); the controller injects each
   as that env var via `secretKeyRef` against the ESO catalog Secret
-  ([D031](../../../KubeCoderSpecs/decisions.md#d031)) — the app sees exactly the names it expects, with no glue layer.
+  (D031) — the app sees exactly the names it expects, with no glue layer.
 - **Secret files named by the manifest**: each catalog key the manifest lists under `secretFiles:`
   is the file `/run/secrets/<key>` — one read-only Secret volume over the ESO catalog Secret, in
   memory, mounted whole (no `subPath`, so a rotated key reaches the running pod) on the dev
@@ -1144,43 +1133,40 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   deployment's secrets, the recovery pod carries them too.
 - **Tunnel env**: `VSCODE_CLI_DATA_DIR` (→ the **per-env persistent** `~/.vscode-cli-data`
   overlay, so the CLI's `code_tunnel.json` tunnel identity survives the pod —
-  [D188](../../../KubeCoderSpecs/decisions.md#d188)), `VSCODE_CLI_USE_FILE_KEYCHAIN=1`, `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT=1`
-  ([D042](../../../KubeCoderSpecs/decisions.md#d042)). The shared persisted login the worker seeds from / writes the first
-  login back to is `~/.vscode-cli-shared` **in the shared home**, derived from HOME rather than its
-  own env var ([D061](../../../KubeCoderSpecs/decisions.md#d061)).
+  D188), `VSCODE_CLI_USE_FILE_KEYCHAIN=1`, `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT=1` (D042). The
+  shared persisted login the worker seeds from / writes the first login back to is
+  `~/.vscode-cli-shared` **in the shared home**, derived from HOME rather than its own env var
+  (D061).
 - `GH_TOKEN` / git credential-helper material for the `github` level.
 
-### The worker app is mounted in, not baked ([D121](../../../KubeCoderSpecs/decisions.md#d121))
+### The worker app is mounted in, not baked (D121)
 The worker ships as its own `scratch` image that is **never run**, and its image **root is the
 binaries directory**: the controller declares it as a Kubernetes **ImageVolume** mounted
 **read-only** at `/opt/kubecoder/bin` on the dev container, carrying `worker` (the static Go binary)
 plus build-time relative symlinks to it — `kc`, `cexec`, `cexecd`, `kanikod`, `renderpolicy` and
 `imagebuilder/kaniko`, as the layout table in
 [binary-modes.md](../../worker/docs/binary-modes.md#packaging-and-delivery) lists them.
-`basename(argv[0])` selects the mode ([D125](../../../KubeCoderSpecs/decisions.md#d125)) — `worker` the daemon, `kc` the
-in-pod CLI, `cexec` the exec shim — so `/opt/kubecoder/bin` leading `PATH` is what makes the CLIs
-reachable. The packaged VS Code session-restore extension is a **second** ship image, mounted at
-`/opt/kubecoder/share`, where the worker resolves it relative to its own executable
-(`../share/extension.vsix`, [D095](../../../KubeCoderSpecs/decisions.md#d095)). Neither takes a `subPath` — this cluster
-silently ignores it on an ImageVolume — so each image root lands whole at the path its contents
-belong at and `/opt/kubecoder` itself is an ordinary dev-container directory holding the two as
-siblings. There is **no** worker-staging init container and no `emptyDir` copy: updating the agent
-republishes those images and does not rebuild the dev image.
+`basename(argv[0])` selects the mode (D125) — `worker` the daemon, `kc` the in-pod CLI, `cexec` the
+exec shim — so `/opt/kubecoder/bin` leading `PATH` is what makes the CLIs reachable. The packaged VS
+Code session-restore extension is a **second** ship image, mounted at `/opt/kubecoder/share`, where
+the worker resolves it relative to its own executable (`../share/extension.vsix`, D095). Neither
+takes a `subPath` — this cluster silently ignores it on an ImageVolume — so each image root lands
+whole at the path its contents belong at and `/opt/kubecoder` itself is an ordinary dev-container
+directory holding the two as siblings. There is **no** worker-staging init container and no
+`emptyDir` copy: updating the agent republishes those images and does not rebuild the dev image.
 
 ### Lifecycle (pod spec, kubelet) — note what's NOT here
 - **Entrypoint:** the dev container runs `/opt/kubecoder/bin/worker` by absolute path with no
   subcommand. It does the gating setup (github auth → render `CLAUDE.md` → restore/launch Claude in
   tmux from `cwd` → any tunnel steps), then serves this API and holds the pod open. It configures the
   Claude **`SessionStart` hook** that reports each started session to the worker's **localhost**
-  control surface (`POST /local/sessions/started`, above — [D099](../../../KubeCoderSpecs/decisions.md#d099)); the daemon
-  folds the report into the per-env runtime-state registry and, on a restart, restores **every**
-  registry row — `claude --resume <id>` when the row carries a `sessionId`, a fresh session when it
-  does not or the resume fails, never `--continue` ([D041](../../../KubeCoderSpecs/decisions.md#d041),
-  [D049](../../../KubeCoderSpecs/decisions.md#d049)). An **empty** registry restores nothing — the step
-  completes and the env reaches Ready with no sessions. The controller clones the repos; the worker
-  does not ([D045](../../../KubeCoderSpecs/decisions.md#d045)).
-- **No preStop sync hook, no archival** ([D061](../../../KubeCoderSpecs/decisions.md#d061)) — the shared ZFS home is
-  durable, so there is nothing to archive. A graceful SIGTERM stop of Claude/tunnel is fine but not
-  load-bearing.
+  control surface (`POST /local/sessions/started`, above — D099); the daemon folds the report into
+  the per-env runtime-state registry and, on a restart, restores **every** registry row — `claude --resume
+  <id>` when the row carries a `sessionId`, a fresh session when it does not or the resume fails,
+  never `--continue` (D041, D049). An **empty** registry restores nothing — the step completes and
+  the env reaches Ready with no sessions. The controller clones the repos; the worker does not
+  (D045).
+- **No preStop sync hook, no archival** (D061) — the shared ZFS home is durable, so there is nothing
+  to archive. A graceful SIGTERM stop of Claude/tunnel is fine but not load-bearing.
 - Service sidecars (`postgres`/`opensearch`/`minio`) are native init-containers with
   `restartPolicy: Always`, composed by the controller from YAML — not the worker's concern.

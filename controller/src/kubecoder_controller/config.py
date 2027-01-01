@@ -2,7 +2,7 @@
 toolchain catalogs, namespace whitelist, env-pod placement, storage roots, images) plus the
 operational settings the controller reads from its pod environment.
 
-Two layers (slices/controller.md "Config model"):
+Two layers (controller/docs/config/config-model.md):
 
 - **Config file** (``KUBECODER_CONFIG``, a YAML ConfigMap the chart mounts) — the
   versioned, controller-owned definitions. Container specs (the dev ``mainContainer`` and
@@ -449,8 +449,9 @@ class ExposureConfig(ConfigModel):
     def _validate_dns_suffix(cls, value: str) -> str:
         # Validated like external_base_url rather than passed through like timezone: the suffix
         # reaches SSH host-certificate principals and edge hostnames, so a value carrying the
-        # joining dot itself (".home"), one that is no DNS name at all, or one past RFC 1123's
-        # length bounds mints names that fail at TLS/SSH time on a cluster rather than at deploy.
+        # joining dot itself (".example.com"), one that is no DNS name at all, or one past RFC
+        # 1123's length bounds mints names that fail at TLS/SSH time on a cluster rather than at
+        # deploy.
         problem = _dns_subdomain_problem(value)
         if problem is not None:
             raise ValueError(f"exposure.dnsSuffix {problem} (e.g. envs.example.com); got {value!r}")
@@ -604,9 +605,9 @@ class ImageBuilderConfig(ConfigModel):
     # request at 0 when it composes the sidecar (D124), so the chart declares no requests.
     resources: dict[str, Any]
     # The executor flags the daemon prepends to every build's argv, authoring key executorFlags.
-    # REQUIRED rather than default-empty: the shipped list carries homelab registry policy
-    # (``--insecure-registry=registry:5000``), so a chart that forgot the key must refuse startup
-    # rather than compose a builder that silently cannot reach the registry.
+    # REQUIRED rather than default-empty: the list carries the deployment's registry policy (e.g.
+    # ``--insecure-registry=registry.example.com:5000``), so a chart that forgot the key must refuse
+    # startup rather than compose a builder that silently cannot reach the registry.
     executor_flags: list[str]
 
 
@@ -638,7 +639,7 @@ class StepCaConfig(ConfigModel):
     the same signing call, and :func:`assert_sshd_config` refuses startup when this block is present
     without either of them."""
 
-    ca_url: str  # authoring key caUrl, e.g. https://ca.home
+    ca_url: str  # authoring key caUrl, e.g. https://ca.example.com
     # The JWK provisioner. It is used for SSH HOST certificates only and never for an X.509 leaf —
     # the deployed step-ca loads no per-provisioner policy from its file-based ca.json, so that
     # scope is a property of the controller's own calls, not something the CA refuses.
@@ -740,8 +741,8 @@ class ControllerConfig(ConfigModel):
 
     default_profile: str
     # The external origin the operator's browser reaches the controller at (authoring key
-    # externalBaseUrl), e.g. https://kubecoder.home. The surfaced tunnel `url` is an https link
-    # under this origin that 307-redirects to the worker's raw vscode:// deep link (D089). The
+    # externalBaseUrl), e.g. https://kubecoder.example.com. The surfaced tunnel `url` is an https
+    # link under this origin that 307-redirects to the worker's raw vscode:// deep link (D089). The
     # chart delivers it at deploy (coupled config+chart, D085 shape); REQUIRED, no default, so a
     # missing key refuses startup rather than minting a broken link.
     external_base_url: str

@@ -328,8 +328,8 @@ class ManifestPort(ManifestBase):
     name: str
     port: int
     type: PortType = PortType.http
-    # HTTP->HTTPS edge offload opt-in (D086): when true the home nginx terminates TLS for
-    # `<name>.<env-id>.home`. Only valid on a `type: http` port — the platform only
+    # HTTP->HTTPS edge offload opt-in (D086): when true the edge proxy terminates TLS for
+    # `<name>.<env-id>.<dnsSuffix>`. Only valid on a `type: http` port — the platform only
     # edge-terminates plain-HTTP upstreams (`type: https` already means the app serves its
     # own TLS — D084). Multi-word camelCase authoring key (cf. `workingDir`, `homeOverlays`).
     ssl_offload: bool = Field(default=False, alias="sslOffload")
@@ -580,7 +580,7 @@ class Manifest(ManifestBase):
     @model_validator(mode="after")
     def _validate_port_names(self) -> Manifest:
         # Port names are unique among ports only (each offloaded name resolves to a distinct
-        # `<name>.<env-id>.home` hostname, and k8s requires servicePort names unique within a
+        # `<name>.<env-id>.<dnsSuffix>` hostname, and k8s requires servicePort names unique within a
         # Service). Ports share a namespace only with each other — NOT with tool/service names,
         # which are pod container names (D078) — so this is independent of `_validate_tool_names`.
         seen: set[str] = set()

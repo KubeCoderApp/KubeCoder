@@ -1,7 +1,6 @@
-# The ingress image (registry:5000/kubecoder-ingress): the controller pod's front door — the
-# kubecoder-controller Service's targetPort (8090). Pure routing, no application code: /help/ and
-# /desktop/ → the manual sidecar on 8081, everything else → the controller on 8080. Topology:
-# docs/platform/controller-ingress.md.
+# The `kubecoder-ingress` image: the controller pod's front door — the kubecoder-controller Service's
+# targetPort (8090). Pure routing, no application code: /help/ and /desktop/ → the manual sidecar on
+# 8081, everything else → the controller on 8080. Topology: docs/platform/controller-ingress.md.
 #
 # Build context is the workspace ROOT (kaniko builds with context "."), so COPY paths are relative
 # to the repo root.

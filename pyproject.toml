@@ -1,8 +1,8 @@
 # uv workspace root for KubeCoder. This project is not itself a package
 # (`package = false`); it only coordinates the members below. Each member is its
-# own uv project, mirroring the DockerImages "one directory per deployable" layout
-# (decision D037). The shared wire-contract models live in `packages/kubecoder-contracts`
-# and are consumed by all three apps as a workspace dependency.
+# own uv project, one directory per deployable (decision D037). The shared
+# wire-contract models live in `packages/kubecoder-contracts` and are consumed by
+# all three apps as a workspace dependency.
 [project]
 name = "kubecoder-workspace"
 version = "0"
