@@ -1075,6 +1075,8 @@ test('every change re-renders the view', async () => {
       renders += 1;
     });
 
+    // A frame pushed before the window's stream is open reaches nobody.
+    await waitFor(() => harness.controller.stream.holding() === 1, 'the stream to open');
     harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha' }));
     await rowsSettle(harness, 1);
     assert.ok(renders >= 1, 'the frame did not re-render the view');

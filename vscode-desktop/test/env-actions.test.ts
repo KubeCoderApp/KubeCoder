@@ -462,7 +462,7 @@ test('the confirmation copy states what each verb costs', () => {
   assert.match(confirmation('kill', 'alpha').detail, /force-removed/);
   assert.match(confirmation('restart', 'alpha').detail, /running sessions/);
   assert.match(confirmation('reset', 'alpha').detail, /\/work/);
-  assert.match(confirmation('delete', 'alpha').detail, /DNS name/);
+  assert.match(confirmation('delete', 'alpha').detail, /its load-balancer address and its DNS name\./);
 });
 
 // Delete states that the shared home survives; reset deliberately omits it, because reset never

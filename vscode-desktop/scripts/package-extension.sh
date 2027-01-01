@@ -6,10 +6,11 @@
 # vscode-desktop/build/, together with the version manifest its self-update reads. This is the
 # SINGLE source CI invokes, and the same command `kc project build --project vscode-desktop` runs.
 #
-# It must run BEFORE stage('Build kubecoder-manual'): the manual image COPYs this whole directory
-# into its nginx root as `desktop/`, and the controller pod's ingress routes /desktop/ there, so the
-# artifacts reach https://kubecoder.home/desktop/. A manual image built with no prior packaging run
-# hard-fails at that COPY.
+# It must run BEFORE stage('Build kubecoder-manual'): the manual image COPYs this whole directory,
+# and at its start the container writes the package it serves from it, with its instance's address in
+# the two settings that hold the example one here (manual/docker-entrypoint.d/). The controller pod's
+# ingress routes /desktop/ there. A manual image built with no prior packaging run hard-fails at that
+# COPY.
 #
 # The extension is TypeScript, so packaging COMPILES it: vsce fires the manifest's
 # vscode:prepublish hook (npm run compile -> tsc -p .), and the npm ci below is what puts tsc in
@@ -27,9 +28,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ext_dir="$(cd "${script_dir}/.." && pwd)"
 build_dir="${ext_dir}/build"
 
-# The published layout — the SINGLE source of these three names. manual/Dockerfile COPYs build_dir
-# to the site root as `${publish_dir}`, controller/ingress/nginx.conf routes /${publish_dir}/ there,
-# and test/publish.test.ts holds those files to the names below.
+# The published layout — the SINGLE source of these three names. manual/Dockerfile COPYs build_dir,
+# the manual container serves it from the site root as `${publish_dir}`, controller/ingress/nginx.conf
+# routes /${publish_dir}/ there, and test/publish.test.ts holds those files to the names below.
 publish_dir="desktop"
 vsix_name="kubecoder-desktop.vsix"
 manifest_name="latest.json"

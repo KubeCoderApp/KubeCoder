@@ -303,8 +303,8 @@ const CONFIRMATIONS: Record<ConfirmedVerb, { word: string; detail: string }> = {
   delete: {
     word: 'Delete',
     detail:
-      "This removes the pod, the environment's storage, its load-balancer address and its .home" +
-      ' DNS name. The shared home folder is kept.',
+      "This removes the pod, the environment's storage, its load-balancer address and its DNS" +
+      ' name. The shared home folder is kept.',
   },
 };
 

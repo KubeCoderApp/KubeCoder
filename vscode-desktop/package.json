@@ -439,7 +439,7 @@
       "properties": {
         "kubecoderDesktop.controllerUrl": {
           "type": "string",
-          "default": "https://kubecoder.home",
+          "default": "https://kubecoder.example.com",
           "scope": "application",
           "markdownDescription": "The KubeCoder controller this window talks to — the origin its REST API and its state stream are served on, scheme included. One controller, one fleet: this is a user setting and has no per-window override."
         },
@@ -457,9 +457,9 @@
         },
         "kubecoderDesktop.updateManifestUrl": {
           "type": "string",
-          "default": "https://kubecoder.home/desktop/latest.json",
+          "default": "https://kubecoder.example.com/desktop/latest.json",
           "scope": "application",
-          "markdownDescription": "The version manifest this extension checks itself against — the small JSON file published beside the VSIX on `kubecoder.home`. It is read when the window opens and every few hours after; a newer version is downloaded and installed without asking, and the window then offers a reload. Leave it empty to check for nothing."
+          "markdownDescription": "The version manifest this extension checks itself against — the small JSON file a KubeCoder publishes beside the VSIX. It is read when the window opens and every few hours after; a newer version is downloaded and installed without asking, and the window then offers a reload. Leave it empty to check for nothing."
         }
       }
     }

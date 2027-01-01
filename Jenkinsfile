@@ -209,7 +209,7 @@ pipeline {
         // Packaging follows the in-pod extension's shape (D121): vscode-desktop/scripts/package-
         // extension.sh is the single source, and CI stamps the version from the build number so every
         // build publishes a distinct, upgrade-triggering version. This stage must stay ahead of
-        // `Build kubecoder-manual image` — that image COPYs vscode-desktop/build/ into its nginx root,
+        // `Build kubecoder-manual image` — that image COPYs vscode-desktop/build/ and serves it
         // where the pod ingress routes /desktop/ (R37/R41), and a Jenkins workspace persists between
         // builds, so packaging afterwards would publish the previous build's artifacts rather than
         // failing. The staged directory is gitignored and rides into the kaniko context (working

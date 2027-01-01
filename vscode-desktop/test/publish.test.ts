@@ -1,6 +1,8 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import * as assert from 'node:assert';
+import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { CONFIG_SECTION, CONTROLLER_URL_SETTING, UPDATE_MANIFEST_URL_SETTING } from '../lib/views';
 import { HELP_PATH } from '../lib/controller';
@@ -23,6 +25,9 @@ const extensionManifest: {
 
 const SCRIPT = repoFile('vscode-desktop/scripts/package-extension.sh');
 const DOCKERFILE = repoFile('manual/Dockerfile');
+const ENTRYPOINT_DIR = 'manual/docker-entrypoint.d/';
+const PUBLISH_SCRIPT = '50-publish-desktop-extension.sh';
+const PUBLISH_SOURCE = repoFile(ENTRYPOINT_DIR + PUBLISH_SCRIPT);
 const INGRESS = repoFile('controller/ingress/nginx.conf');
 const JENKINSFILE = repoFile('Jenkinsfile');
 
@@ -70,16 +75,35 @@ test('the version manifest states the packaged version and points at its sibling
   );
 });
 
-test('the manual image serves the staged directory next to the site', () => {
+test('the manual image serves the published directory next to the site', () => {
   // The manual's own site COPY names the nginx root; the artifacts are its sibling, so they are
   // one container's files and reach the operator through one sidecar.
   const site = /COPY --from=build \/site (\S+)\/help$/m.exec(DOCKERFILE);
   assert.ok(site, 'manual/Dockerfile no longer copies the site to a nginx root');
 
+  // The stock entrypoint passes no argument, so the script's defaults are what runs in the image.
+  const staged = /^staged="\$\{1:-(\S+)\}"$/m.exec(PUBLISH_SOURCE);
+  const served = /^served="\$\{2:-(\S+)\}"$/m.exec(PUBLISH_SOURCE);
+  assert.ok(staged && served, `${PUBLISH_SCRIPT} declares no default directories`);
+
+  assert.strictEqual(served[1], `${site[1]}/${PUBLISH_DIR}`);
   assert.ok(
-    DOCKERFILE.includes(`COPY ${STAGE_DIR} ${site[1]}/${PUBLISH_DIR}\n`),
-    `manual/Dockerfile does not copy ${STAGE_DIR} to ${site[1]}/${PUBLISH_DIR}`,
+    DOCKERFILE.includes(`COPY ${STAGE_DIR} ${staged[1]}\n`),
+    `manual/Dockerfile does not copy ${STAGE_DIR} to ${staged[1]}`,
   );
+  // The staged package holds the example address, so the image offers it nowhere itself.
+  assert.ok(!staged[1].startsWith(site[1] + '/'), 'the staged package is below the nginx root');
+});
+
+test('the manual image runs the publishing script at its start', () => {
+  for (const name of [PUBLISH_SCRIPT, 'publish_desktop_extension.py']) {
+    assert.ok(
+      DOCKERFILE.includes(`COPY ${ENTRYPOINT_DIR}${name} /docker-entrypoint.d/\n`),
+      `manual/Dockerfile does not ship ${name}`,
+    );
+  }
+  // The stock entrypoint skips a script without the executable bit.
+  fs.accessSync(path.join(REPO_ROOT, ENTRYPOINT_DIR, PUBLISH_SCRIPT), fs.constants.X_OK);
 });
 
 test('the pod ingress routes the published prefix to the manual sidecar, unstripped', () => {
@@ -131,4 +155,148 @@ test('the self-update polls the manifest this script publishes, and downloads it
     resolveVsixUrl(manifestUrl, stagedManifest('0.0.4242').url),
     `${origin}/${PUBLISH_DIR}/${VSIX_NAME}`
   );
+});
+
+// What a container's start does to the package, on a package that vsce made. Packaging compiles
+// into the directory it packages, and this suite is running from out/, so it is done in a copy.
+const VERSION = '0.0.4242';
+const EXAMPLE_ORIGIN = 'https://kubecoder.example.com';
+let workDir: string;
+let stagedDir: string;
+
+before(() => {
+  workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kubecoder-publish-'));
+  stagedDir = path.join(workDir, 'staged');
+  fs.mkdirSync(stagedDir);
+
+  const sources = path.join(workDir, 'sources');
+  const left = ['node_modules', 'out', 'build'].map((name) => path.join(PROJECT_DIR, name));
+  fs.cpSync(PROJECT_DIR, sources, { recursive: true, filter: (from) => !left.includes(from) });
+  fs.symlinkSync(path.join(PROJECT_DIR, 'node_modules'), path.join(sources, 'node_modules'));
+  execFileSync(
+    path.join(sources, 'node_modules/.bin/vsce'),
+    [
+      'package', VERSION, '--no-update-package-json', '--no-git-tag-version',
+      '-o', path.join(stagedDir, VSIX_NAME),
+    ],
+    { cwd: sources, stdio: 'pipe' },
+  );
+  fs.writeFileSync(
+    path.join(stagedDir, MANIFEST_NAME),
+    JSON.stringify(stagedManifest(VERSION), null, 2) + '\n',
+  );
+});
+
+after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+
+// One container start: the directory it serves from, and how the script ended. `variables` is laid
+// over an environment that names no address.
+function start(
+  variables: NodeJS.ProcessEnv,
+  { staged = stagedDir, served = path.join(fs.mkdtempSync(path.join(workDir, 'html-')), PUBLISH_DIR) } = {},
+): { served: string; status: number | null; stderr: string } {
+  const env = { ...process.env, KUBECODER_EXTERNAL_BASE_URL: undefined, ...variables };
+  const run = spawnSync(path.join(REPO_ROOT, ENTRYPOINT_DIR, PUBLISH_SCRIPT), [staged, served], {
+    env,
+    encoding: 'utf8',
+  });
+  return { served, status: run.status, stderr: run.stderr };
+}
+
+// A package's entries in order, with their content, as `unzip` reads them: a second implementation
+// beside the one that wrote the package, and one that checks every entry's CRC.
+function contents(vsix: string): { name: string; content: string }[] {
+  const names = execFileSync('unzip', ['-Z1', vsix], { encoding: 'utf8' }).trimEnd().split('\n');
+  const unpacked = fs.mkdtempSync(path.join(workDir, 'unpacked-'));
+  execFileSync('unzip', ['-q', vsix, '-d', unpacked]);
+  return names.map((name) => ({ name, content: fs.readFileSync(path.join(unpacked, name), 'utf8') }));
+}
+
+for (const [instance, given, origin] of [
+  ['dev', 'https://kubecoder-dev.home', 'https://kubecoder-dev.home'],
+  ['production', 'https://kubecoder.home', 'https://kubecoder.home'],
+  ['one whose address ends in a slash', 'https://kubecoder.home:8443/', 'https://kubecoder.home:8443'],
+]) {
+  test(`the package offered by ${instance} starts out pointing at it`, () => {
+    const { served, status, stderr } = start({ KUBECODER_EXTERNAL_BASE_URL: given });
+    assert.strictEqual(status, 0, stderr);
+    assert.deepStrictEqual(fs.readdirSync(served).sort(), [VSIX_NAME, MANIFEST_NAME].sort());
+
+    const offered = contents(path.join(served, VSIX_NAME));
+    const manifest = offered.find((entry) => entry.name === 'extension/package.json');
+    assert.ok(manifest, 'the offered package has no package.json');
+    const { version, contributes } = JSON.parse(manifest.content);
+    const properties = contributes.configuration.properties;
+    assert.strictEqual(properties[CONFIG_SECTION + '.' + CONTROLLER_URL_SETTING].default, origin);
+    assert.strictEqual(
+      properties[CONFIG_SECTION + '.' + UPDATE_MANIFEST_URL_SETTING].default,
+      `${origin}/${PUBLISH_DIR}/${MANIFEST_NAME}`,
+    );
+
+    // Nothing else moved: the entries, their order and every other byte are the build's, and the
+    // version manifest beside the package is the one the build wrote.
+    assert.deepStrictEqual(
+      offered,
+      contents(path.join(stagedDir, VSIX_NAME)).map(({ name, content }) => ({
+        name,
+        content: name === manifest.name ? content.replaceAll(EXAMPLE_ORIGIN, origin) : content,
+      })),
+    );
+    assert.strictEqual(
+      fs.readFileSync(path.join(served, MANIFEST_NAME), 'utf8'),
+      fs.readFileSync(path.join(stagedDir, MANIFEST_NAME), 'utf8'),
+    );
+    assert.strictEqual(version, VERSION);
+  });
+}
+
+// An installed extension takes any newer version it is offered, so a package that still has the
+// example address in it would cut it off from its updates for good. And the container has to start
+// either way: the controller's pod is out of its Service for as long as one of its containers is
+// down.
+for (const [described, address] of [
+  ['no address', undefined],
+  ['an empty address', ''],
+  ['an address of slashes alone', '/'],
+] as const) {
+  test(`an instance with ${described} offers nothing, and its container starts`, () => {
+    const { served, status } = start({ KUBECODER_EXTERNAL_BASE_URL: address });
+    assert.strictEqual(status, 0);
+    assert.strictEqual(fs.existsSync(served), false);
+  });
+}
+
+const ADDRESS = { KUBECODER_EXTERNAL_BASE_URL: 'https://kubecoder-dev.home' };
+
+test('a rewrite that fails offers nothing, not even what an earlier start offered', () => {
+  // One byte of the last entry's data, just ahead of the archive's directory, is damaged: the
+  // rewrite stops with most of the package written.
+  const damaged = path.join(workDir, 'damaged');
+  fs.cpSync(stagedDir, damaged, { recursive: true });
+  const vsix = fs.readFileSync(path.join(damaged, VSIX_NAME));
+  vsix[vsix.indexOf('PK\x01\x02', 0, 'latin1') - 200] ^= 0xff;
+  fs.writeFileSync(path.join(damaged, VSIX_NAME), vsix);
+
+  const { served } = start(ADDRESS);
+  assert.ok(fs.existsSync(path.join(served, MANIFEST_NAME)));
+
+  assert.strictEqual(start(ADDRESS, { staged: damaged, served }).status, 0);
+  assert.strictEqual(fs.existsSync(served), false);
+});
+
+test('a container started again offers the package again', () => {
+  const { served } = start(ADDRESS);
+  const first = fs.readFileSync(path.join(served, VSIX_NAME));
+
+  assert.strictEqual(start(ADDRESS, { served }).status, 0);
+  assert.deepStrictEqual(fs.readFileSync(path.join(served, VSIX_NAME)), first);
+  assert.ok(fs.existsSync(path.join(served, MANIFEST_NAME)));
+});
+
+test('an image without python3 offers nothing, and its container starts', () => {
+  const bin = fs.mkdtempSync(path.join(workDir, 'bin-'));
+  fs.symlinkSync('/bin/rm', path.join(bin, 'rm'));
+  const { served, status } = start({ ...ADDRESS, PATH: bin });
+  assert.strictEqual(status, 0);
+  assert.strictEqual(fs.existsSync(served), false);
 });

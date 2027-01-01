@@ -18,8 +18,8 @@
 # Every gate that executes this script runs it in GNU userland, so a GNU-ism passes green here and
 # fails in the image.
 #
-# Only the manual's own tree is walked. /usr/share/nginx/html/desktop, its sibling under the same
-# nginx root, holds the published VSIX and a manifest whose url is already relative.
+# Only the manual's own tree is walked. Its sibling under the same nginx root, the published desktop
+# extension, is 50-publish-desktop-extension.sh's to write.
 set -eu
 
 docroot="${1:-/usr/share/nginx/html/help}"

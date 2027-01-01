@@ -564,8 +564,15 @@ test('contributes the controller URL as an application-scoped setting', () => {
 
   assert.ok(setting !== undefined, key + ' is not contributed');
   assert.strictEqual(setting.type, 'string');
-  assert.strictEqual(setting.default, 'https://kubecoder.home');
+  assert.strictEqual(setting.default, 'https://kubecoder.example.com');
   assert.strictEqual(setting.scope, 'application');
+});
+
+// The manifest ships to every instance, and each writes its own address over the example one
+// (test/publish.test.ts). So no other host may stand in a text of it: nothing would replace it.
+test('names no host but the example controller and the source repository', () => {
+  const hosts = JSON.stringify(manifest).match(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|home|local)\b/g);
+  assert.deepStrictEqual([...new Set(hosts)].sort(), ['github.com', 'kubecoder.example.com']);
 });
 
 // R19: two settings, both defaulting ON, so an untouched install shows exactly what the deployment

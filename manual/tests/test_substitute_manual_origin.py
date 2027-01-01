@@ -15,6 +15,7 @@ import pytest
 
 MANUAL = Path(__file__).resolve().parents[1]
 SCRIPT = MANUAL / "docker-entrypoint.d" / "40-substitute-manual-origin.sh"
+DESKTOP_SCRIPT = MANUAL / "docker-entrypoint.d" / "50-publish-desktop-extension.sh"
 
 # The two placeholders the manual is written with: its own address, and the suffix environments are
 # named under.
@@ -126,11 +127,11 @@ def test_dockerfile_ships_the_script() -> None:
 def test_default_docroot_is_the_site_the_image_serves() -> None:
     """The stock entrypoint passes no argument, so the default is the only docroot that ever runs
     in the image — and every test below hands one in explicitly. Nothing else pins it to where the
-    Dockerfile puts the site, or keeps the sibling /desktop tree out of the walk.
+    Dockerfile puts the site, or keeps the desktop extension's sibling tree out of the walk.
     """
     dockerfile = (MANUAL / "Dockerfile").read_text()
     site = re.search(r"^COPY --from=build /site (\S+)$", dockerfile, re.M).group(1)
-    desktop = re.search(r"^COPY vscode-desktop/build (\S+)$", dockerfile, re.M).group(1)
+    desktop = re.search(r'^served="\$\{2:-(\S+)\}"$', DESKTOP_SCRIPT.read_text(), re.M).group(1)
     default = re.search(r'^docroot="\$\{1:-(\S+)\}"$', SCRIPT.read_text(), re.M).group(1)
 
     assert default == site

@@ -142,7 +142,7 @@ projects:
       - cexec frontend npm run typecheck
     # The same script CI invokes, and the single source for the published VSIX. It resolves its
     # own paths, installs this subproject's dependencies itself, and writes vscode-desktop/build/ —
-    # the directory manual/Dockerfile COPYs into the nginx root the ingress serves /desktop/ from.
+    # the directory manual/Dockerfile COPYs, whose package that image's container serves at /desktop/.
     build: cexec frontend scripts/package-extension.sh
 
   manual:

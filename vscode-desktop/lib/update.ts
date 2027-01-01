@@ -1,8 +1,8 @@
 // The extension's own updater (R37). First install is a one-time manual "Install from VSIX…";
-// from then on this keeps the window current: it reads the version manifest CI publishes beside
-// the VSIX on kubecoder.home, compares it against the version this window is running and, finding
-// a newer one, downloads the VSIX, installs it and offers a reload. VS Code's Private Marketplace
-// is GitHub-Enterprise-only and stock VS Code honours no user-configured gallery, so there is no
+// from then on this keeps the window current: it reads the version manifest a KubeCoder publishes
+// beside the VSIX, compares it against the version this window is running and, finding a newer one,
+// downloads the VSIX, installs it and offers a reload. VS Code's Private Marketplace is
+// GitHub-Enterprise-only and stock VS Code honours no user-configured gallery, so there is no
 // gallery behind any of this: two static files and a built-in install command — the job the
 // workbench does once per installation, moved in here, where it runs once per extension host.
 //

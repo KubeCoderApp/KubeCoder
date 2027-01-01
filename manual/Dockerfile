@@ -44,17 +44,29 @@ COPY --from=build /site /usr/share/nginx/html/help
 
 # The desktop VS Code extension's published artifacts (slice 181): the packaged VSIX and the
 # version manifest its self-update polls, staged into vscode-desktop/build/ by
-# vscode-desktop/scripts/package-extension.sh, which CI runs before this image is built. They are
-# served next to the manual — the ingress routes /desktop/ here — so this container is the one
-# place either path is a file on disk. A build with no prior packaging run fails at this COPY.
-COPY vscode-desktop/build /usr/share/nginx/html/desktop
+# vscode-desktop/scripts/package-extension.sh, which CI runs before this image is built. They stand
+# OUTSIDE the nginx root, since the package still has the example address in it: the second script
+# below writes the one that is served next to the manual, where the ingress routes /desktop/. A
+# build with no prior packaging run fails at this COPY.
+COPY vscode-desktop/build /usr/share/kubecoder-desktop
 
 # The instance's own address and DNS suffix are written in at container START, from its
 # externalBaseUrl and exposure.dnsSuffix: one image serves every stage and the artifact a promotion
 # carries to production is the one dev validated (D178).
-# The stock nginx entrypoint runs this before nginx starts, because the image sets no ENTRYPOINT;
-# it needs the executable bit to be run rather than skipped.
+# The stock nginx entrypoint runs both scripts before nginx starts, because the image sets no
+# ENTRYPOINT; they need the executable bit to be run rather than skipped. The second one runs the
+# Python file beside it, which the entrypoint itself ignores.
+RUN apk add --no-cache python3
 COPY manual/docker-entrypoint.d/40-substitute-manual-origin.sh /docker-entrypoint.d/
+COPY manual/docker-entrypoint.d/50-publish-desktop-extension.sh /docker-entrypoint.d/
+COPY manual/docker-entrypoint.d/publish_desktop_extension.py /docker-entrypoint.d/
+
+# The second script fails quietly at container start, so the build runs it once, into a directory of
+# its own: an image that can't write an address into this package is never pushed.
+RUN KUBECODER_EXTERNAL_BASE_URL=https://kubecoder.example.com \
+        /docker-entrypoint.d/50-publish-desktop-extension.sh /usr/share/kubecoder-desktop /tmp/desktop \
+    && test -s /tmp/desktop/latest.json \
+    && rm -r /tmp/desktop
 
 # Fail the image build on a broken nginx config — CI never runs this container, so this is the only
 # automated check the config gets before prd.
