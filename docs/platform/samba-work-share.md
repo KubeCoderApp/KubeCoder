@@ -75,13 +75,13 @@ removing the shared-PID exposure for this path — is an open follow-up.
 
 ## Image
 
-The sidecar image is KubeCoder's own, `kubecoder-samba`, built from `samba/` in this repository. The
-chart's ConfigMap leans on three things in it: `/etc/samba/defaults.conf`, which its `smb.conf`
-includes; the account `smb`, uid and gid 1000; and an entrypoint that runs each script in
+The sidecar image is KubeCoder's own, `kubecoder-samba`, built from `samba/` in this repository
+(D315). The chart's ConfigMap leans on three things in it: `/etc/samba/defaults.conf`, which its
+`smb.conf` includes; the account `smb`, uid and gid 1000; and an entrypoint that runs each script in
 `/docker-entrypoint-init.d` before `smbd`.
 
 It is an app image, as the worker and vsix images are: `controllerConfig.samba.image` is composed as
 written, never by digest, and the block holds no raw container dict, so it declares no
 `imagePullPolicy`. A new one reaches an environment with the build that pins it or the promotion
-that carries that pin
+that carries that pin, so production gets it together with the `smb.conf` it was tried with
 ([pod-composition.md](../../controller/docs/kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)).

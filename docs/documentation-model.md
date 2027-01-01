@@ -47,6 +47,15 @@ are identical everywhere; only the *content* differs. There is no rigid per-docu
   `manual/`, and on any relative link that leaves the repository: a reader who has only this one
   can't open it. Name such a file in code marks, as a path in the spec repository or the deploy
   repository.
+- **Nothing in this repository names a deployment or a private repository** (D314). It has to read
+  the same for whoever runs KubeCoder, and the rule takes in the manual, comments in code and the
+  defaults that ship. A sample host is on `example.com`, and a sample owner, repository, node, pool
+  or annotation key is made up. Other repositories are "the spec repository", "the deploy
+  repository" and "the image repository". Where only a deployment can know a value, its
+  configuration key is required or defaults to empty. What needs a real name to work keeps it —
+  `CLAUDE.md`, `.kubecoder/`, `.aiworkflowrc`, the workspace file, the Jenkinsfiles — and so does
+  test data. `homelab.local/env-id` is the product's own label. Apart from the links, no gate checks
+  any of this.
 
 Scope rule: design belongs to the subproject it describes. Design that spans subprojects, or
 describes the system as a whole (the components, the wire surfaces, shared conventions, the

@@ -385,7 +385,7 @@ pipeline {
         // page, or a page missing from the nav fails the build here. Nothing in `Test root` renders
         // a page (the MkDocs toolchain is the `manual` dependency group, deliberately outside
         // `uv sync --all-packages`); what that stage does cover under manual/ is the image's
-        // start-time origin substitution, which has a pytest suite of its own.
+        // start-time substitution of its instance's names, which has a pytest suite of its own.
         stage('Build kubecoder-manual image') {
             steps {
                 container('kaniko') {

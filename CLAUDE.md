@@ -91,6 +91,9 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
   even in a command example. Read
   [`docs/conventions/toolchain-scope.md`](docs/conventions/toolchain-scope.md) before deciding a
   sentence is exempt.
+- **Name no deployment** (D314). Docs, the manual, comments and shipped defaults name no host, node,
+  registry or private repository of the operator's: samples are made up, on `example.com`. What
+  keeps its real names, this file among it: [`docs/documentation-model.md`](docs/documentation-model.md).
 - **Testability is critical.** A feature without a test is incomplete.
 
 ## Conventions

@@ -17,8 +17,8 @@ the node with production.
 
 Look at the address. The two instances answer on two different addresses, and neither ever hands you a
 link into the other: a port link, a logs link, this manual itself — everything you reach from one stays
-on that one. The desktop VS Code extension is the one thing that does not follow from where you got it:
-whichever instance you download it from, it starts out driving production
+on that one. The desktop VS Code extension starts out the same way: it drives the instance you
+downloaded it from, until you change its settings
 ([which KubeCoder it talks to](vscode-desktop.md#which-kubecoder-it-talks-to)). The two bots are
 separate Telegram bots, so you have two chats' worth of controls; both are allowed to message you, but
 each drives only its own instance.

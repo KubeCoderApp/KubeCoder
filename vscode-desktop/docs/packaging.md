@@ -60,8 +60,10 @@ here rather than shipping a button onto a 404.
 `https://kubecoder.example.com` in the source. `publish_desktop_extension.py`, which the start-up
 script runs, writes the serving instance's `KUBECODER_EXTERNAL_BASE_URL` into the two defaults of
 the package's own `package.json`; every other byte stays what the build made. So a package
-downloaded from one instance drives that one and takes its updates there, and a window pointed at
-another instance needs both settings moved together.
+downloaded from one instance drives that one and takes its updates there (D316), and a window
+pointed at another instance needs both settings moved together. Moving the controller URL alone
+leaves the window updating from the old instance. Moving the update URL alone moves both with the
+next update, since the package it installs has the new instance's address in both defaults.
 
 **An instance without an address offers nothing**, and neither does one that fails to write it:
 `/desktop/` is then empty. An installed extension takes any newer version it is offered, and one

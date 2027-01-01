@@ -28,9 +28,13 @@ the file:
 That is the only manual install you do. From then on the extension keeps itself current — see
 [keeping it up to date](#keeping-it-up-to-date) below.
 
-Nothing else has to be set up on your machine: no certificate to import and no setting to turn off.
-The extension does not have to drive the KubeCoder you downloaded it from — see
-[which KubeCoder it talks to](#which-kubecoder-it-talks-to) for the two settings that decide.
+Nothing else has to be set up on your machine: no certificate to import, no setting to turn off and
+no address to fill in. The extension drives the KubeCoder you downloaded it from —
+[which KubeCoder it talks to](#which-kubecoder-it-talks-to) has the two settings that point it at
+another one.
+
+If the download is not found, that KubeCoder offers no extension. It offers one only when its
+deployment tells it its own address, which it writes into the copy you download.
 
 ## Enrolling this machine
 
@@ -343,10 +347,10 @@ or per-folder.
 
 | Setting | What it is |
 | --- | --- |
-| `kubecoderDesktop.controllerUrl` | the KubeCoder this window drives. Defaults to the production instance |
+| `kubecoderDesktop.controllerUrl` | the KubeCoder this window drives. Defaults to the one you downloaded the extension from |
 | `kubecoderDesktop.showSshActions` | whether the SSH open buttons appear. On by default |
 | `kubecoderDesktop.showTunnelActions` | whether the tunnel open buttons appear. On by default |
-| `kubecoderDesktop.updateManifestUrl` | where the extension checks for a newer version of itself. Defaults to `/desktop/latest.json` on the production instance, beside the VSIX; empty means never check |
+| `kubecoderDesktop.updateManifestUrl` | where the extension checks for a newer version of itself. Defaults to `/desktop/latest.json` on the KubeCoder you downloaded the extension from, beside the VSIX; empty means never check |
 
 The two visibility settings only hide buttons — they turn nothing off. Where your deployment has
 only one of the two transports, you will only ever see that one anyway; turn the other off if you
@@ -368,12 +372,17 @@ started with.
 
 ## Which KubeCoder it talks to
 
-The controller URL and the update URL are two separate settings, and both default to the production
-instance — whichever instance you downloaded the extension from. Pointing a window at
-[the dev instance](instances.md) means changing both to the address you reach that instance on in a
-browser; change one only and it drives one KubeCoder while updating itself from the other. The help
-button needs no setting of its own: it follows the controller URL, so it always opens the manual of
-the KubeCoder you are driving.
+The controller URL and the update URL are two separate settings, and both default to the KubeCoder
+you downloaded the extension from. Every update comes from the KubeCoder in the update URL and
+carries that one's address in both defaults, so an extension whose settings you leave alone stays
+with the KubeCoder it came from.
+
+Pointing a window at another one — from production at [the dev instance](instances.md), say — means
+changing both to the address you reach that instance on in a browser. Change the controller URL
+alone, and the window drives one KubeCoder while updating itself from the other. Change the update
+URL alone, and the next update moves the window to that other KubeCoder as well. The help button
+needs no setting of its own: it follows the controller URL, so it always opens the manual of the
+KubeCoder you are driving.
 
 One window drives one fleet: there is no way to hold two KubeCoders in one panel, and none is
 planned. Use a second VS Code window with a different setting scope if you need both at once.

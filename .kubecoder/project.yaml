@@ -150,8 +150,9 @@ projects:
     description: >-
       The operator manual (MkDocs Material, served at /help/). `mkdocs build
       --strict` is the only gate its pages get — a broken internal link or a page
-      missing from the nav fails here. The image's start-time origin substitution
-      is tested in `root` instead: its suite is Python, under manual/tests.
+      missing from the nav fails here. The image's start-time substitution of its
+      instance's names is tested in `root` instead: its suite is Python, under
+      manual/tests.
     # A `test`, not a `build`: the strict build produces nothing anyone consumes
     # locally (the manual image builds its own site), and putting it here is what
     # makes a broken link fail the merge gate — matching tools/run_tests.py.

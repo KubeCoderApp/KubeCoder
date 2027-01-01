@@ -82,7 +82,9 @@ repository as well, and tunnel-reclaim's `code` CLI from `update.code.visualstud
 ([pipeline-dependencies.md](pipeline-dependencies.md)). The manual image needs no build argument for
 your names: it bakes placeholders, and at container start it writes your
 `controllerConfig.externalBaseUrl` and `exposure.dnsSuffix` over them
-([operator-manual.md](../conventions/operator-manual.md)).
+([operator-manual.md](../conventions/operator-manual.md)). The address goes into the desktop
+extension that container offers as well, which it does not offer without one
+([packaging.md](../../vscode-desktop/docs/packaging.md)).
 
 > **Gap 9** — the dev container's advisory path shells `sudo /usr/bin/apt-get`, so the image
 > requirement is apt specifically rather than a configurable run-command.

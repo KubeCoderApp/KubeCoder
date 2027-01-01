@@ -137,7 +137,7 @@ Code and product conventions:
 - [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba
   sidecar exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), the
   root + shared-PID exposure the LAN-narrow mitigates, and what the chart leans on in its image,
-  which this repository builds.
+  which this repository builds (D315).
 - [platform/ssh-transport.md](platform/ssh-transport.md) — the in-pod sshd as a whole: the
   one deployment-wide switch, port 22 on the env's own Service and the port-less-env consequence it
   shares with samba, what an SSH login is — the env's own user — with the three things that bound
