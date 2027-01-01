@@ -35,8 +35,7 @@ The **manual sidecar serves them**, next to the site, on a path of its own:
 - the controller pod's ingress routes `/desktop/` to the **same** sidecar `/help/` goes to, prefix
   unstripped ([controller-ingress.md](../../docs/platform/controller-ingress.md));
 - so the published URLs are the serving instance's own origin plus `/desktop/latest.json` and
-  `/desktop/kubecoder-desktop.vsix`, each stage publishing the build its own `-manual` tag carries
-  ([stages.md](../../docs/operations/stages.md)).
+  `/desktop/kubecoder-desktop.vsix`, each stage publishing the build its own `-manual` tag carries.
 
 No new image and no chart change: both images are already built by this repo's CI and already
 retagged for prd. **CI must package before it builds the manual image** — that image fails at the

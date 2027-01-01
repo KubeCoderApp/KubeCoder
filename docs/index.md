@@ -76,10 +76,6 @@ The rebuild that produced the current plugin was carried out in this repo and is
 
 KubeCoder-specific:
 
-- [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — phases whose `Target:` is
-  KubeCoderDeploy, DockerImages, Ansible or AnsibleSpecs: what the loop's rooting and gating cover
-  there, the per-repo verification recipes that stand in for a manifest gate, and what may not be
-  committed to a sibling.
 - [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a tracker issue exceeds
   its word limit, park the detail in a handover doc under `../KubeCoderSpecs/handovers/`; the
   frontmatter format and the card pointer.
@@ -93,8 +89,9 @@ Code and product conventions:
   and the nine images CI builds: eight deployables, two of which bake a subproject's packaged VSIX,
   plus the `claude` shim that is not one.
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes with
-  no external consumers: no compat shims, no API versioning, no tombstones; what the external
-  surfaces cost instead.
+  no external consumers: no compat shims, no API versioning, no tombstones; the three windows in
+  which two halves of a deploy are not one build, and what bounds them; what the external surfaces
+  cost instead.
 - [conventions/no-database.md](conventions/no-database.md) — env state is the labelled Kubernetes
   objects plus a per-env `metadata.json` on ZFS (D019/D046); how each component rebuilds its view.
 - [conventions/secrets.md](conventions/secrets.md) — ESO materialises every secret from OpenBao and
@@ -131,7 +128,8 @@ Code and product conventions:
   tunnel-reclaim actuator, and the pod's own volume set (the `/zfs` share, the config ConfigMap, the
   CA root a configured `stepCa` requires, the memory-backed `/run/kubecoder` scratch).
 - [platform/shared-home.md](platform/shared-home.md) — one durable ZFS home for every env pod (D061),
-  the per-project pool layout (D122), and the three home tiers with what falls through to shared.
+  the per-project pool layout (D122), the three home tiers with what falls through to shared, and the
+  one Claude sign-in every environment shares.
 - [platform/operator-skills.md](platform/operator-skills.md) — Agent Skills arrive as operator content
   in the shared `~/.claude` tier (D162); KubeCoder ships no delivery seam, and that is the design.
 - [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — who inside an env pod is trusted
@@ -173,52 +171,17 @@ Code and product conventions:
   web editor in every environment among them), the toolchain
   sidecar and local-home contracts, and the two ImageVolume rules — how one must be laid out, and
   that no image may depend on writing into `.local`.
-- [platform/homelab-implementation.md](platform/homelab-implementation.md) — what the operator's
-  estate plugs into each pluggable slot and where each is configured, plus the five places the
-  product still hard-codes it. One implementation, not a requirement.
 
 ## Operations (`operations/`)
 
-- [operations/deploy-operations.md](operations/deploy-operations.md) — the three paths that move
-  KubeCoder onto the cluster, the devlock coordination on dev, the operator gate on prd, and why the
-  control plane replaces its pods rather than overlapping them (D141).
-- [operations/stages.md](operations/stages.md) — `kubecoder@dev` vs `kubecoder@prd`: the Argo CD
-  Application and branch each syncs, what the stage-derived ZFS dataset (D180) actually changes, and
-  what they share.
 - [operations/ci-gates.md](operations/ci-gates.md) — the gates `Build-Main` runs before it builds any
   image, plus the two that ride inside the image builds.
-- [operations/deploy-hazards.md](operations/deploy-hazards.md) — the five recurring deploy failure
-  modes and the one change that does not stick: the strict config-key coupling in both directions,
-  the rollout skew window between independently-rolling Deployments, the half-landed pair of app
-  code and a chart edit that needs newer image content (a probe path, a flag), a defaulting key a
-  guard still refuses, concurrent sessions on dev, and a hand edit the next sync undoes.
-- [operations/config-key-rollout.md](operations/config-key-rollout.md) — sequencing a coupled
-  `controllerConfig` key change across the two repos and the two stages: the add and remove orderings
-  a defaulting key allows (D191), what they close and what they leave to the value's own
-  validation, and the residual dev window a required key pays.
 - [operations/slice-test-plan.md](operations/slice-test-plan.md) — the run loop's test phase: the
   driver-held devlock (D179), the push-and-validate steps on dev, and the generation bar findings
   route through.
 - [operations/slice-doc-plan.md](operations/slice-doc-plan.md) — the run loop's doc phase: one
-  diff-based writer over the whole slice, the doc surfaces, the gates, and the second dev roll.
-- [operations/live-verification.md](operations/live-verification.md) — the access spine for proving a
-  change on a running instance: every cluster command through the `iac` toolchain sidecar, the
-  per-instance matrix, the controller-API path, proving an optional `controllerConfig` key on dev
-  through git, and the wire-proof ≠ UX-proof caution.
-- [operations/cluster-identity-remint.md](operations/cluster-identity-remint.md) — restoring the
-  hand-made ServiceAccounts, bindings and non-expiring tokens the fleet's `kubectl` rests on after a
-  cluster rebuild or a deletion: both clusters, their differing shapes, `kubecoder-ro`'s read role
-  from the `kubecoder-ro-read.yaml` manifest beside it — everything but Secrets and the exec, attach,
-  portforward and proxy subresources — and applying it to a running cluster, the three kubeconfigs
-  and the two catalog leaves.
-- [operations/live-state-reads.md](operations/live-state-reads.md) — the two controller-side reads
-  (the ZFS tree, the controller's own read paths) and what each actually proves.
-- [operations/live-event-channels.md](operations/live-event-channels.md) — driving the
-  worker→controller→bot chain from outside: the worker's notifications stream, the controller's
-  pushed environment state per env and fleet-wide (and whose notification cursor a borrowed
-  credential moves), and speaking MCP to it directly.
-- [operations/live-image-checks.md](operations/live-image-checks.md) — proving a worker-binary or
-  env-image change, which neither the API nor a chart bump puts in front of a pod on its own.
+  diff-based writer over the whole slice, the doc surfaces, the deploy repository's pages among
+  them, the gates, and the second dev roll.
 - [operations/pipeline-dependencies.md](operations/pipeline-dependencies.md) — what building,
   deploying and testing need, kept apart from runtime: the Jenkins chain and its out-of-repo shared
   library, the promotion and Argo CD's sync, the pinned toolchains, what each of the six test

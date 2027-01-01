@@ -3,8 +3,7 @@
 KubeCoder's durable state is a directory tree on one node's filesystem ([no
 database](../conventions/no-database.md), D019/D046). What the product requires of that filesystem is
 a set of POSIX **guarantees**, not a storage product: any local storage meeting G1–G11 works. ZFS is
-the operator's implementation ([homelab-implementation.md](homelab-implementation.md)), and no code
-here uses a ZFS feature.
+the operator's implementation, and no code here uses a ZFS feature.
 
 What lives on the share and how the home tiers resolve is [shared-home.md](shared-home.md) and
 [storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md); this page is about

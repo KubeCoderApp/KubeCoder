@@ -150,8 +150,8 @@ image's nginx root. **Both packaging stages must run before the image that consu
 Jenkins workspace persists between builds, so packaging afterwards would publish the previous
 build's artifact rather than failing.
 
-Building an image does not by itself roll a release; the deploy paths and their hazards are
-[deploy-operations.md](../operations/deploy-operations.md).
+Building an image does not by itself roll a release: a deployment moves when its chart values name
+the new build's tags.
 
 ## The ninth image is not a deployable
 
@@ -161,5 +161,4 @@ module as `kubecoder-worker` — a second `package main` in it — carrying the 
 `claude` the worker's own suite drives, laid out so the image root is a home directory's `.local`
 ([worker/docs/claude-shim/image.md](../../worker/docs/claude-shim/image.md)). No chart deploys it,
 so Build-Main pins it nowhere and `KubeCoder/Promote-PRD`, which retags only the pins, never
-promotes it: a build publishes all nine images under `dev-*` tags and pins eight
-([deploy-operations.md](../operations/deploy-operations.md)).
+promotes it: a build publishes all nine images under `dev-*` tags and pins eight.

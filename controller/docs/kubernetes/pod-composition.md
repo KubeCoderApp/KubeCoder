@@ -208,10 +208,10 @@ An env pod runs images of two classes, and they move differently.
 
 - **KubeCoder, the app** — the eight Build-Main images (controller, bot, mcp, ingress, manual,
   tunnel-reclaim, worker, vsix), the chart and the stage config. It changes on prd only through
-  `KubeCoder/Promote-PRD` ([deploy-operations.md](../../../docs/operations/deploy-operations.md),
-  D178). **The worker and vsix image volumes are its special case**: app images mounted into an
-  environment. They are composed at their Build-Main pins as written, never resolved to a digest,
-  and move only with a Build-Main or a promotion ([worker-delivery.md](worker-delivery.md)).
+  `KubeCoder/Promote-PRD` (D178). **The worker and vsix image volumes are its special case**: app
+  images mounted into an environment. They are composed at their Build-Main pins as written, never
+  resolved to a digest, and move only with a Build-Main or a promotion
+  ([worker-delivery.md](worker-delivery.md)).
 - **The environment facility** — what an environment is built from: the profile's dev image (the dev
   container and the two inits that run it), the selected services and toolchains, samba, the
   image builder and the local-home volume. `PodComposer.facility_images` is that set for one

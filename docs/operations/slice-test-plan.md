@@ -9,14 +9,21 @@ here, not in the dispatch prompt.
 in-process seams; the only place the full controller→worker→bot→cluster stack runs for real is a
 live KubeCoder, and `kubecoder@dev` is a full parallel instance with its own env pods that a push
 to `main` rolls. **The app never moves on prd under this plan** — it advances only through the
-gated `KubeCoder/Promote-PRD` promotion (§5), and a KubeCoderDeploy commit this plan pushes reaches
-dev alone, since prd syncs the `prd` branch.
+gated `KubeCoder/Promote-PRD` promotion (§5), and a commit this plan pushes to the deploy repository
+reaches dev alone, since prd syncs that repository's `prd` branch.
 
-That is not the same as prd being untouched. A slice whose `Target:` list includes **DockerImages**
-does reach prd: a facility image its push builds — the dev image, a toolchain, samba, local-home —
-is composed by digest at the next environment start on both stages (D274,
-[deploy-operations.md](deploy-operations.md)), so every prd env started after the build runs it.
-§2 step 4 is where that lands, and it is where to think about it.
+That is not the same as prd being untouched. A slice whose `Target:` list includes the **image
+repository** does reach prd: a facility image its push builds — the dev image, a toolchain,
+local-home — is composed by digest at the next environment start on both stages (D274), so every prd
+env started after the build runs it. §2 step 4 is where that lands, and it is where to think about
+it. The environments' Samba is none of these: this repo builds it, and it moves with the app.
+
+**Two repositories beside this one have a part in it**, both checked out with it because
+`.kubecoder/config.yaml` lists them under `repos:`:
+
+- **The deploy repository** holds the chart and each stage's configuration. Its `docs/` has the pages
+  on the running instances, and what this plan names there is a path in that repository.
+- **The image repository** builds the dev image and the toolchain images.
 
 ## 1. Coordination — the driver-held devlock, no permission gate
 
@@ -26,22 +33,23 @@ a driver crash releases it via fd close. Under that hold, **pushing `origin/main
 `kubecoder@dev` for this slice's verification is pre-authorized — the lock *is* the coordination;
 there is no operator ask and no permission gate in this plan.** Parallel sessions block on the
 same flock (`scripts/devlock.sh` in the spec repo; `devlock.sh status` names the holder), so two
-sessions can never validate on dev at once ([deploy-hazards.md](deploy-hazards.md)).
+sessions can never validate on dev at once.
 
-What stays outside the pre-authorization: **promoting the app to prd**, OpenBao/ESO secret
-changes, and standalone `terraform`/`ansible-playbook` runs — operator territory, per
-[deploy-operations.md](deploy-operations.md). A KubeCoderDeploy push is *inside* the
-pre-authorization and reaches dev alone. A DockerImages push is inside it too, even though what it
-builds reaches prd — the plan requires that push — so prd exposure there is a question of what the
-image changes (§2 step 4), never a permission one.
+What stays outside the pre-authorization: **promoting the app to prd**, changes to the stored
+secrets, and standalone `terraform` runs — operator territory, per the deploy repository's
+`docs/operations/deploy-operations.md`. So does a change on a node, which is a card and no part of
+the slice. A push of the deploy repository is *inside* the pre-authorization and reaches dev alone.
+A push of the image repository is inside it too, even though what it builds reaches prd — the plan
+requires that push — so prd exposure there is a question of what the image changes (§2 step 4), never
+a permission one.
 
 ## 2. Fetch, rebase, push, wait for CI
 
 1. **Fetch and rebase onto `origin/main`**, so the image you ship is a superset of what is already
-   live on dev — a push from a lagging clone can revert another session's live dev change
-   ([deploy-hazards.md](deploy-hazards.md)). A conflicted rebase goes to the `dev:rebase-agent`
-   sub-agent (mechanical, gate-checked); a semantic conflict it escalates is a finding, not yours
-   to resolve.
+   live on dev — a push from a lagging clone can revert another session's live dev change (the
+   deploy repository's `docs/operations/deploy-hazards.md`). A conflicted rebase goes to the
+   `dev:rebase-agent` sub-agent (mechanical, gate-checked); a semantic conflict it escalates is a
+   finding, not yours to resolve.
 
 2. **Contracts changed? Regenerate the projections and commit them first** — the Go artifacts, the
    extension's TypeScript declarations, or both, depending on which closure the change reaches — or
@@ -58,26 +66,32 @@ image changes (§2 step 4), never a permission one.
    and taken a fleet app down.
 
 4. **Push — every repo the slice touched, not just this one.** The plan's `Target:` lines name
-   any sibling repos (KubeCoderDeploy, DockerImages, Ansible, …); push each repo's local commits too,
-   using the inline credential helper form in
-   [deploy-operations.md](deploy-operations.md). A reviewed-but-unpushed sibling commit silently
-   never reaches the deploy it was meant for, and a chart commit left behind this way has
-   crash-looped the dev controller.
+   any sibling repos (the deploy repository, the image repository, …); push each repo's local commits
+   too, using the inline credential helper form in the deploy repository's
+   `docs/operations/deploy-operations.md`. A reviewed-but-unpushed sibling commit silently never
+   reaches the deploy it was meant for, and a chart commit left behind this way has crash-looped the
+   dev controller.
 
-   **Push KubeCoder before KubeCoderDeploy** when the chart commit needs what the new image
-   provides: wait for Build-Main's pin commit, rebase KubeCoderDeploy's `main` onto
-   `origin/main` — the pin commit moved it — and push the chart commit on top. Removing a config
-   key inverts the order, and [config-key-rollout.md](config-key-rollout.md) has the orderings per
-   direction (for a required, no-default key none closes the window on dev; it is real and
-   accepted). So does a new image that refuses to start without an environment variable the chart
-   adds: push KubeCoderDeploy first, since the running image ignores a variable it does not read,
-   then KubeCoder. Once dev syncs, look at dev's controller pod: a half-landed pair crashloops it
-   with a green build over it ([deploy-hazards.md](deploy-hazards.md)).
+   **The plan's `## Push order` decides, where it has one.** Without one, **push KubeCoder before the
+   deploy repository** when the chart commit needs what the new image provides: wait for
+   Build-Main's pin commit, rebase the deploy repository's `main` onto `origin/main` — the pin
+   commit moved it — and push the chart commit on top. Three things invert that:
 
-   **The DockerImages push is the one that reaches prd**, per the preamble: prd's running envs keep
-   the image they started with, but every prd env started after the build runs the new one. Take
-   that exposure knowingly rather than by surprise: once the build lands, a broken image is a live
-   prd problem to report, not a dev artefact.
+   - Removing a config key. The deploy repository's `docs/operations/config-key-rollout.md` has the
+     orderings per direction (for a required, no-default key none closes the window on dev; it is
+     real and accepted).
+   - A new image that refuses to start without an environment variable the chart adds: push the
+     deploy repository first, since the running image ignores a variable it does not read.
+   - A pin that Build-Main writes for the first time: push the deploy repository first, with the path
+     in its stage files, since Build-Main's last stage fails on a path they do not hold.
+
+   Once dev syncs, look at dev's controller pod: a half-landed pair crashloops it with a green build
+   over it (the deploy repository's `docs/operations/deploy-hazards.md`).
+
+   **The image repository's push is the one that reaches prd**, per the preamble: prd's running envs
+   keep the image they started with, but every prd env started after the build runs the new one.
+   Take that exposure knowingly rather than by surprise: once the build lands, a broken image is a
+   live prd problem to report, not a dev artefact.
 
    **The driver checks this before the doc phase**, over every repo the run recorded as touched
    (`origin/<base>..<base>`, spec repo excluded): a repo left behind comes back to your session
@@ -85,21 +99,21 @@ image changes (§2 step 4), never a permission one.
    the run bails `unpushed` (the dev plugin's `run-loop.md`). The order is yours to
    choose; the driver never pushes for you.
 
-5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
-   [deploy-operations.md](deploy-operations.md). The green build ends at its pin commit, and the
-   tracker follows that commit into Argo's sync of `kubecoder@dev`: its exit `0`, with the summary
-   reporting `kubecoder-dev` rolled, is dev running the build, and the live checks start there. A
-   red build (exit `1`) or a failed roll (exit `5`, the diagnosis file named in the summary) routes
-   per §4 before any live check. Every other stop, and what it asks of you, is in the same doc's
-   "A green build is not a rolled dev".
+5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in the
+   deploy repository's `docs/operations/deploy-operations.md`. The green build ends at its pin
+   commit, and the tracker follows that commit into Argo's sync of `kubecoder@dev`: its exit `0`,
+   with the summary reporting `kubecoder-dev` rolled, is dev running the build, and the live checks
+   start there. A red build (exit `1`) or a failed roll (exit `5`, the diagnosis file named in the
+   summary) routes per §4 before any live check. Every other stop, and what it asks of you, is in the
+   same doc's "A green build is not a rolled dev".
 
 ## 3. Live tests on `kubecoder@dev`
 
 With the new build deployed, run the slice's live checks against `kubecoder@dev`: every
 verification item the sandbox suites could not prove (live-deploy residuals in
 `verification.json`, plus "the original symptom no longer reproduces" for a fix slice). The
-access spine — port-forward, bearer token, env-pod naming — is
-[live-verification.md](live-verification.md); read it rather than re-deriving access.
+access spine — port-forward, bearer token, env-pod naming — is the deploy repository's
+`docs/operations/live-verification.md`; read it rather than re-deriving access.
 
 **Check off `verification.json` as you go**: per item, a verdict with the evidence that earned it.
 
@@ -110,8 +124,8 @@ slice:
 - the check-off → `verification.json` itself (committed, staged by name)
 
 `<n>` is the test round, starting at 1 and incrementing each time §4 sends the slice back through
-a fix-and-revalidate cycle. Nothing about this pass belongs in `../KubeCoderSpecs/handovers/` —
-a slice's live evidence is durable proof later slices cite, not a transient doc.
+a fix-and-revalidate cycle. Nothing about this pass belongs in the spec repo's `handovers/` — a
+slice's live evidence is durable proof later slices cite, not a transient doc.
 
 ## 4. Findings — the generation bar routes them
 
@@ -137,6 +151,6 @@ Your dispatch states the generation bar for this pass. Route every finding throu
 This plan proves a build on dev; it does **not** promote the app to prd. Advancing it is the
 separate, gated `KubeCoder/Promote-PRD`, which the operator runs — an explicit green light, decoupled
 from the per-slice cycle, so one promotion can batch several validated slices, and it carries their
-chart and config commits with their images. Mechanics: [deploy-operations.md](deploy-operations.md).
-What the plan *does* move on prd is facility images, through a DockerImages push (§2 step 4) — never
-the app.
+chart and config commits with their images. Mechanics: the deploy repository's
+`docs/operations/deploy-operations.md`. What the plan *does* move on prd is facility images, through
+a push of the image repository (§2 step 4) — never the app.

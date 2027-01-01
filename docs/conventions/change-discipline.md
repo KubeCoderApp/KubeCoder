@@ -1,18 +1,18 @@
 # Change discipline
 
 KubeCoder has **no external consumers**. Controller, worker, bot, MCP adapter, contracts and the two
-VS Code extensions are developed and deployed as one set, and every deploy restarts or stops every
-running environment in the stage it rolls
-([deploy-operations.md](../operations/deploy-operations.md)) — so a pair whose halves were built at
-different times is a state the system **closes**, never one it accommodates. That fact licenses the
-discipline below, which the whole codebase leans on.
+VS Code extensions are developed and deployed as one set, and every deploy of a new build restarts
+or stops every running environment it finds
+([upgrade-roll.md](../../controller/docs/lifecycle/upgrade-roll.md)) — so a pair whose halves were
+built at different times is a state the system **closes**, never one it accommodates. That fact
+licenses the discipline below, which the whole codebase leans on.
 
 Three windows exist while it closes, and none of them buys a shim.
 
 - **Controller↔worker**: the boot upgrade roll walks the fleet *behind* the new controller's socket
   bind, so until the walk reaches an env, that env runs the previous deployment's worker against the
-  new controller ([upgrade-roll.md](../../controller/docs/lifecycle/upgrade-roll.md)). The walk is
-  what closes it, and an env it could not roll is reported rather than tolerated.
+  new controller. The walk is what closes it, and an env it could not roll is reported rather than
+  tolerated.
 - **Controller↔bot and controller↔MCP**: those are their own Deployments and roll independently of
   the controller's, so for the length of a rollout the two halves of the contract are not the same
   build.
@@ -26,10 +26,21 @@ Three windows exist while it closes, and none of them buys a shim.
   offered. Nothing negotiates a version across it; a surface-① change that the older build cannot
   read simply reaches the operator as a failed call until that window is reloaded.
 
-All three are **deploy-sequencing** concerns. Adding or removing a required field on the controller↔bot
-contract is sequenced, never softened into optional-with-default (D170); what bounds the window and
-how to land such a change through it is
-[deploy-hazards.md](../operations/deploy-hazards.md).
+All three are **deploy-sequencing** concerns. Adding or removing a required field on the
+controller↔bot contract is never softened into optional-with-default (D170). The models refuse an
+extra key as they refuse a missing one, so during the window the bot rejects the payload in either
+direction. Three things bound what that costs:
+
+- **Neither half outlives its own handover.** The controller and the bot both roll under
+  `strategy: Recreate`, so each old pod is gone before its replacement starts. The window is the time
+  the two replacements take to be up.
+- **A frame the bot cannot read is skipped, not fatal.** It logs the frame and keeps the stream
+  ([fleet-subscription.md](../../bot/docs/runtime/fleet-subscription.md)), so a skewed `Environment`
+  costs the repaint and the alert that frame would have brought.
+- **A reconnect brings the screens up to date.** The bot dials again after any failure of its stream
+  and reads `GET /environments` on every connect
+  ([event-rendering.md](../../bot/docs/runtime/event-rendering.md)). What the window does cost is a
+  lost frame's alert, which nothing replays.
 
 ## Clean breaking changes
 

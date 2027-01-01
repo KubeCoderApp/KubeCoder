@@ -38,7 +38,7 @@ Adding or removing a **required** field on a controller↔bot model is additiona
 concern, not only a code one: those two are separate Deployments and roll independently, so the
 change opens a skew window in which the newer half meets a payload shape it rejects. It is sequenced
 rather than softened — the window and what bounds it are
-[deploy-hazards.md](../../../docs/operations/deploy-hazards.md).
+[change-discipline.md](../../../docs/conventions/change-discipline.md).
 
 ## Removing a model, and adding a tool
 

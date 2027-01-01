@@ -64,8 +64,7 @@ briefed**. The implementing agent's duty, in order:
 Only when the real interaction is *genuinely* unobservable before deploy — a human-visible rendering,
 a prd-cluster rollout, a rebuilt image reaching a running pod — does the deploy-owed path apply
 instead: named at acceptance time and proved against a live instance
-([live-verification.md](../operations/live-verification.md),
-[slice-test-plan.md](../operations/slice-test-plan.md)).
+([slice-test-plan.md](../operations/slice-test-plan.md)).
 
 ## Where each suite stands
 

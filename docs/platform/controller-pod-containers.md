@@ -78,9 +78,13 @@ off and no container holds a Kubernetes credential
 
 What the share is and who else sees it is [shared-home.md](shared-home.md); mounting its PVC is also
 what anchors this pod to its node ([node-placement.md](node-placement.md)), and the tree inside it is
-[storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md). How the `config`
-ConfigMap is rendered and why a change to it rolls the pod is
-[deploy-hazards.md](../operations/deploy-hazards.md).
+[storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md).
+
+The chart renders `controllerConfig` verbatim into the `config` ConfigMap, and its checksum into the
+pod template's annotations. The controller reads the file once, at startup, so a changed value
+reaches it only in a new pod, and the annotation is what makes every change roll one. The fresh pod
+parses the whole config again against the image it runs
+([config-model.md](../../controller/docs/config/config-model.md)).
 
 `run-kubecoder` exists for the one thing the controller cannot pass a subprocess in memory: the
 step-ca provisioner password, written into a per-call dir for the length of one

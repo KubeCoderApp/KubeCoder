@@ -12,10 +12,8 @@ the `kc catalog` blurb, the home overlays it declares, the ref and tag it runs �
 **KubeCoderDeploy**, whose chart carries the entry. KubeCoder runs whatever an entry names and
 enforces only the requirements the manual's
 [`toolchains` reference](../../manual/docs/reference/controller-yaml.md#toolchains) states; that
-page is the boundary put to the operator, and
-[cross-repo-tasks.md](cross-repo-tasks.md#dockerimages-build-it-then-read-what-a-build-cannot-show)
-names it as the authority for a phase that builds a toolchain image. This doc is the same boundary
-put to whoever writes text here.
+page is the boundary put to the operator. This doc is the same boundary put to whoever writes text
+here.
 
 ## KubeCoder documents the mechanism only (D217)
 
@@ -45,12 +43,10 @@ asserts nothing the key did not.
 ## Where the rule stops
 
 Prose describing **this repo's own environment** names its toolchains freely. `.kubecoder/config.yaml`
-declares `python`, `go`, `frontend` and `iac`, so the `cexec iac …` recipes in `docs/operations/`
-(the [access spine](../operations/live-verification.md#the-access-spine)), the `cexec` examples in
-`CLAUDE.md` and in the subprojects' dev docs, and the pointer in `cross-repo-tasks.md` are true of
-the environment they describe. That is what user configuration is for. What separates the two halves
-is whether the words reach an environment whose configuration the writer cannot know — not which name
-they happen to use.
+declares `python`, `go`, `frontend` and `iac`, so the `cexec` examples in `CLAUDE.md` and in the
+subprojects' dev docs are true of the environment they describe. That is what user configuration is
+for. What separates the two halves is whether the words reach an environment whose configuration the
+writer cannot know — not which name they happen to use.
 
 The carve-out is by what the words are true **of**, not by their shape. A pointer that routes a
 recipe — which container a command runs in, where a binary lives — is as true of this environment

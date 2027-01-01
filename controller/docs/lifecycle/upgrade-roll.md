@@ -32,14 +32,14 @@ Running behind the bind is a deliberate trade, not a free one: until the walk re
 **new** controller is serving over a pod that still runs the previous deployment's worker — exactly
 the skew the pass exists to close. That window is bounded by the walk and is loud in the log. The
 alternative it replaces is unbounded: a boot that spends minutes with the port shut is a boot the
-kubelet can kill, and a controller that never goes Ready leaves the *old* one serving the whole
-fleet indefinitely ([deploy-hazards.md](../../../docs/operations/deploy-hazards.md)).
+kubelet can kill, and a controller that never goes Ready leaves the fleet with none, since
+[the old pod is already gone](#exactly-one-controller-runs-the-pass).
 
 ## The deployment identity, and the stamp
 
 | | |
 | --- | --- |
-| **Where it comes from** | The chart stamps the controller's *pod template* with a `deployment` annotation whose value is the checksum of `controllerConfig` (KubeCoderDeploy's `chart/templates/controller-deployment.yaml`). Two renders of one commit carry the same id, and it moves, rolling the controller pod with it, exactly when `controllerConfig` does: with every Build-Main pin commit, since the worker and vsix pins live inside it, and with every promotion of one ([deploy-operations.md](../../../docs/operations/deploy-operations.md)). |
+| **Where it comes from** | The chart stamps the controller's *pod template* with a `deployment` annotation whose value is the checksum of `controllerConfig` (KubeCoderDeploy's `chart/templates/controller-deployment.yaml`). Two renders of one commit carry the same id, and it moves, rolling the controller pod with it, exactly when `controllerConfig` does: with every Build-Main pin commit, since the worker and vsix pins live inside it, and with every promotion of one. |
 | **How the controller reads it** | One Downward API env var, `KUBECODER_DEPLOYMENT_ID ← fieldRef: metadata.annotations['deployment']`, resolved once at startup into `Settings.deployment_id` and never re-read. The value is **opaque** — compared, never parsed, carried verbatim. |
 | **The stamp** | `PodComposer` writes it onto **every** env pod as the controller-internal annotation `kubecoder.local/deployment-id` (`DEPLOYMENT_ID_ANNOTATION`). It is **not** a wire contract: this pass and the projection's stale-worker warning ([issues-channel.md](../state/issues-channel.md#live-producers)) read it, and it says nothing about the environment's own configuration. |
 | **How the pass reads it back** | Off the **live cache** — `LivePod.deployment_id`, lifted by the same `live_pod_from_obj` extraction the watch uses. It costs no k8s read; `None` when the pod carries no stamp. |
@@ -172,8 +172,8 @@ rolled nothing" must be distinguishable from "the pass never ran".
 
 ## Exactly one controller runs the pass
 
-The Deployment rolls under `strategy: Recreate` (D141,
-[deploy-operations.md](../../../docs/operations/deploy-operations.md)), so the outgoing controller
-is terminated before the incoming one starts and a deploy cannot put two boot passes against the
-same fleet. That is what lets the pass run straight off the socket bind with no leader election in
-front of it — the controller has none.
+The Deployment runs `replicas: 1` and rolls under `strategy: Recreate` (D141), so the outgoing
+controller is terminated before the incoming one starts and a deploy cannot put two boot passes
+against the same fleet. That is what lets the pass run straight off the socket bind with no leader
+election in front of it — the controller has none. The price is a short window without a controller
+on every deploy, and no controller at all after one that cannot start.

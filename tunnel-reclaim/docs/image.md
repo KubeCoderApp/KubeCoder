@@ -19,6 +19,5 @@ repo's other Python images
 
 `KubeCoder/Build-Main` builds the image in its own stage on every build, pushes `dev-<n>` and
 `dev-latest`, and pins it as a whole reference in both stage files beside the other deployables;
-`KubeCoder/Promote-PRD` retags it for prd
-([deploy-operations.md](../../docs/operations/deploy-operations.md)). A rebuild therefore picks up
+`KubeCoder/Promote-PRD` retags it for prd. A rebuild therefore picks up
 whatever `code` CLI is current at that build.

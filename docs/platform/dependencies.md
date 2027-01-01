@@ -4,8 +4,7 @@ What a KubeCoder deployment actually needs in order to run — for an installer 
 for anyone judging what an isolated deployment or a CI environment has to provide. The frame is a
 **single-node k3s deployment on one VM**: everything below is scored against that, and the
 operator's estate is treated as *one implementation* of the pluggable slots rather than as a
-dependency ([homelab-implementation.md](homelab-implementation.md)). Build, deploy and test
-dependencies are separate and live in
+dependency. Build, deploy and test dependencies are separate and live in
 [pipeline-dependencies.md](../operations/pipeline-dependencies.md).
 
 ## Categories

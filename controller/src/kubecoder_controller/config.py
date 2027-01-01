@@ -100,9 +100,9 @@ STEP_CA_ROOT_ENV = "KUBECODER_STEP_CA_ROOT"
 # The `fleetAdmin` capability's DEPLOYMENT half (slice 213): the in-cluster endpoint of KubeCoder's
 # own north MCP adapter, and the NAME of the Secret holding the static bearer that adapter's north
 # gate accepts. Both arrive as plain environment variables on the controller Deployment rather than
-# as `controllerConfig` keys — `ControllerConfig` forbids extras, so a new key is the four-step,
-# two-repo sequence of `docs/operations/config-key-rollout.md`, whereas an env var an older image
-# ignores is inert on every stage in either push order. Either one absent or blank is a deployment
+# as `controllerConfig` keys — `ControllerConfig` forbids extras, so a new key and its value have to
+# land in one order (D191, `controller/docs/config/config-model.md`), whereas an env var an older
+# image ignores is inert on every stage in either order. Either one absent or blank is a deployment
 # that cannot provide the capability.
 FLEET_ADAPTER_URL_ENV = "KUBECODER_MCP_URL"
 FLEET_ADAPTER_SECRET_ENV = "KUBECODER_MCP_AUTH_SECRET"

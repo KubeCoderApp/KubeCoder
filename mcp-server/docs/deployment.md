@@ -31,8 +31,7 @@ The entrypoint is `tini` and the command is the `kubecoder-mcp` console script, 
 `kubecoder_mcp.main:main`. The container listens on 8080.
 
 `KubeCoder/Build-Main` builds the image in its own stage and pins it, and `KubeCoder/Promote-PRD`
-retags it for prd, alongside the other deployables — see
-[deploy-operations.md](../../docs/operations/deploy-operations.md).
+retags it for prd, alongside the other deployables.
 
 ## In the cluster
 
@@ -48,9 +47,9 @@ The chart lives in `/work/KubeCoderDeploy/chart/` (`templates/mcp-deployment.yam
   Service; and none of those annotations is path-scoped, so the hostname fronts everything the
   adapter serves. Exposure is not the boundary either way — the [north gate](authorization.md) is.
 - **RollingUpdate, unlike the controller and the bot.** Those two roll under `Recreate` because they
-  are single writers (D141, [deploy-operations.md](../../docs/operations/deploy-operations.md)); the
-  adapter serves inbound only and holds no exclusive lock, so a momentary second replica races
-  nothing and it keeps the default.
+  are single writers (D141): two controllers would race the same pods, and Telegram grants one
+  `getUpdates` lock per bot token. The adapter serves inbound only and holds no exclusive lock, so a
+  momentary second replica races nothing and it keeps the default.
 - **A bounded shutdown drain that answers every call.** uvicorn's graceful shutdown waits for every
   open connection to close, and a client's held-open `GET /mcp` stream never closes from this end, so
   unbounded it keeps a signalled pod up until Kubernetes kills it, on every deploy. `main.py` bounds

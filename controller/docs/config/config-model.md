@@ -64,13 +64,32 @@ The wider one is the standing rule for a key the chart *does* render but whose c
 operator-gated (**D191**): **declare it optional-with-default.** A default is not a safety guarantee
 on its own — `extra="forbid"` rejects an unknown key *before* any default is consulted, so a default
 answers only the missing-key direction — but a default plus a direction-dependent deploy ordering is
-what keeps a coupled two-repo change out of a prd crashloop. That ordering, and exactly which window
-it does and does not close, is stated once, on the deploy page:
-[config-key-rollout.md](../../../docs/operations/config-key-rollout.md).
+what keeps a coupled change out of a crashloop.
 
-**Required-with-no-default stays legal** and buys the residual prd window that page describes
-instead. `externalBaseUrl` and `internalBaseUrl` are that case as it stands: required,
-chart-delivered, and flagged in the chart itself as a coupled config+chart pair, D085-style.
+### The order in which a key and its value land
+
+The field ships in the controller image and the value in the chart, so wherever the two reach a
+deployment one after the other, the controller starts once on the state between them. It reads its
+config once, at startup, and one that refuses to start is an outage: the Deployment rolls under
+`strategy: Recreate`, so the old pod is gone by then.
+
+| Change | First | Then | What the deployment runs in between |
+| --- | --- | --- | --- |
+| Add a key that defaults | the image with the field | the chart with the value | the new controller, on the default |
+| Remove a key that defaults | the chart without the value | the image without the field | the old controller, on the default |
+| Add or remove a key with no default | no order works | | a controller that refuses to start |
+
+The reverse of either of the first two puts a key in front of a model that does not define it, which
+is the refusal above. What the order leaves open:
+
+- **The default is live in between**, so it has to be a safe resting value and never a placeholder
+  that satisfies the model.
+- **The order vouches for the key's presence, not for its value.** A value the model or a startup
+  guard refuses stops the controller whenever it arrives.
+
+**Required-with-no-default stays legal** and pays for it with the window in the last row, unless the
+image and the chart land in one step. `externalBaseUrl`, `internalBaseUrl` and `exposure.dnsSuffix`
+are that case as it stands: required and chart-delivered.
 
 ## Profiles and the dev container (D030)
 

@@ -26,7 +26,7 @@ shared credential's access token, which the controller never refreshes.**
   (`CREDENTIALS_PATH`, under `StorageConfig.home_mount_path`), the one file every env pod's `claude`
   reads and refreshes. Its refresh token is single-use and rotating, so a second refresher would
   race every `claude` in the fleet for it
-  ([live-verification.md](../../../docs/operations/live-verification.md#never-copy-claude-credentials-between-envs)).
+  ([shared-home.md](../../../docs/platform/shared-home.md#what-sharing-one-home-means)).
   The controller reads the file afresh on every poll and never writes it.
 
 The accepted cost of the last rule: the access token expires, and only a running `claude` refreshes

@@ -47,7 +47,9 @@ are identical everywhere; only the *content* differs. There is no rigid per-docu
 
 Scope rule: design belongs to the subproject it describes. Design that spans subprojects, or
 describes the system as a whole (the components, the wire surfaces, shared conventions, the
-platform), lives in the **root** `docs/`.
+platform), lives in the **root** `docs/`. What is true of one deployment alone — its node, its
+stages, how a change reaches them, the live checks — belongs to the deploy repository's `docs/`,
+which follows these same rules.
 
 ## The manual is the other scope
 
@@ -65,6 +67,7 @@ behavior updates the manual page that covers it.**
 the unit a slice writer cites. The *content* behind an id lives in the docs:
 
 - The **rationale** for a decision lives in the relevant topic doc, as part of the design it shaped.
+  For a decision about one deployment, that doc is in the deploy repository.
 - `../KubeCoderSpecs/decisions.md` is the **decision index** — a thin table, nothing more:
 
   | ID   | Decision                                | Where                                       |
@@ -75,11 +78,13 @@ the unit a slice writer cites. The *content* behind an id lives in the docs:
   Keep every line **≤100 characters**: the id, a short description, and a link to the doc that holds
   the rationale. The index is a registry, not a record — depth goes in the doc, never in the table.
 
-Because the index points at doc **paths**, those paths are load-bearing. Before renaming or deleting
-a doc, grep for it across both repos; when a doc is split, the original path stays the home of its
-primary subject and the new doc takes the secondary one. If a decision's target genuinely has to
-move, edit that row's `Where` cell only — `decisions.md` is one working tree shared by parallel
-sessions, so re-read it immediately before editing. Ids are never renumbered and never dropped.
+Because the index points at doc **paths**, those paths are load-bearing, and so they are for the
+deploy repository's pages, which link here by path with no gate over the links. Before renaming or
+deleting a doc, grep for it across this repo, the spec repository and the deploy repository; when a
+doc is split, the original path stays the home of its primary subject and the new doc takes the
+secondary one. If a decision's target genuinely has to move, edit that row's `Where` cell only —
+`decisions.md` is one working tree shared by parallel sessions, so re-read it immediately before
+editing. Ids are never renumbered and never dropped.
 
 ## Maintenance — it follows authorship
 

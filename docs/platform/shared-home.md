@@ -26,8 +26,8 @@ project's clone. Everything sensitive that is *not* the home therefore stays off
 pod by construction rather than by a check.
 
 The dataset is Terraform-owned and carries a **ZFS quota** (D052), the `zfs_quota` of each stage's
-`config/<stage>/terraform.tfvars` in KubeCoderDeploy ([stages.md](../operations/stages.md)). The PV's
-`size` is Kubernetes capacity accounting only; the quota is the real bound.
+`config/<stage>/terraform.tfvars` in KubeCoderDeploy. The PV's `size` is Kubernetes capacity
+accounting only; the quota is the real bound.
 
 ## What sharing one home means
 
@@ -45,6 +45,13 @@ These consequences are load-bearing:
   atomic and merge-only-its-own-keys, so they interoperate with Claude Code's own directory lock
   rather than clobber it (D138) —
   [claude-json-write-discipline.md](../../worker/docs/setup/claude-json-write-discipline.md).
+- **`~/.claude/.credentials.json` is one Claude sign-in for the whole fleet.** Every `claude` reads
+  and refreshes that file, and Anthropic's refresh token is single-use and rotates at each refresh.
+  Two environments that refresh at the same moment can therefore race for it, and a **copy** of the
+  file is worse: two files backing one token family invalidate each other at the next refresh, and
+  the reuse can revoke the family and sign everybody out. Sign in with a fresh `/login` inside an
+  environment; never copy the file to or from one. The controller reads it for the subscription's
+  usage and never refreshes it ([usage.md](../../controller/docs/surfaces/usage.md)).
 - **Two VS Code files live here on purpose, not by fall-through.** The tunnel login
   (`.vscode-cli-shared/token.json`) and the Machine-level editor settings
   (`.vscode-server-shared/Machine-settings.json`) are each one fleet-wide file that a per-pod symlink

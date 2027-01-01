@@ -36,6 +36,13 @@ indexes and item 3 come last, in the reconcile over the whole tree before the ga
    [documentation-model.md](../documentation-model.md): small topic docs, one fact stated once,
    the index a pure fan-out. Delete or narrow claims the slice falsified; state the current
    design as if it had always been true — no supersession notices, no change narration.
+   - **The deploy repository's pages** are part of this surface: its `docs/`, from its
+     `docs/index.md`, and its `README.md`. They say what tells the two stages apart, how a change
+     reaches each and what goes wrong there, the order for a new `controllerConfig` key, the live
+     checks, and how a slice works in the operator's other repositories. A slice that changed how
+     KubeCoder is built, configured or deployed, or what a live check has to do, falsifies them from
+     here, in a repository its diff may not touch. What is true of one deployment goes on those
+     pages and never on this repo's. `.kubecoder/config.yaml` lists the repository.
 3. **Decisions.** A decision the slice established (a new invariant, a changed convention) lands
    in the owning topic doc with a `DNNN` anchor and one line in the spec repo's `decisions.md`
    index, per the documentation model. **Allocate the id here, by reading `decisions.md` at
@@ -66,6 +73,8 @@ Run what the changes touch:
 - `kc project test --project manual` — the `mkdocs build --strict` gate; a broken anchor or
   nav entry fails it.
 - The affected components' gates where doc-comment surfaces or doc-adjacent code changed.
+- No gate reads the deploy repository's pages. Resolve each link on a page you changed there by hand,
+  and after renaming or removing a page here, those that point at it from there.
 
 Mechanical suite breakage goes to the `dev:test-fixer` sub-agent; anything non-mechanical is a
 `question`/`blocked` hand-back, never a workaround.
@@ -73,7 +82,8 @@ Mechanical suite breakage goes to the `dev:test-fixer` sub-agent; anything non-m
 ## 4. Landing it — the driver's job, not yours
 
 The phase lands in **one pass**: write everything, gate, commit on the dispatch's doc branch
-(specs-repo edits staged **by name**) — late finds are more commits on the branch before your
+(specs-repo edits staged **by name**; an edit in the deploy repository on the `main` it has checked
+out, its commit named in your verdict) — late finds are more commits on the branch before your
 hand-back, never a reason to land twice. **Never push — any repo, any branch.** After your
 hand-back the driver runs the full `kc project test` sweep (a red sweep comes back to your
 session as a nudge), rebases the branch onto `origin/main`, fast-forwards `main` and pushes.

@@ -20,8 +20,9 @@ repos:
   # working tree — a per-environment clone would fork it.
   - url: https://github.com/pvginkel/KubeCoderSpecs
     shared: true
-  # KubeCoder's Argo CD deploy repo: the chart, its Terraform and the per-stage
-  # config under config/{dev,prd} — the chart's home from the cutover on.
+  # KubeCoder's Argo CD deploy repo: the chart, its Terraform, the per-stage
+  # config under config/{dev,prd}, and the pages about KubeCoder as it runs here
+  # under docs/.
   - url: https://github.com/pvginkel/KubeCoderDeploy
   # The Claude plugin this environment's own tooling comes from, including the
   # onboarding skill that authored this file.
@@ -30,15 +31,11 @@ repos:
   # environment is assembled from — so a toolchain gap found while working here
   # is fixable here.
   - url: https://github.com/pvginkel/DockerImages
-  # The node KubeCoder runs on is provisioned here, with AnsibleSpecs as its spec
-  # repo — both cross-repo phase targets (docs/conventions/cross-repo-tasks.md).
-  - url: https://github.com/pvginkel/Ansible
-  - url: https://github.com/pvginkel/AnsibleSpecs
 
 capabilities:
   github: rw
-  # docs/operations/live-verification.md drives live checks against kubecoder-dev
-  # and kubecoder-prd — recreating envs, cycling pods, reading logs and events.
+  # KubeCoderDeploy's docs/operations/live-verification.md drives live checks against
+  # kubecoder-dev and kubecoder-prd — recreating envs, cycling pods, reading logs and events.
   # Both namespaces are on the prd cluster, and a read-only kubeconfig cannot do
   # any of it. kubeDevWrite stays absent on purpose: ~/.kube/config-dev-write addresses
   # a different homelab cluster and is never the one KubeCoder-dev lives on.
@@ -62,9 +59,10 @@ tools:
   # `tsc`, `node --test` and `vsce package`.
   - use: frontend
   # Not a build unit: kubectl, helm, terraform, bao and step-cli, which the dev
-  # image does not ship. docs/operations/live-verification.md and the KubeCoderDeploy
-  # render recipe both run through this sidecar, so the kubePrdWrite grant above
-  # is only usable with it declared.
+  # image does not ship. KubeCoderDeploy's live checks and its render recipe
+  # (docs/operations/live-verification.md and docs/conventions/cross-repo-tasks.md
+  # there) both run through this sidecar, so the kubePrdWrite grant above is only
+  # usable with it declared.
   - use: iac
   # Not a build unit either: KubeCoderDeploy's `kc project test` ends with
   # `cexec aac-tools gen-architecture` and `arch-validate`, so a phase targeting
@@ -108,4 +106,5 @@ preamble:
     there, never `git add -A`.
 
     Pushing to a remote and deploying to prd both require the operator's
-    explicit green light — see docs/operations/deploy-operations.md.
+    explicit green light — see docs/operations/deploy-operations.md in
+    /work/KubeCoderDeploy.

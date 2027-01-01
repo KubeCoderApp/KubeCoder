@@ -69,9 +69,7 @@ beside them is no component at all: the stand-in `claude` the worker's suite dri
 built for CI environments to mount. The environment-side images — the dev container and the
 toolchain sidecars — are the ones in [`../DockerImages`](../DockerImages). The chart
 that deploys the components, with each stage's config, lives in
-[`../KubeCoderDeploy`](../KubeCoderDeploy), which Argo CD syncs to both stages
-([`docs/operations/deploy-operations.md`](docs/operations/deploy-operations.md)); the
-node they run on is provisioned in [`../Ansible`](../Ansible).
+[`../KubeCoderDeploy`](../KubeCoderDeploy).
 
 The node is taint-dedicated, so **every controller and env pod must opt in** — the
 contract each one honours (the `homelab.local/performance=high` toleration and the

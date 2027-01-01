@@ -4,8 +4,7 @@ What it takes to *build* KubeCoder, *deploy* it and *run its tests* — kept sep
 takes to **run** it ([../platform/dependencies.md](../platform/dependencies.md)). Nothing on this
 page is needed by a running deployment: an installer who takes prebuilt images needs none of it, and
 a fork that swaps the whole CI system changes nothing the product does. What each gate checks is
-[ci-gates.md](ci-gates.md); how a build reaches a cluster is
-[deploy-operations.md](deploy-operations.md).
+[ci-gates.md](ci-gates.md).
 
 ## Build and deploy
 
@@ -21,8 +20,8 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
 | Egress to the public registries the image bases come from — `docker.io`, and `ghcr.io` for `uv` | Required | every `Dockerfile`'s `FROM`; the pins are below |
 | Egress to `update.code.visualstudio.com` — the tunnel-reclaim image fetches the latest stable `code` CLI there on every build, unpinned, so each build takes whatever release is current | Required | `tunnel-reclaim/Dockerfile`'s CLI download step |
-| Argo CD on the prd cluster — auto-syncs `kubecoder-dev` from KubeCoderDeploy's `main` and `kubecoder-prd` from its `prd` branch, told of a push by the repository's webhook; its PreSync hook applies the stage's Terraform, with state in `pvginkel/TerraformState` under sops+age | Required by the deploy path — homelab-bound | KubeCoderDeploy's `chart/templates/tf-presync-hook.yaml` and `terraform/webhook.tf`; `/work/Ansible/docs/runbooks/argocd.md` |
-| GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | [deploy-operations.md](deploy-operations.md) |
+| Argo CD on the prd cluster — auto-syncs `kubecoder-dev` from KubeCoderDeploy's `main` and `kubecoder-prd` from its `prd` branch, told of a push by the repository's webhook; its PreSync hook applies the stage's Terraform, with state in `pvginkel/TerraformState` under sops+age | Required by the deploy path — homelab-bound | KubeCoderDeploy's `chart/templates/tf-presync-hook.yaml` and `terraform/webhook.tf` |
+| GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | `Jenkinsfile`'s `triggers` block |
 | The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `../KubeCoderSpecs/scripts/devlock.sh`, `.aiworkflowrc`'s `[devlock]` `lease` key |
 | `track_build.py` — waits for a pushed build, with `$JENKINS_TOKEN`, then for Argo CD to roll the deploy commit it pushed; with `--deploy`, for Argo CD to roll a KubeCoderDeploy `main` commit no build pushed, reading no Jenkins. Argo CD is read with the default `~/.kube/config`, git with the `/work/KubeCoderDeploy` clone | Optional | `/work/DockerImages/kube-coder-dev-local-home/track_build.py`, which reaches `PATH` through that image |
 | The architecture validator (`architecture.webathome.org`) — validates the hand-authored model and archives it; builds and deploys nothing | Optional — homelab-bound | `Jenkinsfile.architecture`'s `stage('Validate architecture')`, whose `architectureProducer` steps run `arch-validate` in the `aac-tools` container and archive the model |

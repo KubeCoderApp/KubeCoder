@@ -491,9 +491,10 @@ cross-kind list, are the later HTTP-layer task's seam (this engine exposes `List
 Every headless turn is a fresh `claude` subprocess reading the pod's `~/.claude/.credentials.json` —
 the single ZFS-shared file across all env pods (D061 shared home). Anthropic single-use-rotates the
 refresh token, so concurrent `claude` processes across pods can rotation-race that one file
-(`docs/operations/live-verification.md` Technique 7). The engine introduces **no new credential
-path** — each turn reads the same shared file exactly as interactive/tmux sessions do — but it
-raises concurrency by fanning headless drivers across env sessions. There is **no code mitigation in this slice** (credential management is shared-home/ESO
+([shared-home.md](../../../docs/platform/shared-home.md#what-sharing-one-home-means)). The engine
+introduces **no new credential path** — each turn reads the same shared file exactly as
+interactive/tmux sessions do — but it raises concurrency by fanning headless drivers across env
+sessions. There is **no code mitigation in this slice** (credential management is shared-home/ESO
 territory); the operational mitigation is to keep a single signed-in env for auth-dependent flows and
 avoid fanning headless drivers across many envs during a credential-sensitive window.
 

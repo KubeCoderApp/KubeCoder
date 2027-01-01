@@ -4,7 +4,7 @@ latest reading held in memory for ``GET /usage``.
 The access token is the shared home's credential file's, read afresh on every poll. The controller
 never writes that file and never refreshes the token: the refresh token is single-use and rotating,
 and every ``claude`` in the fleet refreshes the same token family (D061,
-``docs/operations/live-verification.md``). Nothing read from the file reaches a log line, an error
+``docs/platform/shared-home.md``). Nothing read from the file reaches a log line, an error
 text or an answer.
 """
 

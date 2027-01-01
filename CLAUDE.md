@@ -5,13 +5,10 @@ KubeCoder runs per-project dev environments in Kubernetes. Eight components live
 the `kc` CLI), the **bot** (Telegram adapter), the **mcp-server** (north-facing MCP adapter, the
 bot's twin), **tunnel-reclaim** (the controller pod's dev-tunnel reclaim sidecar), the shared
 **`kubecoder-contracts`** package, and two VS Code extensions — the in-pod **vscode-extension**
-(session restore) and the UI-side **vscode-desktop** (the fleet's desktop control surface). The
-chart that deploys it is in `/work/KubeCoderDeploy`; the eight component images build here, from
-this repo's own `Jenkinsfile` — which also builds a ninth that is no component, the stand-in
-`claude` the worker's suite drives — while the dev container and toolchain
-sidecar images live in `/work/DockerImages`; the node it runs on is provisioned in
-`/work/Ansible` — a phase that lands in one of those follows
-[`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md).
+(session restore) and the UI-side **vscode-desktop** (the fleet's desktop control surface). Ten
+images build here, from this repo's own `Jenkinsfile`: the nine a deployment runs, its environments'
+Samba among them, and the stand-in `claude` the worker's suite drives. The dev container's and the
+toolchain sidecars' images are not among them: they are configuration (D217).
 The MVP is done; the repo runs in maintenance mode.
 
 **Every code change goes through the slice workflow** — `/dev:triage` → `/dev:plan-slice` →
@@ -20,7 +17,7 @@ The MVP is done; the repo runs in maintenance mode.
 all live in `plugins/dev/` there — start at its `docs/run-loop.md`, which the installed plugin
 carries under `~/.claude/plugins/cache/aiworkflow/dev/<version>/`. Do not edit application code ad
 hoc unless the operator explicitly tells you to — the one standing instruction of that kind is the
-nightly **card pass** (`pvginkel/Automation`). **A finding against the workflow itself** — its
+operator's nightly **card pass**. **A finding against the workflow itself** — its
 driver scripts, skills or docs — is never a KubeCoder slice: it is filed as an **operator action**
 and is worked from the orchestrator session, because a run-slice session editing the driver would
 be editing the process executing it.
@@ -35,7 +32,15 @@ docs** (handovers, scratch plans) live in `../KubeCoderSpecs/handovers/`, never 
 two wire contracts are **this** repo's — `docs/api/*.md`, indexed from `docs/index.md` — so a
 contract edit lands on the same phase branch as the code it binds.
 
-**Commit straight to `main`, as you go — don't ask.** One-person homelab shop: no PRs, no "shall
+The **deploy repo** is the sibling `../KubeCoderDeploy`: the chart, each stage's configuration, and
+the pages about KubeCoder as the operator runs it, in its `docs/`, from `docs/index.md`. They
+hold what tells dev and prd apart, how a change reaches each of them and what goes wrong there, the
+order for a new `controllerConfig` key, the live checks on a running instance, and making the
+cluster identities again. **A phase that lands outside this repo follows its
+`docs/conventions/cross-repo-tasks.md`.** The pages in this repo's own `docs/` are about the product
+alone.
+
+**Commit straight to `main`, as you go — don't ask.** One-person shop: no PRs, no "shall
 I commit?" checkpoints. Commit each coherent piece yourself, small and often, in whichever repo it
 lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sessions** — commit
 there by path (`git commit -- <paths>`), and re-read `decisions.md` right before appending.
@@ -45,9 +50,9 @@ takes the spec repo's devlock across its test and doc phases and pushes under th
 `git push` yourself, in any repo: only the run loop pushes autonomously.** Every other session
 ends its work at the commit — no push, no build tracking — and leaves pushing to the operator's
 explicit request; an unrequested push is an unrequested deploy. **Deploying to prd always
-requires the operator's explicit green light** — that gate lives in
-[`docs/operations/deploy-operations.md`](docs/operations/deploy-operations.md), with the
-mechanics and hazards.
+requires the operator's explicit green light** — that gate lives in the deploy repo's
+`docs/operations/deploy-operations.md`, with the mechanics; the hazards are in `deploy-hazards.md`
+beside it.
 
 ## Documentation
 
@@ -57,8 +62,8 @@ scope's `index.md`. Rules and upkeep: [`docs/documentation-model.md`](docs/docum
 `DNNN` ids are stable anchors; `../KubeCoderSpecs/decisions.md` is only the thin index pointing at
 the doc that holds each decision.
 
-The **user-facing manual** is a second scope: `manual/` (an MkDocs site served at
-`https://kubecoder.home/help/`). **A slice that changes user-visible behavior — `config.yaml` /
+The **user-facing manual** is a second scope: `manual/` (an MkDocs site that every KubeCoder serves
+at `/help/`). **A slice that changes user-visible behavior — `config.yaml` /
 `project.yaml` keys, bot controls, `kc` commands, lifecycle semantics — updates the manual page
 that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the full rule:
 [`docs/conventions/operator-manual.md`](docs/conventions/operator-manual.md).
@@ -104,38 +109,44 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
 - **No database.** Env state lives in Kubernetes objects labelled `homelab.local/env-id` (plus
   `app.kubernetes.io/managed-by=kubecoder`); the controller reconciles from the cluster, the bot
   and the MCP adapter from the controller.
-- **Secrets are ESO-backed** (External Secrets Operator → OpenBao). Never hand-roll Secrets.
+- **Secrets are ESO-backed** (External Secrets Operator). Never hand-roll Secrets.
 - **The controller REST API is the boundary** (D043). The **worker daemon** originates nothing —
   it never dials the controller; the controller pulls. What calls northward is a **principal**, not
   a binary: in-pod clients scoped to their own env (`kc`, the VS Code extension; D101) and, in a
   `fleetAdmin` pod, the MCP adapter's fleet-wide bearer (D258). Who holds which credential:
   [`docs/architecture/wire-surfaces.md`](docs/architecture/wire-surfaces.md).
 
-## srvk8s4 is taint-dedicated — pods must opt in
+## The node is taint-dedicated — pods must opt in
 
-The node carries a `NoSchedule` taint (`homelab.local/performance=high`; D044): env pods and the
-controller tolerate exactly that taint, placement comes from the ZFS PV storage anchor rather than a
+The node that holds the environments' storage carries a `NoSchedule` taint (D044): env pods and the
+controller tolerate exactly that taint, placement comes from the storage PV's anchor rather than a
 `nodeSelector`, and the bot and the MCP adapter are unpinned
 ([`docs/platform/node-placement.md`](docs/platform/node-placement.md)).
 
 ## Dogfooding: the dev environment + test repo
 
-- **`pvginkel/KubeCoderTestRepo` is the scratch-pad target.** Point dev/test environments at it and
-  treat it as disposable — it exists to exercise KubeCoder (throwaway envs, live verification,
-  end-to-end tests), not to hold anything you need to keep.
+- **Dev and test environments go on the scratch repository.** Treat it as disposable — it exists to
+  exercise KubeCoder (throwaway envs, live verification, end-to-end tests), not to hold anything you
+  need to keep. Which repository it is, and how to drive an environment on it, is the deploy repo's
+  `docs/operations/live-verification.md`.
 - **Shut an environment down when you're done with it — do not delete it.** Stopping frees the
   resources and leaves the env restartable; deletion throws the setup away for no gain.
 
 ## Issue tracking
 
 Work is tracked in the operator's YouTrack, as the `kubecoder:youtrack-usage` skill describes;
-KubeCoder's issues are the ones in the **KubeCoder** project — act only on those. **Issue writes
-need no confirmation** — filing, commenting on and editing issues is pre-authorized (sessions
-co-own the tracker, and a slice folder without an issue is invisible to the operator); only pushing
-needs their word. Keep descriptions within the word limits set in the skill; when an issue needs
-more, park the detail in an issue-linked handover doc — format in
-[`docs/conventions/card-overflow-docs.md`](docs/conventions/card-overflow-docs.md) — and leave a
-one-line pointer in the issue.
+KubeCoder's issues are the ones in the **KubeCoder** project — act only on those, but for the card a
+node change becomes, below. **Issue writes need no confirmation** — filing, commenting on and
+editing issues is pre-authorized (sessions co-own the tracker, and a slice folder without an issue
+is invisible to the operator); only pushing needs their word. Keep descriptions within the word
+limits set in the skill; when an issue needs more, park the detail in an issue-linked handover doc —
+format in [`docs/conventions/card-overflow-docs.md`](docs/conventions/card-overflow-docs.md) — and
+leave a one-line pointer in the issue.
+
+**What a slice needs changed on a node becomes a card in the project ANS** — a label, a taint, a
+package, an AppArmor profile, a disk. The slice does not make that change itself: it is a later
+piece of work of its own, and until it is done no stage's configuration may name what the node
+doesn't have.
 
 ## When in doubt
 

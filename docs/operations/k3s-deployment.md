@@ -7,8 +7,7 @@ The operator ruled that this file **may describe unbuilt pieces** — a delibera
 to the documentation model's "ground every claim" rule, confined to this file. **When a gap closes,
 delete its note here.** What the product requires of a cluster is
 [dependencies.md](../platform/dependencies.md); the filesystem guarantees behind step 3 are
-[storage-requirements.md](../platform/storage-requirements.md); the operator's homelab as *one*
-implementation of these slots is [homelab-implementation.md](../platform/homelab-implementation.md).
+[storage-requirements.md](../platform/storage-requirements.md).
 
 ## 1. The VM
 

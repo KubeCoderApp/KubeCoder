@@ -54,11 +54,10 @@ schedule anywhere in the cluster.
 
 The controller mounts `kubecoder-<stage>-zfs-pvc`, which pre-binds by `volumeName` to the local
 PersistentVolume `kubecoder-<stage>-zfs-pv`. That PV is Terraform-owned — KubeCoderDeploy's
-`terraform/storage.tf`, which the chart's PreSync hook applies before each sync
-([deploy-operations.md](../operations/deploy-operations.md)) — and carries a **required**
-`kubernetes.io/hostname` node-affinity naming the node that holds `zpool5`. A local volume exists
-only on its own node, so mounting the claim *is* the placement decision. No node name and no
-`nodeSelector` is written on the controller anywhere.
+`terraform/storage.tf`, which the chart's PreSync hook applies before each sync — and carries a
+**required** `kubernetes.io/hostname` node-affinity naming the node that holds `zpool5`. A local
+volume exists only on its own node, so mounting the claim *is* the placement decision. No node name
+and no `nodeSelector` is written on the controller anywhere.
 
 Env pods do **not** mount that PVC; they `hostPath`-mount subdirectories of the same dataset
 ([mounts.md](../../controller/docs/kubernetes/mounts.md)). A `hostPath` pins nothing, so for env pods

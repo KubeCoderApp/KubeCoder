@@ -31,4 +31,4 @@ so the `COPY` paths are repo-root-relative and the Go module sits under `worker/
 `KubeCoder/Build-Main` builds it in its own kaniko stage, `Build kubecoder-claude-shim`, tagging
 `registry:5000/kubecoder-claude-shim:dev-<build number>` and
 `…:dev-latest`; where that sits among the repo's image builds is in
-[`../../../docs/operations/deploy-operations.md`](../../../docs/operations/deploy-operations.md).
+[`../../../docs/conventions/uv-workspace.md`](../../../docs/conventions/uv-workspace.md).
