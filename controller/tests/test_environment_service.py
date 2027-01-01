@@ -4164,6 +4164,7 @@ _FACILITY_MANIFEST = {
     ],
 }
 _FACILITY = (_DEV_IMAGE, _LOCAL_HOME_IMAGE, _POSTGRES_IMAGE, _ESP_IDF_IMAGE)
+_SAMBA_IMAGE = SAMBA_CONFIG_BLOCK["image"]
 
 
 def _at(ref: str, digest: str) -> str:
@@ -4222,6 +4223,30 @@ def test_a_bring_up_composes_facility_images_at_the_registrys_digests(tmp_path: 
     # Each facility reference asked once, and nothing else.
     assert sorted(registry.asked()) == sorted(_FACILITY)
     assert _recorded(h, env_id) is None
+
+
+def test_a_bring_up_runs_samba_at_its_pin_and_asks_no_registry_for_it(tmp_path: Path) -> None:
+    # Samba's image is an app pin like the worker's: the registry would answer for it and the cache
+    # holds a digest of it, and the bring-up uses neither. Its write drops the cached one.
+    core = FakeCoreV1()
+    cached = {_DEV_IMAGE: sample_digest("dev-then"), _SAMBA_IMAGE: sample_digest("samba-then")}
+    core.config_maps[CACHE_CONFIG_MAP] = {"data": {CACHE_KEY: json.dumps(cached)}}
+    registry = FakeRegistry({**_digests(), _SAMBA_IMAGE: sample_digest("samba-now")})
+    h = _harness(
+        tmp_path,
+        git=WritingGit(_FACILITY_MANIFEST),
+        core=core,
+        overrides={**_REGISTRY_OVERRIDES, "samba": SAMBA_CONFIG_BLOCK},
+        registry=registry,
+    )
+
+    env_id = h.service.create(REPO).env_id
+
+    samba = _pod_containers(h, env_id)["samba"]
+    assert samba["image"] == _SAMBA_IMAGE
+    assert "imagePullPolicy" not in samba
+    assert sorted(registry.asked()) == sorted(_FACILITY)
+    assert json.loads(core.config_maps[CACHE_CONFIG_MAP]["data"][CACHE_KEY]) == _digests()
 
 
 def test_a_rebuilt_tag_is_composed_at_its_new_digest_by_the_next_bring_up(tmp_path: Path) -> None:

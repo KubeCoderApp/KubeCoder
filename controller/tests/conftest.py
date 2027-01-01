@@ -425,7 +425,7 @@ class UnreadableSecretCoreV1(FakeCoreV1):
 # the chart-delivered config; resources is limits-only (the composer books the memory request at 0
 # when it composes the sidecar — D124).
 SAMBA_CONFIG_BLOCK: dict[str, Any] = {
-    "image": "registry:5000/samba:latest",
+    "image": "registry:5000/kubecoder-samba:latest",
     "configMap": "kubecoder-samba-config",
     "credentialSecret": "kubecoder-samba-credential",
     "resources": {"limits": {"memory": "256Mi"}},

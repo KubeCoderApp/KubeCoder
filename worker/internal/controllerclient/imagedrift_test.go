@@ -28,7 +28,7 @@ func TestImageDriftBearerRequestShapingAndDecode(t *testing.T) {
 				{ "kind": "container", "name": "aac-tools", "image": "registry:5000/aac-tools:latest" },
 				{ "kind": "image-volume", "name": "home-local", "image": "registry:5000/local-home:latest" }
 			],
-			"unchecked": [ { "kind": "container", "name": "samba", "image": "registry:5000/samba:latest" } ]
+			"unchecked": [ { "kind": "container", "name": "kaniko", "image": "registry:5000/kaniko:debug" } ]
 		}`))
 	}))
 	defer srv.Close()

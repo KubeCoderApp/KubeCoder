@@ -987,8 +987,8 @@ class PodComposer:
         """The environment-facility image references a pod composed from ``manifest`` carries —
         the ones a bring-up resolves to digests and hands :meth:`compose` as ``images`` (D274):
         the profile's dev image (the dev container and both inits that run it), each selected
-        service and toolchain, samba, the image builder and the local-home volume. The worker and
-        vsix pins and inline manifest tools are not facility. Reads only the deployment's config,
+        service and toolchain, the image builder and the local-home volume. The worker, vsix and
+        samba pins and inline manifest tools are not facility. Reads only the deployment's config,
         for a manifest the pre-provision validators have admitted."""
         profile = self._config.profile(manifest.profile)
         refs = [profile.main_container.get("image"), self._config.images.local_home]
@@ -1000,8 +1000,6 @@ class PodComposer:
             toolchain.container.get("image")
             for _, toolchain in _selected_toolchains(manifest, self._config)
         ]
-        if self._config.samba is not None:
-            refs.append(self._config.samba.image)
         builder = self._image_builder(manifest)
         if builder is not None:
             refs.append(builder.image)
@@ -1502,16 +1500,19 @@ class PodComposer:
         # no explicit request books 0 (D124), always.
         for container in (*init_containers, *containers):
             _zero_memory_request(container)
-        # Every container but an inline tool runs a facility image (D274), and container names are
-        # unique within the pod, so the inline tools are excluded by name. The dev container's name
-        # is the profile's, which the config does not require.
-        inline_tools = {
+        # Every container but the inline tools and samba runs a facility image (D274), and container
+        # names are unique within the pod, so those are excluded by name — samba only where it is
+        # composed, since a toolchain may carry its name otherwise. The dev container's name is the
+        # profile's, which the config does not require.
+        as_written = {
             entry.name for entry in manifest.tools if not isinstance(entry, ToolchainSelector)
         }
+        if self._config.samba is not None:
+            as_written.add(SAMBA_CONTAINER_NAME)
         catalog_images: dict[str, str] = {}
         for container in (*init_containers, *containers):
             container_name = container.get("name")
-            if container_name in inline_tools:
+            if container_name in as_written:
                 continue
             written = _pin_image(container, "image", "imagePullPolicy", images)
             if written is not None and container_name is not None:
@@ -2719,8 +2720,6 @@ def deployment_facility_images(config: ControllerConfig) -> frozenset[str]:
     refs += [service.container.get("image") for service in config.services.values()]
     refs += [toolchain.container.get("image") for toolchain in config.toolchains.values()]
     refs.append(config.images.local_home)
-    if config.samba is not None:
-        refs.append(config.samba.image)
     if config.kaniko is not None:
         refs.append(config.kaniko.image)
     return frozenset(ref for ref in refs if ref)

@@ -640,9 +640,9 @@ connect is the whole recovery path, since there is **no event store and no repla
 compared, image by image, with the registry as it stands at the call: each image the pod was
 composed with at a digest (D274) is looked up by the tag its catalog entry wrote, and lands in
 `stale` when that tag now resolves to another digest. The images compared are the dev container's,
-which the two inits home-seed and policy-render run too, each service's, each toolchain's, samba's,
-the image builder's, and the deployment's local-home image, which no container runs: the pod mounts
-it as an image volume at `.local`.
+which the two inits home-seed and policy-render run too, each service's, each toolchain's, the image
+builder's, and the deployment's local-home image, which no container runs: the pod mounts it as an
+image volume at `.local`.
 
 Both lists hold the same row, which names what carries the image in the pod's spec. `kind` is
 `container` or `image-volume`, and `name` is that container's or that volume's name there

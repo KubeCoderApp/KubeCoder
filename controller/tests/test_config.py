@@ -458,7 +458,7 @@ def test_samba_parses(tmp_path: Path) -> None:
     data["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
     config = load_config(_write(tmp_path, data))
     assert isinstance(config.samba, SambaConfig)
-    assert config.samba.image == "registry:5000/samba:latest"
+    assert config.samba.image == "registry:5000/kubecoder-samba:latest"
     assert config.samba.config_map == "kubecoder-samba-config"
     assert config.samba.credential_secret == "kubecoder-samba-credential"
     assert config.samba.resources == {"limits": {"memory": "256Mi"}}

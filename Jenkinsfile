@@ -1,5 +1,5 @@
 // Lints and tests KubeCoder, validates its generated contracts and CLI reference, and builds its
-// nine images. It pins eight of them into KubeCoderDeploy's main, which Argo CD syncs to
+// ten images. It pins nine of them into KubeCoderDeploy's main, which Argo CD syncs to
 // kubecoder-dev. The prd pins it writes there take effect when KubeCoder/Promote-PRD advances prd.
 //
 // Controller config:
@@ -432,8 +432,23 @@ pipeline {
             }
         }
 
+        // The Samba server of an environment's /work share, which the controller composes into every
+        // env pod as a sidecar.
+        stage('Build kubecoder-samba image') {
+            steps {
+                container('kaniko') {
+                    script {
+                        helmCharts.kaniko2(dockerfile: 'samba/Dockerfile', destinations: [
+                            "registry:5000/kubecoder-samba:dev-${currentBuild.number}",
+                            'registry:5000/kubecoder-samba:dev-latest',
+                        ])
+                    }
+                }
+            }
+        }
+
         // Hand the build to CD (slice 012, D1): one commit on KubeCoderDeploy's `main` pins the
-        // eight images the chart deploys at this build. Argo CD syncs dev from `main`, so the
+        // nine images the chart deploys at this build. Argo CD syncs dev from `main`, so the
         // commit is what rolls dev. prd follows only when KubeCoder/Promote-PRD retags `dev-<n>`
         // as `prd-<n>` and fast-forwards `prd` to the commit, which is why the prd pins are
         // written now, as a forward reference. claude-shim is built above but not pinned: the
@@ -454,6 +469,7 @@ pipeline {
                                 'controllerConfig.images.worker': "registry:5000/kubecoder-worker:dev-${n}",
                                 'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:dev-${n}",
                                 'images.tunnelReclaim': "registry:5000/kubecoder-tunnel-reclaim:dev-${n}",
+                                'controllerConfig.samba.image': "registry:5000/kubecoder-samba:dev-${n}",
                                 'kubecoderBuild.number': n, 'kubecoderBuild.revision': revision
                             ],
                             'config/prd/values.yaml': [
@@ -462,6 +478,7 @@ pipeline {
                                 'controllerConfig.images.worker': "registry:5000/kubecoder-worker:prd-${n}",
                                 'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:prd-${n}",
                                 'images.tunnelReclaim': "registry:5000/kubecoder-tunnel-reclaim:prd-${n}",
+                                'controllerConfig.samba.image': "registry:5000/kubecoder-samba:prd-${n}",
                                 'kubecoderBuild.number': n, 'kubecoderBuild.revision': revision
                             ]
                         ])

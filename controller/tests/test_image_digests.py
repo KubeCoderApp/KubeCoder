@@ -219,7 +219,7 @@ def test_a_registry_that_does_not_answer_costs_one_budget_in_total() -> None:
         now[0] += LOOKUP_BUDGET_SECONDS
         raise httpx.ReadTimeout("no answer", request=request)
 
-    third = f"{REGISTRY}/samba:latest"
+    third = f"{REGISTRY}/postgres:17"
     resolver = _resolver(
         FakeCoreV1(),
         httpx.Client(transport=httpx.MockTransport(hang)),

@@ -5107,7 +5107,6 @@ _SPREAD_FACILITY_BY_CONTAINER = {
     "postgres": SAMPLE_CONFIG["services"]["postgres"]["container"]["image"],
     "minio": SAMPLE_CONFIG["services"]["minio"]["container"]["image"],
     "esp-idf": _ESP_IDF_IMAGE,
-    "samba": SAMBA_CONFIG_BLOCK["image"],
     IMAGE_BUILDER_CONTAINER_NAME: IMAGE_BUILDER_CONFIG_BLOCK["image"],
 }
 _SPREAD_FACILITY = {*_SPREAD_FACILITY_BY_CONTAINER.values(), _LOCAL_HOME_IMAGE}
@@ -5127,17 +5126,18 @@ def _image_volumes(composed) -> dict[str, dict]:
 
 
 def test_facility_images_are_the_references_a_pod_runs_its_facility_from() -> None:
-    # Not the worker and vsix pins, and not the inline tool — whose image here is the SAME
+    # Not the worker, vsix and samba pins, and not the inline tool — whose image here is the SAME
     # reference as the esp-idf toolchain's, which is facility through the toolchain alone.
     config = ControllerConfig.model_validate(_spread_config(SAMPLE_CONFIG))
     composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     assert _TOOL_RENAMED["image"] == _ESP_IDF_IMAGE
     assert composer.facility_images(Manifest.model_validate(_SPREAD_MANIFEST)) == _SPREAD_FACILITY
     floor = composer.facility_images(recovery_manifest("pvginkel/DesignAssistant"))
-    assert floor == {_DEV_IMAGE, _LOCAL_HOME_IMAGE, SAMBA_CONFIG_BLOCK["image"]}
+    assert floor == {_DEV_IMAGE, _LOCAL_HOME_IMAGE}
 
 
 def test_deployment_facility_images_are_every_facility_reference_the_config_names() -> None:
+    # The spread config names a samba image too, which is an app pin and so not among them.
     config_dict = _spread_config(SAMPLE_CONFIG)
     config_dict["profiles"]["big"] = {
         "mainContainer": {
@@ -5169,6 +5169,40 @@ def test_resolved_facility_images_compose_at_their_digests() -> None:
     assert volumes[WORKER_VOLUME_NAME] == {"reference": SAMPLE_CONFIG["images"]["worker"]}
     assert volumes[VSIX_VOLUME_NAME] == {"reference": SAMPLE_CONFIG["images"]["vsix"]}
     assert containers["esp-idf-tool"]["image"] == _TOOL_RENAMED["image"]
+    assert containers["samba"]["image"] == SAMBA_CONFIG_BLOCK["image"]
+
+
+@pytest.mark.parametrize(
+    "pinned",
+    [PinnedImage(_at_digest(_ESP_IDF_IMAGE)), PinnedImage(_ESP_IDF_IMAGE, "Always")],
+    ids=["a digest", "the fallback"],
+)
+def test_samba_is_composed_as_written_whatever_the_bring_up_resolved(pinned) -> None:
+    # Samba's image is an app pin. A facility container on the very same reference follows the
+    # bring-up's resolution, and samba still does not.
+    config_dict = _spread_config(SAMPLE_CONFIG)
+    config_dict["samba"]["image"] = _ESP_IDF_IMAGE
+    composed = _compose_manifest(
+        _SPREAD_MANIFEST, config_dict=config_dict, images={_ESP_IDF_IMAGE: pinned}
+    )
+    containers = _spread_containers(composed)
+    assert containers["esp-idf"]["image"] == pinned.reference
+    assert containers["esp-idf"].get("imagePullPolicy") == pinned.pull_policy
+    assert containers["samba"]["image"] == _ESP_IDF_IMAGE
+    assert "imagePullPolicy" not in containers["samba"]
+    recorded = composed.pod["metadata"]["annotations"].get(CATALOG_IMAGES_ANNOTATION, "{}")
+    assert "samba" not in json.loads(recorded)
+
+
+def test_a_toolchain_named_samba_is_facility_where_no_samba_is_composed() -> None:
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["samba"] = copy.deepcopy(config_dict["toolchains"]["esp-idf"])
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "samba"}]},
+        config_dict=config_dict,
+        images={_ESP_IDF_IMAGE: PinnedImage(_at_digest(_ESP_IDF_IMAGE))},
+    )
+    assert _sidecar(composed, "samba")["image"] == _at_digest(_ESP_IDF_IMAGE)
 
 
 def test_a_digest_composed_container_is_annotated_with_its_catalog_image() -> None:
@@ -5210,6 +5244,7 @@ def test_the_fallback_pulls_always_where_no_policy_is_declared() -> None:
         expected = "IfNotPresent" if name == "postgres" else "Always"
         assert containers[name]["imagePullPolicy"] == expected, name
     assert "imagePullPolicy" not in containers["esp-idf-tool"]
+    assert "imagePullPolicy" not in containers["samba"]
     volumes = _image_volumes(composed)
     assert volumes["home-local"] == {"reference": _LOCAL_HOME_IMAGE, "pullPolicy": "Always"}
     assert set(volumes[WORKER_VOLUME_NAME]) == set(volumes[VSIX_VOLUME_NAME]) == {"reference"}

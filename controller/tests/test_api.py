@@ -38,7 +38,12 @@ from kubecoder_contracts import (
 from kubecoder_controller.app import create_app
 from kubecoder_controller.auth import credential_digest
 from kubecoder_controller.client_enrollment import PendingEnrollments
-from kubecoder_controller.config import ControllerConfig, DigestRegistryConfig, Settings
+from kubecoder_controller.config import (
+    ControllerConfig,
+    DigestRegistryConfig,
+    SambaConfig,
+    Settings,
+)
 from kubecoder_controller.constants import CATALOG_IMAGE_VOLUMES_ANNOTATION
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
@@ -52,6 +57,7 @@ from kubecoder_controller.worker_client import WorkerClient, WorkerUnreachable
 
 from .conftest import (
     CATALOG_SECRET_NAME,
+    SAMBA_CONFIG_BLOCK,
     SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
@@ -191,6 +197,7 @@ def test_get_unreadable_environment_is_a_retryable_fault_not_a_404(
 
 _DRIFT_DEV = "registry:5000/kube-coder-dev:latest"
 _DRIFT_PG = "registry:5000/postgres:16"
+_DRIFT_MINIO = "registry:5000/minio:latest"
 
 
 def _drift_client(
@@ -245,17 +252,17 @@ def test_image_drift_names_the_containers_whose_tag_has_moved_on(
                 for name, image, digest in (
                     ("dev", _DRIFT_DEV, sample_digest("dev-then")),
                     ("postgres", _DRIFT_PG, sample_digest("pg")),
-                    ("samba", "registry:5000/samba:latest", sample_digest("samba")),
+                    ("minio", _DRIFT_MINIO, sample_digest("minio")),
                 )
             ),
         ),
     )
     resp = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
     assert resp.status_code == 200
-    # samba's tag is not in the registry: no answer is no verdict.
+    # minio's tag is not in the registry: no answer is no verdict.
     assert resp.json() == {
         "stale": [_container_row("dev", _DRIFT_DEV)],
-        "unchecked": [_container_row("samba", "registry:5000/samba:latest")],
+        "unchecked": [_container_row("minio", _DRIFT_MINIO)],
     }
 
 
@@ -303,8 +310,7 @@ def test_image_drift_reports_the_local_home_volume_stale_once_its_tag_moves(
     context.cache.set_pod("pvginkel-da-abc", live_pod_from_obj(pod))
     fresh = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
     assert fresh.status_code == 200
-    # The dev image and the local-home image both answer at the digests composed; samba's tag is
-    # not in this registry, so it was composed as written and is in neither list.
+    # The dev image and the local-home image both answer at the digests composed.
     assert fresh.json() == {"stale": [], "unchecked": []}
 
     registry.tags[_DRIFT_LOCAL_HOME] = sample_digest("local-now")
@@ -365,6 +371,36 @@ def test_image_drift_of_a_pod_composed_before_the_volume_was_recorded_reports_it
         ],
         "unchecked": [],
     }
+
+
+def test_image_drift_leaves_samba_out_however_its_tag_moves(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Samba's image is an app pin, composed as written: a tag that moved under it is no drift, and
+    # one the registry no longer answers for is not unchecked either.
+    client, context, registry = _drift_app(
+        config.model_copy(update={"samba": SambaConfig.model_validate(SAMBA_CONFIG_BLOCK)}),
+        settings,
+        metadata_store,
+        {
+            _DRIFT_DEV: sample_digest("dev"),
+            _DRIFT_LOCAL_HOME: sample_digest("local-then"),
+            SAMBA_CONFIG_BLOCK["image"]: sample_digest("samba-then"),
+        },
+    )
+    pod = _pod_composed_at_the_registrys_digests(context)
+    assert "samba" in {c["name"] for c in pod["spec"]["initContainers"]}
+    context.cache.set_pod("pvginkel-da-abc", live_pod_from_obj(pod))
+    registry.tags[SAMBA_CONFIG_BLOCK["image"]] = sample_digest("samba-now")
+    registry.tags[_DRIFT_LOCAL_HOME] = sample_digest("local-now")
+    moved = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
+    assert moved.status_code == 200
+    assert moved.json() == {"stale": [_LOCAL_HOME_ROW], "unchecked": []}
+
+    registry.down = True
+    unanswered = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
+    assert unanswered.status_code == 200
+    assert "samba" not in {row["name"] for row in unanswered.json()["unchecked"]}
 
 
 def test_image_drift_of_an_env_with_no_pod_is_empty(

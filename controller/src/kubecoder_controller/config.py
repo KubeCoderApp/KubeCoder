@@ -585,11 +585,12 @@ class DigestRegistryConfig(ConfigModel):
 class SambaConfig(ConfigModel):
     """The Samba ``/work`` sidecar (D139) — optional env-pod infrastructure the controller composes
     into every env pod when this block is present (its presence is the deployment-wide on/off
-    switch). The chart delivers all four values: the image, the ConfigMap (``smb.conf`` + the
-    make-users init script), the dedicated single-key credential Secret, and the limits-only
-    ``resources``. The controller only references the ConfigMap/Secret by name and passes
-    ``resources`` through verbatim (like ``ServiceConfig``/``ToolchainConfig`` raw specs). The
-    ``limits.memory`` presence is enforced at startup by :func:`assert_memory_limits`."""
+    switch). The chart delivers all four values: the image (an app pin like the worker's, composed
+    as written), the ConfigMap (``smb.conf`` + the make-users init script), the dedicated single-key
+    credential Secret, and the limits-only ``resources``. The controller only references the
+    ConfigMap/Secret by name and passes ``resources`` through verbatim (like
+    ``ServiceConfig``/``ToolchainConfig`` raw specs). The ``limits.memory`` presence is enforced at
+    startup by :func:`assert_memory_limits`."""
 
     image: str
     config_map: str  # authoring key configMap — chart ConfigMap: smb.conf + 00-make-users.sh

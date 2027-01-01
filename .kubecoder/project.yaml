@@ -15,8 +15,8 @@
 # these verbs call (the two package-extension.sh scripts) stay cexec-free, because
 # Jenkins runs the same scripts and has neither `cexec` nor `kc`.
 #
-# Not wired up on purpose: the nine container images. CI builds them with
-# `helmCharts.kaniko2(...)`, there is no local docker-build chain to port, and nine
+# Not wired up on purpose: the ten container images. CI builds them with
+# `helmCharts.kaniko2(...)`, there is no local docker-build chain to port, and ten
 # kaniko builds in the default `kc project build` sweep would make the sweep too
 # slow to be a per-task gate. Build one by hand when a Dockerfile changes — the
 # context is the repository root, as it is in CI, and `kaniko` streams it to the
