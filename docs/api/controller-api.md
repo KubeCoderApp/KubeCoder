@@ -5,7 +5,7 @@
 principal below (D101). Everything the operator can do is a call here (D043). Cross-cutting
 conventions (no versioning, problem+json, idempotency, async-with-events) are in
 [`README.md`](README.md); base URL is the controller Service, e.g.
-`http://kubecoder-controller-prd:8080`.
+`http://kubecoder-controller:8080`.
 
 ### Authentication — named client principals + per-env self-action principal (D102, D224)
 
