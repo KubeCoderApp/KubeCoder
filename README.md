@@ -93,6 +93,8 @@ One-person shop: commit straight to `main` as you go along — small, focused co
 **no topic branches**. Same in the sibling repos. Pushing and deploying to prd need
 the operator's explicit go-ahead; see [`CLAUDE.md`](CLAUDE.md).
 
+Issues are welcome. There is no promise that a pull request is looked at.
+
 ## License
 
 KubeCoder is released under the [MIT License](LICENSE).
