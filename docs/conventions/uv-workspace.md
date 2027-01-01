@@ -1,10 +1,9 @@
 # Repository layout
 
-One repository holds every KubeCoder component plus the shared contracts package (D008). They are one
-product across two wire contracts, so co-locating them versions the contract models together with
-the code on both sides of every hop. The directory shape is **one directory per deployable**,
-mirroring the operator's `/work/DockerImages` convention (D037). What each component *is* —
-[topology.md](../architecture/topology.md).
+One repository holds every KubeCoder component plus the shared contracts package (D008). They are
+one product across two wire contracts, so co-locating them versions the contract models together
+with the code on both sides of every hop. The directory shape is **one directory per deployable**
+(D037). What each component *is* — [topology.md](../architecture/topology.md).
 
 ## The uv workspace
 
@@ -101,7 +100,7 @@ read as the key they stand in for.
 
 ## One image per deployable
 
-CI builds **nine images** with kaniko, one stage each. Eight are deployables, one per app as D053
+CI builds **ten images** with kaniko, one stage each. Nine are deployables, one per app as D053
 has it, and six of those have a workspace member, the Go module or the in-pod extension subproject
 behind them:
 
@@ -119,21 +118,24 @@ upstream `python` image, as does the manual image's build stage, and each copies
 published image because that base carries none. What both references are pinned at is
 [pipeline-dependencies.md](../operations/pipeline-dependencies.md).
 
-Two carry no application code and no workspace member:
+Three carry no application code and no workspace member:
 
 - **`kubecoder-manual`** — nginx over the MkDocs build of `manual/`, whose `--strict` gate is
   [operator-manual.md](operator-manual.md). It carries a second payload: the desktop extension's
   packaged VSIX and its version manifest, staged into `vscode-desktop/build/` by that subproject's
-  packaging script and served on a path of their own beside the site
+  packaging script, which the container publishes on a path of their own beside the site
   ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). So this image, like
   `kubecoder-vsix`, hard-fails at its `COPY` on a build with no prior packaging run.
 - **`kubecoder-ingress`** — the controller pod's pure-routing nginx front door
   (`controller/Dockerfile.ingress`), config files only; see
   [controller-ingress.md](../platform/controller-ingress.md).
+- **`kubecoder-samba`** — the Samba server behind an environment's `/work` share
+  (`samba/Dockerfile`), which the controller composes into every env pod where the deployment
+  switches it on ([samba-work-share.md](../platform/samba-work-share.md)).
 
-Both ride *in* the controller's pod as sidecars, so both must be in the registry before the chart
-rolls, as must that pod's fourth container, tunnel-reclaim. The env-pod dev image and the toolchain
-images are **not** built here: they are built in `/work/DockerImages`.
+The manual and the ingress ride *in* the controller's pod as sidecars, so both must be in the
+registry before the chart rolls, as must that pod's fourth container, tunnel-reclaim. The env-pod
+dev image and the toolchain images are **not** built here: they are the image repository's.
 
 The **vscode-extension**'s image is packaged in two steps by two subprojects: CI runs
 `worker/scripts/package-extension.sh` (versioned from the build number) to stage a VSIX under
@@ -146,19 +148,19 @@ the extension source — so a build with no prior packaging run hard-fails at th
 The **vscode-desktop** extension follows the same two-step shape into a different image: its own
 `vscode-desktop/scripts/package-extension.sh` stages a VSIX and a version manifest under
 `vscode-desktop/build/`, and `manual/Dockerfile` `COPY`s that whole directory into the manual
-image's nginx root. **Both packaging stages must run before the image that consumes them**, and a
-Jenkins workspace persists between builds, so packaging afterwards would publish the previous
-build's artifact rather than failing.
+image. **Both packaging stages must run before the image that consumes them**, and a Jenkins
+workspace persists between builds, so packaging afterwards would publish the previous build's
+artifact rather than failing.
 
 Building an image does not by itself roll a release: a deployment moves when its chart values name
 the new build's tags.
 
-## The ninth image is not a deployable
+## The tenth image is not a deployable
 
-`kubecoder-claude-shim` (`worker/Dockerfile.claude-shim`) is built alongside the eight and ships
+`kubecoder-claude-shim` (`worker/Dockerfile.claude-shim`) is built alongside the nine and ships
 nothing the product runs (D244). It is a `FROM scratch` ImageVolume built out of the **same** Go
 module as `kubecoder-worker` — a second `package main` in it — carrying the stand-in
 `claude` the worker's own suite drives, laid out so the image root is a home directory's `.local`
 ([worker/docs/claude-shim/image.md](../../worker/docs/claude-shim/image.md)). No chart deploys it,
-so Build-Main pins it nowhere and `KubeCoder/Promote-PRD`, which retags only the pins, never
-promotes it: a build publishes all nine images under `dev-*` tags and pins eight.
+so Build-Main pins it nowhere, and a promotion, which retags only the pins, never carries it: a
+build publishes all ten images under `dev-*` tags and pins nine.

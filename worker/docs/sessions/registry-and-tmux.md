@@ -59,7 +59,7 @@ verbatim, never re-joined).
 Every descendant of a session inherits `$KUBECODER_SESSION_NAME`, so a `claude` started inside it — a
 `claude -p` from a Bash tool call, a TUI in a tmux of its own — reports under the session's name. A
 report whose `source` is `startup` against a row that already holds a **different** id is that nested
-claude's: `ReportStarted` logs it and neither folds nor holds it (`nestedStart`, KC-230). The claude the
+claude's: `ReportStarted` logs it and neither folds nor holds it (`nestedStart`). The claude the
 worker launched reports `startup` only against a row with no id yet: a fresh launch seeds the row
 without one, and when a restore's resume does not survive, `restoreOne` blanks the stale id before the
 fresh fallback's own `startup` arrives.
@@ -101,16 +101,15 @@ the restore step all mutate it), so the state machine is race-free. Surface ③ 
 sub-path drive the same primitives:
 
 **Every mutation funnels through one writer, `Manager.write`** — which is therefore also the single
-place a failed persist is *observed*. On success it fires the status-changed freshness poke (never on
-failure, WK-08); on failure it emits **exactly one** `slog.Error` — `failed to persist session
+place a failed persist is *observed*. On success it fires the status-changed freshness poke (never
+on failure, WK-08); on failure it emits **exactly one** `slog.Error` — `failed to persist session
 registry` — carrying the **registry path**, the error, and the caller's `op` (`launch` / `stop` /
 `reap` / `restore` / `restore-capture` / `queue-nudge` / `fold-report` / `fold-display` /
-`nudge-exclusion-end` / `sigterm-flip`) and `name`,
-then returns the error unchanged.
-**No caller of `write` logs the write failure itself**: a caller-side log would double-log it, and a
-caller that forgot one would be silent — which is exactly how a state-dir `EACCES` reached prd as a
-bare 500 with nothing in the console (#197/#198). A new registry mutation gets this observability for
-free by going through `write`.
+`nudge-exclusion-end` / `sigterm-flip`) and `name`, then returns the error unchanged. **No caller of
+`write` logs the write failure itself**: a caller-side log would double-log it, and a caller that
+forgot one would be silent — which is exactly how a state-dir `EACCES` reached production as a bare
+500 with nothing in the console. A new registry mutation gets this observability for free by going
+through `write`.
 
 That rule is about *the registry write*, not about the console as a whole. A failure that also fails
 an enclosing operation still gets that operation's own, differently-framed record — a restore-time

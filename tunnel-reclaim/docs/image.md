@@ -17,7 +17,6 @@ repo's other Python images
   `kubecoder_tunnel_reclaim.main:main`. `PYTHONUNBUFFERED` is set because the process logs to
   stdout.
 
-`KubeCoder/Build-Main` builds the image in its own stage on every build, pushes `dev-<n>` and
-`dev-latest`, and pins it as a whole reference in both stage files beside the other deployables;
-`KubeCoder/Promote-PRD` retags it for prd. A rebuild therefore picks up
-whatever `code` CLI is current at that build.
+Build-Main builds the image in its own stage on every build, pushes `dev-<n>` and `dev-latest`, and
+pins it as a whole reference in both stage files beside the other deployables; a promotion retags it
+for production. A rebuild therefore picks up whatever `code` CLI is current at that build.

@@ -19,30 +19,25 @@ not.)
 
 ## The wiring
 
-KubeCoderDeploy's `chart/templates/externalsecrets.yaml` is a one-line `include` of the shared
-`homelab-shared.externalsecrets` helper; the chart default `externalSecrets.secrets` is `{}` and a
-stage renders with exactly **one** stage file, so every leaf must be declared in that repo's
-`config/{dev,prd}/values.yaml` — an undeclared leaf renders no ExternalSecret at all. All of them
-resolve through the `openbao-prd` ClusterSecretStore on a 1h refresh. `targetName`s are
-namespace-local and identical across stages; isolation is by namespace.
+The chart renders one ExternalSecret per entry of its `externalSecrets.secrets`. That map defaults
+to `{}` and a stage renders with exactly **one** stage file, so every leaf must be declared in each
+stage's own — an undeclared leaf renders no ExternalSecret at all. All of them resolve through one
+ClusterSecretStore on a 1h refresh. `targetName`s are namespace-local and identical across stages;
+isolation is by namespace.
 
 Two shapes of entry:
 
-- **The catalog** — one OpenBao leaf (`eso/prd/kubecoder/<stage>/catalog`) extracted **whole**, with
-  no per-property `data:` list, into the Secret `kubecoder-secret-catalog`. This is the bounded
-  key-set the controller admits and projects into env pods.
+- **The catalog** — one OpenBao leaf per stage, extracted **whole**, with no per-property `data:`
+  list, into the Secret `kubecoder-secret-catalog`. This is the bounded key-set the controller
+  admits and projects into env pods.
 - **The control plane's own secrets** — one leaf, one named property, one Secret each:
   `bot-token`, `client-token-bot`, `client-token-mcp`, `mcp-auth-token`,
   `github-token` (the controller's clone token, projected onto the controller Deployment as
-  `KUBECODER_GITHUB_TOKEN`),
-  `step-ca-provisioner-password` (the password of `kubecoder-jwk`, KubeCoder's own provisioner on
-  the homelab step-ca, projected onto the same Deployment as
-  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD`), and `samba-users`. That last one is deliberately
-  **not** stage-pathed: it reads the shared `shared/samba/users#pvginkel` credential, which has no
-  dev twin. The step-ca one is stage-pathed but not stage-*split* — one provisioner serves both
-  stages, so the two leaves carry a single value. It is also only half of what a configured
-  `sshd.stepCa` needs: the CA root certificate the controller reads beside it is a chart-shipped
-  ConfigMap rather than a leaf
+  `KUBECODER_GITHUB_TOKEN`), `step-ca-provisioner-password` (the password of KubeCoder's own
+  provisioner on the step-ca that signs its host certificates, projected onto the same Deployment as
+  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD`), and `samba-users` (the login of the `/work` share). The
+  step-ca one is only half of what a configured `sshd.stepCa` needs: the CA root certificate the
+  controller reads beside it is a chart-shipped ConfigMap rather than a leaf
   ([controller-pod-containers.md](../platform/controller-pod-containers.md#the-pods-volume-set)).
 
 A control-plane entry that also carries **`clientName: <name>`** is a surface-① client credential.

@@ -181,7 +181,7 @@ controller constant, so they cannot drift; the composition side is
 The packaged VS Code extension is **not** in this image; it ships as its own
 ([vscode-extension.md](vscode-extension.md)).
 
-The dev container *image* the worker runs inside is built separately (in the DockerImages repo); the
+The dev container *image* the worker runs inside is the operator's, and none of this repo's; the
 worker only relies on `git`, `tmux`, `jq`, `curl` and the VS Code `code` CLI being present there.
 
 ## No VS Code tasks

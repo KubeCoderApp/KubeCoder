@@ -132,13 +132,11 @@ def test_a_list_items_indented_paragraph_is_prose(tmp_path: Path) -> None:
 
 
 def test_links_outside_the_check_are_skipped(tmp_path: Path) -> None:
-    root = tmp_path / "repo"
     assert (
         dead(
-            root,
+            tmp_path,
             {
                 "docs/a.md": (
-                    "[specs](../../Specs/decisions.md#d001) "
                     "[web](https://example.com/x.md#y) [mail](mailto:a@b.c) "
                     "[code](../src/missing.py) [image](missing.png) ![img](missing.png)\n"
                 ),
@@ -146,6 +144,31 @@ def test_links_outside_the_check_are_skipped(tmp_path: Path) -> None:
         )
         == []
     )
+
+
+def test_a_link_that_leaves_the_repository_is_refused(tmp_path: Path) -> None:
+    # Every target exists beside the repository, as a sibling checkout does.
+    write(tmp_path, {"Specs/decisions.md": "## D001\n", "Specs/run.sh": ""})
+    root = tmp_path / "repo"
+    write(
+        root,
+        {
+            "README.md": "[sibling](../Specs)\n",
+            "docs/a.md": (
+                "[page](../../Specs/decisions.md#d001)\n"
+                "[folder](../../Specs/) [file](../../Specs/run.sh)\n"
+                "[inside](../docs/a.md) [root](..) `[code](../../Specs/decisions.md)`\n"
+            ),
+        },
+    )
+    checked, links = check(root, ["README.md", "docs/a.md"])
+    assert checked == 5
+    assert [(link.source, link.line, link.destination, link.reason) for link in links] == [
+        ("README.md", 1, "../Specs", "leaves the repository"),
+        ("docs/a.md", 1, "../../Specs/decisions.md#d001", "leaves the repository"),
+        ("docs/a.md", 2, "../../Specs/", "leaves the repository"),
+        ("docs/a.md", 2, "../../Specs/run.sh", "leaves the repository"),
+    ]
 
 
 def test_encoded_and_angle_bracketed_destinations_resolve(tmp_path: Path) -> None:

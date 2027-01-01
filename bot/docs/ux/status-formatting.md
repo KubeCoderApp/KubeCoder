@@ -107,13 +107,12 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   stays pure and the result is deterministic; a naive datetime on either side is defensively treated
   as UTC, and a future timestamp reads as `just now`.
 - **Working directory (D087).** A session's recorded absolute cwd renders on its detail relative
-  under `/work`:
-  `/work/DesignAssistant` → `DesignAssistant`, `/work/a/b` → `a/b`. `/work` itself, a bare `/work/`,
+  under `/work`: `/work/Widgets` → `Widgets`, `/work/a/b` → `a/b`. `/work` itself, a bare `/work/`,
   and any non-`/work` path render verbatim — the trailing slash on the prefix is load-bearing, since
-  it is what keeps `/workshop` from being read as a child of `/work`. This is **display-only**: the bot
-  never stores, matches or sends a cwd, so the transform never feeds back into anything. It mirrors the
-  worker's own `displayCwd`, degenerate-case guard included. The launch-folder picker's candidates
-  arrive already `/work`-relative and are **not** put through it.
+  it is what keeps `/workshop` from being read as a child of `/work`. This is **display-only**: the
+  bot never stores, matches or sends a cwd, so the transform never feeds back into anything. It
+  mirrors the worker's own `displayCwd`, degenerate-case guard included. The launch-folder picker's
+  candidates arrive already `/work`-relative and are **not** put through it.
 - **Capacity memory.** Every memory figure in the capacity view — the header's usage and allocatable
   total, and each env's usage and limit — is normalised to a uniform `Gi` to one
   decimal by `_to_gi`. The controller's figures are free-form k8s quantity strings in mixed units

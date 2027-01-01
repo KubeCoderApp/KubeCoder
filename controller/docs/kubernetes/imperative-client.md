@@ -60,10 +60,11 @@ controller cannot parse all yield **absent** (`None`), never an exception.
 What makes them different is what sits below them. `metrics.k8s.io` is not the API server but an
 aggregated APIService served by metrics-server: its RBAC grant ships in the chart and is deployed
 separately from this code, so a 403 is the ordinary state until that grant lands; the APIService may
-not be registered at all; and on this cluster `v1beta1.metrics.k8s.io` flapping is a known symptom of
-the k8s-dqlite watch-cache freeze rather than a metrics-server fault of its own. Those are states of
-a dependency, not incidents in the controller — and they are read for an interactive operator request
-that has to answer whether or not usage figures exist.
+not be registered at all; and on a cluster whose datastore is k8s-dqlite, as microk8s' is,
+`v1beta1.metrics.k8s.io` flapping is a known symptom of that datastore's watch-cache freeze rather
+than a metrics-server fault of its own. Those are states of a dependency, not incidents in the
+controller — and they are read for an interactive operator request that has to answer whether or not
+usage figures exist.
 
 The same reasoning caps the effort spent on them. Each read is issued **once**, inside the same
 `_timeout()` deadline as every other call: no retry-with-sleep, because a flapping APIService may not

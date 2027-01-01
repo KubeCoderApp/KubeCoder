@@ -7,7 +7,7 @@ consult the gate are [operations.md](operations.md).
 
 ## The cap is a per-node environment count (D066)
 
-The cap lives in the controller config as a `nodes` map (`{srvk8s4: {maxEnvironments: N}}`). On
+The cap lives in the controller config as a `nodes` map (`{node-1: {maxEnvironments: N}}`). On
 create / start / reset the gate resolves the **target node** — the node whose labels satisfy every
 configured env-placement affinity, read off node metadata rather than named in the request — counts
 the environments occupying a slot there, and refuses once that count has reached `maxEnvironments`.
@@ -28,9 +28,8 @@ request of `0` (D124, [pod-composition.md](../kubernetes/pod-composition.md)), s
 kube-scheduler's request-based fit never bounds an env pod and cannot disagree with the cap. That
 makes the cap a deliberate overcommit: it admits environments whose *summed limits* exceed what the
 node could satisfy if all of them ran flat out, so a node-level OOM tail exists. Limits still cap
-each container; the count is what bounds the node. srvk8s4 is a plain fixed-size node whose reported
-allocatable is entirely reliable — the count cap is a policy choice, not a workaround for a node that
-lies about its memory.
+each container; the count is what bounds the node. The cap is a policy choice, not a workaround for
+a node that misreports its allocatable memory.
 
 ## The timer overflow allowance (D283)
 
@@ -189,7 +188,7 @@ name the same numbers. Four kinds of figure:
 **The figures are counted on the controller's own node** — `settings.node_name`, off the Downward
 API — while the gate resolves *its* node from live node metadata. They are the same node by
 configuration rather than by a shared lookup: the controller's storage anchor and the env-placement
-labels both name the node holding `zpool5`
+labels both name the node holding the share
 ([node-placement.md](../../../docs/platform/node-placement.md)). So the view states the figures the
 gate would compute, and `CapacityView.node` needs no second resolution of its own.
 

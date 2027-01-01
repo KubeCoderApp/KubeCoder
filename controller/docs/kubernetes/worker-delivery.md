@@ -34,10 +34,10 @@ built by kaniko and kaniko drops any entry whose last path component is `kaniko`
 in each repo half.
 
 It lands at two paths, and the layout is what lets one image serve both: `/opt/kubecoder/bin` on the
-dev container, the policy-render init and every parity tool sidecar, and `/kubecoderenvtools/bin` on the image-builder
-sidecar, whose daemon therefore resolves at `/kubecoderenvtools/bin/kanikod` straight from the image
-root. Neither mount narrows the image, because this cluster silently ignores `subPath` on an
-ImageVolume ([cluster-quirks.md](../../../docs/platform/cluster-quirks.md)).
+dev container, the policy-render init and every parity tool sidecar, and `/kubecoderenvtools/bin` on
+the image-builder sidecar, whose daemon therefore resolves at `/kubecoderenvtools/bin/kanikod`
+straight from the image root. Neither mount narrows the image, because a cluster may silently ignore
+`subPath` on an ImageVolume ([cluster-quirks.md](../../../docs/platform/cluster-quirks.md)).
 
 `WORKER_MOUNT_ROOT` (`/opt/kubecoder`) is the single constant both dev-container mount paths, the
 `args[0]` path and the two `PATH` leads derive from — the dev container's `PATH` starts with

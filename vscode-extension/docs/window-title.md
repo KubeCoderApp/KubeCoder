@@ -25,10 +25,10 @@ place the environment somewhere of its own rather than swap out `${rootName}`.
 
 | Window opened as | Display name | `${kubecoderRootName}` |
 |---|---|---|
-| folder | unset | `IoTSupport [KubeCoder: pvginkel-iotsupport-123456]` |
-| workspace | unset | `IoTSupport (Workspace) [KubeCoder: pvginkel-iotsupport-123456]` |
-| folder | set | `IoTSupport-Env-1 [KubeCoder: pvginkel-iotsupport-123456]` |
-| workspace | set | `IoTSupport-Env-1 [KubeCoder: pvginkel-iotsupport-123456]` |
+| folder | unset | `Widgets [KubeCoder: acme-widgets-123456]` |
+| workspace | unset | `Widgets (Workspace) [KubeCoder: acme-widgets-123456]` |
+| folder | set | `Widgets-Env-1 [KubeCoder: acme-widgets-123456]` |
+| workspace | set | `Widgets-Env-1 [KubeCoder: acme-widgets-123456]` |
 
 So the label is the environment's display name when one is set, otherwise the workspace or folder
 label; the `" (Workspace)"` indicator appears **only on that fallback path**; and
@@ -49,8 +49,8 @@ The display name where there is one, otherwise the env-id, otherwise the empty s
 
 | Display name | `${kubecoderEnvironmentName}` |
 |---|---|
-| set | `IoTSupport-Env-1` |
-| unset (or whitespace-only) | `pvginkel-iotsupport-123456` |
+| set | `Widgets-Env-1` |
+| unset (or whitespace-only) | `acme-widgets-123456` |
 
 It shares only one rule with its sibling — a whitespace-only display name is not a name — and takes
 no other branch: the window's folder or workspace plays no part, so an unnamed environment renders

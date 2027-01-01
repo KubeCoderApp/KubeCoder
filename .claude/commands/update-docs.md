@@ -26,8 +26,9 @@ settle: leave those docs untouched and return the open questions in your hand-ba
 2. The target scope's existing `docs/` and its `index.md` — what is already documented.
 3. The sources of truth, for the scope in question:
    - the **code** (ground every claim in it);
-   - `../KubeCoderSpecs/decisions.md` (the `DNNN` rationale, until it is fully absorbed);
-   - `../KubeCoderSpecs/slices/**` overviews + acceptance criteria (the design intent behind changes);
+   - the spec repository's `decisions.md` (the `DNNN` rationale, until it is fully absorbed) — that
+     repository is the checkout `spec_repo` in `.aiworkflowrc` names;
+   - its `slices/**` overviews + acceptance criteria (the design intent behind changes);
    - recent `git log` for the scope (what changed since the docs were last touched).
 
 ## Steps
@@ -67,7 +68,7 @@ settle: leave those docs untouched and return the open questions in your hand-ba
    rows fit in 100 characters.
 
 6. **Commit.** Per the repo's commit-as-you-go rule, in the repo each file lives in (docs in this
-   repo, the decision index in `../KubeCoderSpecs`). Stage only the files you touched.
+   repo, the decision index in the spec repository). Stage only the files you touched.
 
 ## Constraints
 

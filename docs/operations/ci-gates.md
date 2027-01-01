@@ -1,8 +1,8 @@
 # CI gates — what `Build-Main` checks before it builds an image
 
-`Jenkinsfile` runs its gates ahead of the nine kaniko image builds, then writes the build's pins. Every
-one of them fails the build *before* anything is tagged or rolled, so a red `KubeCoder/Build-Main`
-never leaves a half-published image behind. Two more checks ride inside the image builds themselves.
+`Jenkinsfile` runs its gates ahead of the ten kaniko image builds, then writes the build's pins.
+Every one of them fails the build *before* anything is tagged or rolled, so a red `Build-Main` never
+leaves a half-published image behind. More checks ride inside the image builds themselves.
 
 ## Lint, then Test root — the linters and the Python suite
 
@@ -59,13 +59,12 @@ transitive — the generator reads the freshly emitted schema, so a Python model
 
 **This gate's `tsc` steps compile the just-emitted declarations**, not the committed copies, because
 the re-emit ran first in the same container — so regeneration and compile-proof go red together,
-before any image is built. That container (`modern-app-toolchain`, the library's
-`kube-coder-modern-app-toolchain:node-24` image) carries Node and npm, and this stage
-runs each extension's `npm ci` itself: the two subprojects share no `node_modules`. Those installs
-are also what put `tsc` in the pod workspace for the two suite stages below, which every container
-in the pod shares — so this stage has to keep running first. Each suite stage is followed by its
-extension's packaging stage, and each packaging script does an `npm ci` of its own; what this gate
-provides is what the **suites** run on.
+before any image is built. That container (`modern-app-toolchain`, which the shared library
+supplies) carries Node and npm, and this stage runs each extension's `npm ci` itself: the two
+subprojects share no `node_modules`. Those installs are also what put `tsc` in the pod workspace for
+the two suite stages below, which every container in the pod shares — so this stage has to keep
+running first. Each suite stage is followed by its extension's packaging stage, and each packaging
+script does an `npm ci` of its own; what this gate provides is what the **suites** run on.
 
 **Only what the two closures reach trips this gate, not every contract change.** The Go projection is
 scoped to `ROOT_MODELS` in `tools/contracts_codegen/__main__.py` — the worker REST / input / SSE root
@@ -119,11 +118,12 @@ from the build number so every build publishes a distinct, upgrade-triggering ve
 extension's own self-update to find
 ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)).
 
-What differs is which image consumes the artifact. `Build kubecoder-desktop.vsix` must stay ahead of the
-**`kubecoder-manual`** build, not the vsix one: that image `COPY`s `vscode-desktop/build/` into its
-nginx root, where the pod ingress routes `/desktop/`. A Jenkins workspace persists between builds,
-so packaging afterwards would publish the *previous* build's artifacts rather than failing — which
-is why the ordering is stated at the stage and not left to the stage list.
+What differs is which image consumes the artifact. `Build kubecoder-desktop.vsix` must stay ahead of
+the **`kubecoder-manual`** build, not the vsix one: that image `COPY`s `vscode-desktop/build/`, and
+its container publishes what is in there where the pod ingress routes `/desktop/`. A Jenkins
+workspace persists between builds, so packaging afterwards would publish the *previous* build's
+artifacts rather than failing — which is why the ordering is stated at the stage and not left to the
+stage list.
 
 ## Build and test the whole Go worker module
 
@@ -148,17 +148,16 @@ plant the worker's **own** SessionStart hook script and the shim executes it, so
 the two binaries that script pipes a report through — are test dependencies of this stage too, with
 no skip guard behind them.
 
-**The `golang` container runs the image the local `go` toolchain sidecar runs**, named in this repo's
-`Jenkinsfile` as `registry:5000/kube-coder-go-toolchain:latest` and pulled `Always`, as the library's
-`podYaml` pulls every container it renders.
-One image across both homes is what makes a CI-only failure in the Go suite reproducible on a
-workstation rather than only arguable: the suite drives one tmux, not two whose versions can diverge,
-and the worker's real-tmux helper carries timing guards written against the tmux it actually meets
-([../../worker/docs/testing.md](../../worker/docs/testing.md)). The image floats on `:latest`, as the
-sidecar's does, which is what makes the pull policy load-bearing — under `IfNotPresent` a node's
-cached layer would reopen the gap silently. `tmux -V` is not a gate: it records in the build log
-which tmux the real-tmux suite ran against, so a version move in the shared image reads as itself
-rather than as a flake.
+**The `golang` container runs the image the local `go` toolchain sidecar runs**, named in this
+repo's `Jenkinsfile` and pulled `Always`, as the library's `podYaml` pulls every container it
+renders. One image across both homes is what makes a CI-only failure in the Go suite reproducible on
+a workstation rather than only arguable: the suite drives one tmux, not two whose versions can
+diverge, and the worker's real-tmux helper carries timing guards written against the tmux it
+actually meets ([../../worker/docs/testing.md](../../worker/docs/testing.md)). The image floats on
+`:latest`, as the sidecar's does, which is what makes the pull policy load-bearing — under
+`IfNotPresent` a node's cached layer would reopen the gap silently. `tmux -V` is not a gate: it
+records in the build log which tmux the real-tmux suite ran against, so a version move in the shared
+image reads as itself rather than as a flake.
 
 **The `golang` container declares its own share** — 2 CPU / 2Gi requested, 4 CPU / 4Gi limit — in
 this repo's `Jenkinsfile` rather than inheriting from the `jenkins-agent kaniko` pod template, which
@@ -183,7 +182,7 @@ binary regenerates the pages, so a broken tree fails there first with a better m
 the image builds, because the `kubecoder-manual` image bakes these pages and a stale one must not
 reach it.
 
-## Two checks that ride inside image builds
+## Checks that ride inside image builds
 
 - **`mkdocs build --strict`** runs in the `kubecoder-manual` image build and is the *only* gate the
   manual's pages get: a broken internal link, a nav entry pointing at a missing page, or a page
@@ -192,7 +191,9 @@ reach it.
   ([operator-manual.md](../conventions/operator-manual.md)). What `Test root` does cover under
   `manual/` is the image's start-time origin substitution, whose suite is a `testpaths` entry like
   any other. That image's `COPY` of `vscode-desktop/build/` is a second, cruder check on the same
-  build: it fails outright where the desktop packaging stage did not run.
+  build: it fails outright where the desktop packaging stage did not run. The build also runs the
+  container's start-up step that writes an address into that package, once, because at a start that
+  step fails quietly: an image that cannot do it is never pushed.
 - **`nginx -t`** runs in the `kubecoder-ingress` image build, and in the `kubecoder-manual` one.
   It is a *syntax* check only and cannot see the load-bearing 3900s `proxy_read_timeout` that keeps
   long `kc project` commands and held `wait=ready|settled` calls from 504ing, nor whether a route
@@ -201,7 +202,7 @@ reach it.
 
 ## The architecture pipeline is separate
 
-`Jenkinsfile.architecture` (the `AaC/*` jobs) validates the hand-authored
-`docs/architecture/kubecoder.yaml` against the schema service and archives it for the federation to
-collect. It builds and deploys nothing, and is deliberately separate so the model can be validated
-without a deploy.
+`Jenkinsfile.architecture`, a job of its own, validates the hand-authored
+`docs/architecture/kubecoder.yaml` against a schema service and archives it for whoever collects it.
+It builds and deploys nothing, and is deliberately separate so the model can be validated without a
+deploy.

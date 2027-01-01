@@ -8,7 +8,7 @@ fan-out: one line per doc — read the entry for the area you are changing.
   dir and keychain environment, and the three environment variables.
 - [image.md](image.md) — the `kubecoder-tunnel-reclaim` image: built from the workspace root, the
   unpinned latest-stable `code` CLI fetched at build onto a glibc base, `tini` as PID 1, and how
-  Build-Main and Promote-PRD carry it.
+  a build and a promotion carry it.
 - [testing.md](testing.md) — the Flask test client with `subprocess.run` replaced, what the stand-in
   records, and what each test pins.
 

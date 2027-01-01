@@ -36,7 +36,7 @@ that must agree ([settings.md](../../controller/docs/config/settings.md)).
 `ControllerConfig` forbids extra keys, so a new config key has to land in order, the field first and
 then the value
 ([config-model.md](../../controller/docs/config/config-model.md#the-order-in-which-a-key-and-its-value-land)).
-An environment variable an older image simply ignores is inert on both stages in either order, which
+An environment variable an older image simply ignores is inert on any stage in either order, which
 is why the chart hands these two the same way it already hands over the namespace and the catalog
 Secret name. A stage whose chart predates the values composes every environment exactly as it always
 did.

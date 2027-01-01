@@ -188,12 +188,12 @@ container running as uid 0:
   through the two root ones.
 - **A version-pinned upstream image holds it.** The image builder's kaniko (root), on a versioned
   debug tag, carries no policy and pulls `IfNotPresent`.
-- **The `registry:5000` facility images do not hold it, by design.** The dev container and the two
-  inits that run its image, the toolchains, the `terraform-backend-git` service (root), samba (root) and the local-home
-  volume are composed by digest at each start: a running pod keeps the digest it started on, and the
-  next start takes the operator's newest build.
-- **The worker and vsix volumes hold it.** They are Build-Main pins, moved only by a Build-Main or a
-  promotion.
+- **The facility images on a configured digest registry do not hold it, by design.** The dev
+  container and the two inits that run its image, the toolchains, a catalog service whose image is
+  the operator's own, and the local-home volume are composed by digest at each start: a running pod
+  keeps the digest it started on, and the next start takes the operator's newest build.
+- **The worker and vsix volumes and the Samba sidecar (root) hold it.** They are Build-Main pins,
+  moved only by a Build-Main or a promotion.
 - **Author-supplied inline tool images are outside it**: they are composed as their author wrote
   them.
 

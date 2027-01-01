@@ -1,9 +1,9 @@
 # Storage requirements — what the share and the shared home need from a filesystem
 
 KubeCoder's durable state is a directory tree on one node's filesystem ([no
-database](../conventions/no-database.md), D019/D046). What the product requires of that filesystem is
-a set of POSIX **guarantees**, not a storage product: any local storage meeting G1–G11 works. ZFS is
-the operator's implementation, and no code here uses a ZFS feature.
+database](../conventions/no-database.md), D019/D046). What the product requires of that filesystem
+is a set of POSIX **guarantees**, not a storage product: any local storage meeting G1–G11 works. ZFS
+is one that does, and no code here uses a ZFS feature.
 
 What lives on the share and how the home tiers resolve is [shared-home.md](shared-home.md) and
 [storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md); this page is about
@@ -33,8 +33,8 @@ attributes, `mmap`, reflink/`FICLONE`/`copy_file_range`, `inotify`/`fsnotify`, a
 
 - **No advisory locking anywhere** — G1's `mkdir` is the whole concurrency story, so a filesystem
   with no working lock protocol is not disqualified by that alone.
-- **KubeCoder never measures free space.** The ZFS quota is set in Terraform and read by nothing
-  here; an environment discovers a full pool as a write error, not as a check.
+- **KubeCoder never measures free space.** A quota is the deployment's to set and is read by nothing
+  here; an environment discovers a full share as a write error, not as a check.
 
 ## What rides on the share through a subprocess
 
@@ -53,18 +53,18 @@ filesystem assumptions the table above does not cover:
 
 ## No ZFS feature is used, and nothing else was rejected on semantics
 
-There is **no `zfs` or `zpool` invocation anywhere in this repo**. The dataset, its quota and the
-PersistentVolume are Terraform-owned and the product never reads them; `zfsHostPath` is a plain path
-string to a directory.
+There is **no `zfs` or `zpool` invocation anywhere in this repo**. The filesystem, its quota and the
+PersistentVolume are the deployment's and the product never reads them; `zfsHostPath` is a plain
+path string to a directory.
 
-Only two storage designs were rejected on filesystem *semantics*, both recorded in the specs repo's
-handovers: **overlayfs**, because with one upper shared by N overlays each overlay's dentry cache is
-invalidated only by its own writes — one env's `~/.gitconfig` write is invisible to another — and
-because it writes `trusted.overlay.*` xattrs and whiteouts into the upper, violating G6; and **ZFS
-native dedup**, because the DDT's RAM cost scales with block count and makes env teardown
-pathologically slow. Nothing else has been evaluated against these guarantees — CephFS was once an
-archival *sink* whose purpose disappeared (D034 → D061), and RBD and NFS were never assessed. Judge a
-candidate against the table above rather than against a precedent that does not exist.
+Only two storage designs were rejected on filesystem *semantics*: **overlayfs**, because with one
+upper shared by N overlays each overlay's dentry cache is invalidated only by its own writes — one
+env's `~/.gitconfig` write is invisible to another — and because it writes `trusted.overlay.*`
+xattrs and whiteouts into the upper, violating G6; and **ZFS native dedup**, because the DDT's RAM
+cost scales with block count and makes env teardown pathologically slow. Nothing else has been
+evaluated against these guarantees — CephFS was once an archival *sink* whose purpose disappeared
+(D034 → D061), and RBD and NFS were never assessed. Judge a candidate against the table above rather
+than against a precedent that does not exist.
 
 ## The single-node coupling
 
@@ -83,14 +83,14 @@ Three separate things pin the deployment to one node. Two are storage; the third
 
 ## How it is mounted today
 
-The **controller** mounts the whole share through an RWO PVC that pre-binds the Terraform-owned PV by
-`volumeName` (`/work/KubeCoderDeploy/chart/templates/zfs-pvc.yaml`'s `accessModes`, `volumeName`), at `/zfs`
-(`controller-deployment.yaml`'s `zfs-share` volume mount). **Env pods get no PVC**: each mounts hostPath subtrees of the
-same dataset, all `DirectoryOrCreate`, with **no `subPath` on any hostPath volume and no
-`mountPropagation` anywhere** — the inventory is
+The **controller** mounts the whole share through an RWO PVC that pre-binds the deployment's PV by
+`volumeName`, at `/zfs` (the chart's `zfs-share` volume mount). **Env pods get no PVC**: each mounts
+hostPath subtrees of the same directory tree, all `DirectoryOrCreate`, with **no `subPath` on any
+hostPath volume and no `mountPropagation` anywhere** — the inventory is
 [mounts.md](../../controller/docs/kubernetes/mounts.md). The controller runs as root and is the only
-thing that creates tree entries and `chown`s them to `homeUid` (default 1000, `config.py`'s `StorageConfig.home_uid`), which
-is also every env pod's `runAsUser` and `fsGroup` (`podcomposer.py`'s `PodComposer._pod`).
+thing that creates tree entries and `chown`s them to `homeUid` (default 1000, `config.py`'s
+`StorageConfig.home_uid`), which is also every env pod's `runAsUser` and `fsGroup`
+(`podcomposer.py`'s `PodComposer._pod`).
 
 The shared home's chown is deliberately **top-directory-only** — it reconciles on every bring-up,
 because a `DirectoryOrCreate` hostPath lets the kubelet create the dir `root:root` first, but it must

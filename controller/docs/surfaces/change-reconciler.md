@@ -84,8 +84,8 @@ rest on the stale projection and the controller then stays quiet about a card it
 Holding the lock across the publishes costs nothing, because neither hub's publish blocks — each
 writes one coalescing slot per subscriber and wakes it.
 
-The lock is one **global** lock, not sharded per env: the env count is capped low in this homelab
-deployment, so its contention is immaterial and the simpler model avoids new lock-ordering surface.
+The lock is one **global** lock, not sharded per env: the env count is capped low per node, so its
+contention is immaterial and the simpler model avoids new lock-ordering surface.
 
 The unit is atomic against the other holders of that lock, **not** against the watch thread, which
 writes the live cache without it — so a projection can still straddle a cache update. That skew is

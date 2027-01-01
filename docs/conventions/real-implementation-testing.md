@@ -50,10 +50,10 @@ the shim widens no fake of one.
 A change that cannot be tested against the real controlled component is **not implementable as
 briefed**. The implementing agent's duty, in order:
 
-1. **Self-serve where the sandbox permits.** Inside a KubeCoder env pod, `kube-coder-dev-base` grants
-   `ubuntu` passwordless sudo for exactly `apt`, `apt-get` and `dpkg` — precisely so an agent installs
-   a missing tool instead of faking around it. (The KubeCoder dev host itself has no `sudo` binary at
-   all; there, step 2 applies.)
+1. **Self-serve where the sandbox permits.** Inside an environment `sudo apt-get` works, since
+   KubeCoder requires it of the dev container
+   ([image-requirements.md](../platform/image-requirements.md)), so an agent installs a missing tool
+   instead of faking around it.
 2. **Demand availability.** If self-serve is impossible — no grant, a daemon, a cluster, a CI image
    missing the binary — **stop and require the orchestrator or operator to make it available**, in
    the sandbox *and* in CI. Getting a tool installed is cheap; an escaped defect re-triggers the
@@ -61,9 +61,9 @@ briefed**. The implementing agent's duty, in order:
 3. **Refuse the fake.** A brief or test plan that forces a fake of a controlled component is a policy
    conflict to raise in the questions round, not to comply with.
 
-Only when the real interaction is *genuinely* unobservable before deploy — a human-visible rendering,
-a prd-cluster rollout, a rebuilt image reaching a running pod — does the deploy-owed path apply
-instead: named at acceptance time and proved against a live instance
+Only when the real interaction is *genuinely* unobservable before deploy — a human-visible
+rendering, a rollout on a cluster, a rebuilt image reaching a running pod — does the deploy-owed
+path apply instead: named at acceptance time and proved against a live instance
 ([slice-test-plan.md](../operations/slice-test-plan.md)).
 
 ## Where each suite stands
@@ -94,12 +94,12 @@ tracked:
   ([in-the-suite.md](../../worker/docs/claude-shim/in-the-suite.md)). That the shim is a
   reimplementation is an **accepted risk**: a Claude Code release that moves a shape it encodes
   leaves the suite green, which the operator ruled accepted but undesirable, bounded by the captured
-  goldens and by `kubecoder@dev` continuing to roll the real binary on every push (D243). What is
-  still faked sits above these: the advisory steps' subprocess runner and the `code` CLI behind the
-  tunnel and the web editor — the editor's a stand-in process for its supervision and a stand-in
-  server behind its gate, with the real `serve-web` checked live. For those the interim floor holds — a change that composes or
-  parses one of their CLIs must probe the real binary ad hoc and shape its fixtures from captured
-  output.
+  goldens and by a running development instance, which goes on driving the real binary (D243). What
+  is still faked sits above these: the advisory steps' subprocess runner and the `code` CLI behind
+  the tunnel and the web editor — the editor's a stand-in process for its supervision and a stand-in
+  server behind its gate, with the real `serve-web` checked live. For those the interim floor holds
+  — a change that composes or parses one of their CLIs must probe the real binary ad hoc and shape
+  its fixtures from captured output.
 - **bot** ([testing.md](../../bot/docs/testing.md)) — `FakeController` fakes a component we own, and
   stays: this exception is settled, not a migration waiting for a slot. Two things bound what it can
   cost. The fake is built from the same `kubecoder-contracts` models the real controller returns and

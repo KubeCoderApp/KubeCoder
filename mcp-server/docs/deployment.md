@@ -30,22 +30,23 @@ container that will not start rather than a 500 on the first request.
 The entrypoint is `tini` and the command is the `kubecoder-mcp` console script, which is
 `kubecoder_mcp.main:main`. The container listens on 8080.
 
-`KubeCoder/Build-Main` builds the image in its own stage and pins it, and `KubeCoder/Promote-PRD`
-retags it for prd, alongside the other deployables.
+Build-Main builds the image in its own stage and pins it, and a promotion retags it for production,
+alongside the other deployables.
 
 ## In the cluster
 
-The chart lives in `/work/KubeCoderDeploy/chart/` (`templates/mcp-deployment.yaml`,
-`mcp-service.yaml`, `mcp-public-service.yaml`). Its adapter-specific shape:
+The chart is the deploy repository's, and the adapter's part of it is `mcp-deployment.yaml`,
+`mcp-service.yaml` and `mcp-public-service.yaml`. Its adapter-specific shape:
 
 - **A Deployment, an intranet Service, and optionally a second one that is internet-reachable.**
-  `kubecoder-mcp` is the ClusterIP the in-cluster consumer dials, and it stays unannotated whatever a
-  stage configures. A stage that sets `service.mcpPublic.serverName` gets `kubecoder-mcp-public`
-  beside it — the same pod, port 80 onto the container's 8080, carrying the `nginx.webathome.org`
-  `server-name` and `is-public` annotations and an optional `dns.webathome.org/hostname`. It has to
-  be a second Service rather than annotations on the first, because `is-public` is one flag per
-  Service; and none of those annotations is path-scoped, so the hostname fronts everything the
-  adapter serves. Exposure is not the boundary either way — the [north gate](authorization.md) is.
+  `kubecoder-mcp` is the ClusterIP the in-cluster consumer dials, and it stays unannotated whatever
+  a stage configures. A stage that sets `service.mcpPublic.serverName` gets `kubecoder-mcp-public`
+  beside it — the same pod, port 80 onto the container's 8080, carrying the annotations that tell
+  the deployment's edge to serve it under that name to the internet, and optionally the one its DNS
+  controller reads. It has to be a second Service rather than annotations on the first, because
+  being public is one flag per Service; and none of those annotations is path-scoped, so the
+  hostname fronts everything the adapter serves. Exposure is not the boundary either way — the
+  [north gate](authorization.md) is.
 - **RollingUpdate, unlike the controller and the bot.** Those two roll under `Recreate` because they
   are single writers (D141): two controllers would race the same pods, and Telegram grants one
   `getUpdates` lock per bot token. The adapter serves inbound only and holds no exclusive lock, so a

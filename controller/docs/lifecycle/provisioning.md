@@ -40,7 +40,7 @@ what fixes the rest of the model (D045, superseding D005/D032):
 
 An extra repo's `path` **may be omitted**, and then defaults to the folder `git clone <url>` would
 create: the url's **last path segment**, trailing `/` ignored and a `.git` suffix stripped, **case
-preserved** (`https://github.com/pvginkel/Lib.git` → `Lib`, never `lib`). A url whose last segment is
+preserved** (`https://github.com/acme/Lib.git` → `Lib`, never `lib`). A url whose last segment is
 not a usable folder name — empty, `.`, or `..` — is **underivable**: with `path` omitted that is a
 parse-time manifest `validation_error` naming the url, never a clone that escapes the env tree.
 

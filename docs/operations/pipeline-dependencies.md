@@ -10,21 +10,18 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 
 | Dependency | Category | Where |
 | --- | --- | --- |
-| Jenkins (`jenkins.webathome.org`) — `KubeCoder/Build-Main`, `KubeCoder/Promote-PRD`, `DockerImages`, `AaC/*` | Pluggable, seam: aspirational — homelab-bound | `Jenkinsfile`, KubeCoderDeploy's `Jenkinsfile.promote` |
-| `JenkinsPipelineUtils` — a shared Groovy library defined outside every repo, so the pipeline is not readable from any checkout | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `library identifier` directive |
-| Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-toolchain` sidecars the library's `podYaml` supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `agent` (`inheritFrom`; `podYaml`'s `templates`) |
-| `registry:5000/kube-coder-go-toolchain:latest` — the image the Go stage runs, the one the local `go` sidecar runs; it must carry tmux, `jq`, `curl` and a C compiler, and a `DockerImages` build of it reaches CI ungated | Required by the Jenkins path — built in `/work/DockerImages` | `Jenkinsfile`'s `agent`, the `golang` entry of `podYaml`'s `images` |
-| kaniko — all nine image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile`'s `helmCharts.kaniko2` calls (the `stage('Build kubecoder-* image')` blocks) |
-| `crane` on the promotion agent — `Promote-PRD` retags each pinned `dev-<n>` as `prd-<n>` and rebuilds nothing | Required by the promotion path | KubeCoderDeploy's `Jenkinsfile.promote`, its `crane --insecure tag` call |
-| KubeCoderDeploy (`pvginkel/KubeCoderDeploy`) — the chart, each stage's values and Terraform, and the pins Build-Main commits to its `main` | Required by the deploy path — homelab-bound | `Jenkinsfile`'s `stage('Write image pins')` (`cicd.writeVersionPins`) |
+| Jenkins — `Jenkinsfile` is the job `Build-Main`, and `Jenkinsfile.architecture` a job of its own | Pluggable, seam: aspirational | the two files |
+| A shared Groovy library defined outside this repo, so the pipeline is not readable from this checkout alone: it composes the agent pod, builds an image and commits the pins | Required by the Jenkins path | each file's `library identifier` directive; `podYaml`, `helmCharts.kaniko2`, `cicd.writeVersionPins` |
+| Agent pod templates `jenkins-agent` and `kaniko`, plus the `k8s` and `modern-app-toolchain` containers the library's `podYaml` supplies | Required by the Jenkins path | `Jenkinsfile`'s `agent` (`inheritFrom`; `podYaml`'s `templates`) |
+| The image the Go stages run in, which is the one the local `go` sidecar runs; it must carry tmux, `jq`, `curl` and a C compiler, and a new build of it reaches CI ungated | Required by the Jenkins path | `Jenkinsfile`'s `agent`, the `golang` entry of `podYaml`'s `images` |
+| kaniko — all ten image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile`'s `helmCharts.kaniko2` calls (the `stage('Build kubecoder-* image')` blocks) |
+| The deploy repository — the chart, each stage's configuration, and the pins Build-Main commits to its `main`. What rolls that commit onto a cluster, and the promotion that retags a build's images for production without a rebuild, are described there | Required by the deploy path | `Jenkinsfile`'s `stage('Write image pins')` (`cicd.writeVersionPins`) |
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
 | Egress to the public registries the image bases come from — `docker.io`, and `ghcr.io` for `uv` | Required | every `Dockerfile`'s `FROM`; the pins are below |
 | Egress to `update.code.visualstudio.com` — the tunnel-reclaim image fetches the latest stable `code` CLI there on every build, unpinned, so each build takes whatever release is current | Required | `tunnel-reclaim/Dockerfile`'s CLI download step |
-| Argo CD on the prd cluster — auto-syncs `kubecoder-dev` from KubeCoderDeploy's `main` and `kubecoder-prd` from its `prd` branch, told of a push by the repository's webhook; its PreSync hook applies the stage's Terraform, with state in `pvginkel/TerraformState` under sops+age | Required by the deploy path — homelab-bound | KubeCoderDeploy's `chart/templates/tf-presync-hook.yaml` and `terraform/webhook.tf` |
 | GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | `Jenkinsfile`'s `triggers` block |
-| The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `../KubeCoderSpecs/scripts/devlock.sh`, `.aiworkflowrc`'s `[devlock]` `lease` key |
-| `track_build.py` — waits for a pushed build, with `$JENKINS_TOKEN`, then for Argo CD to roll the deploy commit it pushed; with `--deploy`, for Argo CD to roll a KubeCoderDeploy `main` commit no build pushed, reading no Jenkins. Argo CD is read with the default `~/.kube/config`, git with the `/work/KubeCoderDeploy` clone | Optional | `/work/DockerImages/kube-coder-dev-local-home/track_build.py`, which reaches `PATH` through that image |
-| The architecture validator (`architecture.webathome.org`) — validates the hand-authored model and archives it; builds and deploys nothing | Optional — homelab-bound | `Jenkinsfile.architecture`'s `stage('Validate architecture')`, whose `architectureProducer` steps run `arch-validate` in the `aac-tools` container and archive the model |
+| The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `.aiworkflowrc`'s `[devlock]` `lease` key, a path in the spec repository |
+| An architecture validator — validates the hand-authored model and archives it; builds and deploys nothing | Optional | `Jenkinsfile.architecture`'s `stage('Validate architecture')`, whose `architectureProducer` steps do both |
 
 ## Pinned toolchains
 
@@ -37,7 +34,7 @@ re-checked against the new version.
 | Python | `>=3.13`, driven by uv | every `pyproject.toml` `requires-python` |
 | The Python images' base | `python:3.14-slim` — the interpreter those images actually run, above the workspace floor rather than equal to it | `controller/Dockerfile`'s `FROM`, `bot/Dockerfile`'s `FROM`, `mcp-server/Dockerfile`'s `FROM`, `tunnel-reclaim/Dockerfile`'s `FROM`, `manual/Dockerfile`'s `FROM` (build stage) |
 | `uv` | `ghcr.io/astral-sh/uv:0.12.5`, copied in from its own image because that base carries none | the same five Dockerfiles, one `COPY --from` each |
-| Node | `node:24-bookworm`, plus the library's `modern-app-toolchain` container (`registry:5000/kube-coder-modern-app-toolchain:node-24`) | `Jenkinsfile`'s `agent`: `podYaml`'s `node:24-bookworm` image and its `modern-app-toolchain` template |
+| Node | `node:24-bookworm`, plus the library's `modern-app-toolchain` container | `Jenkinsfile`'s `agent`: `podYaml`'s `node:24-bookworm` image and its `modern-app-toolchain` template |
 | `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile`'s `go install github.com/atombender/go-jsonschema` step |
 
 ## What each test suite needs
@@ -61,16 +58,16 @@ build.
 
 The run loop's test phase ends with **live checks against `kubecoder@dev`** — the verification items
 the sandbox suites cannot prove, run against a real rolled instance
-([slice-test-plan.md](slice-test-plan.md)). That step needs the whole platform: the node, the share,
-the registry, the chart, a Jenkins build and Argo CD's sync of it. It is the only part of the
-development loop that does.
+([slice-test-plan.md](slice-test-plan.md)). That step needs the whole platform: a node, the share, a
+registry, the chart, and a build that has been rolled. It is the only part of the development loop
+that does.
 
 ## Where this is heading
 
-Jenkins is the **operator's implementation**, not the project's: the pipeline moves to GitHub Actions
-when the project goes public, and nothing in the product changes when it does. The live check is the
-last piece still bound to the operator's deployment — it moves once isolated CI exists, which means
-a Proxmox-provisioned VM running a full single-node k3s deployment of the chart, the six suites and
-one live check against it ([k3s-deployment.md](k3s-deployment.md)). The chart lives in
-KubeCoderDeploy today, beside this deployment's own stage configuration, and a chart this repo ships
-is what unblocks that.
+Jenkins is the **operator's implementation**, not the project's: the pipeline moves to GitHub
+Actions when the project goes public, and nothing in the product changes when it does. The live
+check is the last piece still bound to the operator's deployment — it moves once isolated CI exists,
+which means a fresh VM running a full single-node k3s deployment of the chart, the six suites and
+one live check against it ([k3s-deployment.md](k3s-deployment.md)). The chart lives in the deploy
+repository today, beside one deployment's own stage configuration, and a chart that stands apart
+from it is what unblocks that.

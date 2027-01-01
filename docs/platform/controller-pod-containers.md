@@ -11,7 +11,7 @@ entirely, reachable only over pod loopback.
 | `manual` | `kubecoder-manual` | 8081 | static nginx over the built [operator manual](../conventions/operator-manual.md), plus the desktop extension's published VSIX and version manifest on a path of their own ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)) |
 | `tunnel-reclaim` | `kubecoder-tunnel-reclaim` | 8092, loopback | the dev-tunnel reclaim actuator |
 
-All four are `registry:5000` images and all four must be in the registry **before** the chart rolls.
+This repository builds all four, and all four must be in the registry **before** the chart rolls.
 They share one pod, so a missing sidecar image is not a missing feature — it is a control-plane
 outage.
 
@@ -61,10 +61,10 @@ The chart declares four volumes and five mounts, every one of them on `kubecoder
 
 | Mount | Volume | Container | What it is |
 | --- | --- | --- | --- |
-| `/zfs` | `zfs-share`, PVC `kubecoder-<stage>-zfs-pvc` | `kubecoder-controller` | the env-storage share, read-write |
+| `/zfs` | `zfs-share`, the PVC of the environments' share | `kubecoder-controller` | the env-storage share, read-write |
 | `/vscode-cli-shared/token.json` | `zfs-share`, `subPath` `system/home/.vscode-cli-shared/token.json` | `tunnel-reclaim` | the shared VS Code account login, read-only |
 | `/etc/kubecoder` | `config`, ConfigMap `kubecoder-controller-config` | `kubecoder-controller` | the rendered `controller.yaml` `KUBECODER_CONFIG` names, read-only |
-| `/etc/ssl/homelab` | `ca`, ConfigMap `kubecoder-controller-ca` | `kubecoder-controller` | the step-ca root certificate `KUBECODER_STEP_CA_ROOT` names, read-only — a configured `sshd.stepCa` refuses startup unless the controller can read a file there |
+| the directory of `KUBECODER_STEP_CA_ROOT` | `ca`, ConfigMap `kubecoder-controller-ca` | `kubecoder-controller` | the step-ca root certificate that variable names, read-only — a configured `sshd.stepCa` refuses startup unless the controller can read a file there |
 | `/run/kubecoder` | `run-kubecoder`, `emptyDir` with `medium: Memory` and `sizeLimit: 10Mi` | `kubecoder-controller` | writable scratch for secret material handed to a subprocess as a file |
 
 A fifth volume is not the chart's: the pod runs under `serviceAccountName: kubecoder-controller`

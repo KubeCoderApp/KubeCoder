@@ -3,17 +3,17 @@
 Every request into the controller pod arrives at one nginx container, `ingress`, listening on
 **8090** (D159). The `kubecoder-controller` Service publishes port **8080** and targets 8090, so the
 bot, the MCP adapter and every env pod keep dialing `http://kubecoder-controller:8080` and are
-unaware of the hop; nothing outside the pod addresses the controller container directly. The
-`nginx.webathome.org/target-port: "8080"` annotation on that Service names the *Service* port, not a
-container port, so it is unaffected. The container inventory around the ingress is
+unaware of the hop; nothing outside the pod addresses the controller container directly. A TLS edge
+in front of the controller is pointed at the *Service* port, never at a container port, so the hop
+is none of its concern either. The container inventory around the ingress is
 [controller-pod-containers.md](controller-pod-containers.md).
 
 Routing is all it does: `controller/ingress/nginx.conf` plus the verbatim
 `controller/ingress/snippets/proxy.conf` declare no `root`, no `try_files`, no asset caching and no
-security headers — those would be stamped onto the controller's JSON responses too. Both it and the
-manual sidecar's `manual/nginx.conf` are the `pvginkel/DesignAssistant` frontend nginx minus its SPA
-half, plus the two deviations below; each deviation carries its rationale at the line it sits on,
-because that is where someone stands when they are tempted to restore the reference.
+security headers — those would be stamped onto the controller's JSON responses too. Two settings
+depart from nginx's defaults on purpose, the first here and in the manual sidecar's
+`manual/nginx.conf`, the second here alone. Each carries its rationale at the line it sits on,
+because that is where someone stands when they are tempted to remove it.
 
 ## Five locations, one door
 
@@ -37,15 +37,15 @@ routing, and the controller's own probes stay on `/healthz` and `/readyz`, which
 the container port directly rather than through here.
 
 `/desktop/` is where the **desktop VS Code extension's** packaged VSIX and its version manifest are
-published — two static files baked into the manual image beside the site, so a second path rather
-than a second container
+published — two static files the manual sidecar writes beside the site when it starts, so a second
+path rather than a second container
 ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). It gets no bare-path
 `301` and no autoindex: those two paths are the whole surface and the extension addresses both by
 name.
 
-TLS is terminated upstream by the central home nginx, which forwards plain http. The forwarded-header
-maps preserve an already-set `X-Forwarded-Proto` instead of overwriting it with `$scheme`, which is
-always `http` inside this pod.
+TLS is terminated upstream by the deployment's edge proxy, which forwards plain http. The
+forwarded-header maps preserve an already-set `X-Forwarded-Proto` instead of overwriting it with
+`$scheme`, which is always `http` inside this pod.
 
 ## The `/help` prefix is preserved, not stripped
 
@@ -68,11 +68,11 @@ above, the ingress emits the bare-path `= /help` → `/help/`.
 Left at nginx's default (with `port_in_redirect`), nginx rewrites any `Location` starting with `/`
 into `$scheme://$http_host:<listening port><path>`. Both containers speak plain http behind the
 TLS-offloading edge, so the scheme is downgraded — and the port appended is a **pod-internal
-container port**. The ingress's redirect would go out as `http://kubecoder.home:8090/help/`: 8090 is
-not published by the Service and is unknown to the central nginx, making bare `/help` — the form a
-human types — a dead end that the edge cannot repair, since its own `proxy_pass` upstream is the
-Service on 8080 and does not prefix-match. Off, both redirects go out relative and the browser
-resolves them against the origin it actually used.
+container port**. The ingress's redirect would go out as `http://kubecoder.example.com:8090/help/`:
+8090 is not published by the Service and is unknown to the edge, making bare `/help` — the form a
+human types — a dead end that the edge cannot repair, since its own upstream is the Service on 8080
+and does not prefix-match. Off, both redirects go out relative and the browser resolves them against
+the origin it actually used.
 
 The manual's directory `301`s cross the ingress untouched: nginx does not rewrite a *relative
 upstream* `Location`, and the snippet sets `proxy_redirect off` regardless.
@@ -110,4 +110,4 @@ scoped to `location /` on purpose — the two sidecar routes serve static files 
 
 `nginx -t`, which both image builds run and which is the only automated check these configs get,
 passes a 60s-default config happily and cannot see either deviation. The gate for both is review and
-the deployment tail against prd.
+a check against a running instance.

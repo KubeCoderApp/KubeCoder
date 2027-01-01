@@ -7,9 +7,9 @@ configuration KubeCoder states requirements for and never owns
 ([../../../docs/platform/image-requirements.md](../../../docs/platform/image-requirements.md)), and
 this is one image that satisfies that requirement.
 
-**The image root *is* a home directory's `.local`**, mirroring `DockerImages/kube-coder-dev-local-home`,
-whose root is `/home/ubuntu/.local`. So the binary here reaches a pod as `~/.local/bin/claude` — the
-path the dev container already has on PATH, and the path `images.localHome` is required to provide.
+**The image root *is* a home directory's `.local`**, as the root of every local-home image is. So
+the binary here reaches a pod as `~/.local/bin/claude` — the path the dev container already has on
+PATH, and the path `images.localHome` is required to provide.
 
 Like the worker's own binaries image, it is **mounted and never executed** as a container
 ([../binary-modes.md](../binary-modes.md#packaging-and-delivery)): it carries no OS userland, no
@@ -28,7 +28,7 @@ The **ship** stage is `FROM scratch` with a single `COPY --from=build /out/claud
 The build context is the **workspace root**, as every image in this repo builds with context `"."`,
 so the `COPY` paths are repo-root-relative and the Go module sits under `worker/`.
 
-`KubeCoder/Build-Main` builds it in its own kaniko stage, `Build kubecoder-claude-shim`, tagging
-`registry:5000/kubecoder-claude-shim:dev-<build number>` and
-`…:dev-latest`; where that sits among the repo's image builds is in
+Build-Main builds it in its own kaniko stage, `Build kubecoder-claude-shim image`, as
+`kubecoder-claude-shim:dev-<build number>` and `…:dev-latest`; where that sits among the repo's
+image builds is in
 [`../../../docs/conventions/uv-workspace.md`](../../../docs/conventions/uv-workspace.md).

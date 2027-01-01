@@ -2,9 +2,9 @@
 
 What a KubeCoder deployment actually needs in order to run — for an installer standing one up, and
 for anyone judging what an isolated deployment or a CI environment has to provide. The frame is a
-**single-node k3s deployment on one VM**: everything below is scored against that, and the
-operator's estate is treated as *one implementation* of the pluggable slots rather than as a
-dependency. Build, deploy and test dependencies are separate and live in
+**single-node k3s deployment on one VM**: everything below is scored against that, and what a
+running deployment plugs into a slot is *one implementation* of it, never a dependency. Build,
+deploy and test dependencies are separate and live in
 [pipeline-dependencies.md](../operations/pipeline-dependencies.md).
 
 ## Categories
@@ -14,9 +14,6 @@ dependency. Build, deploy and test dependencies are separate and live in
   else changes.
 - **Pluggable** — the *role* is required, the *product* is not. **seam: yes** means swapping is
   configuration or chart-side; **seam: aspirational** means it needs a code change at a named site.
-- **homelab-bound** is a flag, not a category: the row's current *value* is a homelab artifact
-  (`*.home`, `webathome.org`, `registry:5000`, `zpool5`, `srvk8s4`) — whether the product hard-codes
-  that value or ships it as the default of a config key.
 
 A **gap** note marks a row whose binding today is tighter than it should be; the guide that closes
 them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
@@ -32,7 +29,7 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | **Native sidecars** — `initContainers` with `restartPolicy: Always` | Required | none | `podcomposer.py`'s `_service_sidecar`, `_samba_sidecar`, `_tool_sidecar`, `_toolchain_sidecar`, `_image_builder_sidecar` |
 | Downward API — namespace and node name into the controller | Required | none | chart `controller-deployment.yaml`'s `KUBECODER_NAMESPACE`/`KUBECODER_NODE_NAME` `fieldRef` env entries |
 | metrics-server | Optional | reads return `None` when absent | `k8s.py`'s `K8sClient.read_node_memory_usage`, `list_pod_memory_usage` |
-| In-cluster API certificate verification | Optional | `KUBECODER_K8S_VERIFY_SSL`, **on unless the deployment opts out**; chart `controller.verifyApiCertificate` | `k8s.py`'s `verify_api_certificate`, applied in `K8sClient.connect` — the homelab opts out because microk8s' API-server CA carries no keyUsage extension |
+| In-cluster API certificate verification | Optional | `KUBECODER_K8S_VERIFY_SSL`, **on unless the deployment opts out**; chart `controller.verifyApiCertificate` | `k8s.py`'s `verify_api_certificate`, applied in `K8sClient.connect` — the opt-out is for a cluster whose API-server CA carries no keyUsage extension, as microk8s' does not |
 | CRDs, Ingress objects, PVCs for env pods, `pods/exec` | **not used** | — | `k8s.py`'s module docstring |
 
 ## Node and storage
@@ -51,10 +48,10 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | --- | --- | --- | --- |
 | A Service per env that declares ports; none is composed when there are no ports | Required | none | `podcomposer.py`'s `PodComposer._service` |
 | `type: LoadBalancer` with `externalTrafficPolicy: Local` | Required today | hard-coded, no Service-type key | `podcomposer.py`'s `PodComposer._service` — *gap*: the default must not require an LB; HTTP through a standard Ingress, ssh/samba through NodePort |
-| A LoadBalancer implementation (MetalLB here) | Pluggable, seam: aspirational — homelab-bound | follows the row above | on k3s, ServiceLB binds node ports, so **two env Services cannot share a port on one node** |
-| HTTP front end + TLS termination via annotations on per-port ClusterIP front Services | Pluggable, **seam: yes** for the annotations — homelab-bound | manifest port `sslOffload` selects a port into it; the keys and their value templates are `exposure.frontServiceAnnotations` (`config.py`'s `ExposureConfig.front_service_annotations`), `{host}` and `{port}` substituted, defaulting to the homelab's `nginx.webathome.org/*` | `podcomposer.py`'s `PodComposer._front_services`; the per-port front Service itself is still the only shape — target: a standard `Ingress` with a configurable class, this becoming one optional exposure provider; *gap* |
-| DNS resolving `<env-id>.<suffix>` to the env | Required | `exposure.dnsSuffix` (`config.py`'s `ExposureConfig.dns_suffix`), default `home` | joined at `naming.py`'s `dns_name`, `offload_host`, which every minting site goes through — the env address, an offloaded port's host, the read model and the SSH host certificate's principals; the provider is **undecided** (below) |
-| An annotation on the env Service — the only thing that mints a DNS name today | Pluggable, **seam: yes** — homelab-bound | `exposure.serviceAnnotations` (`config.py`'s `ExposureConfig.service_annotations`), an `annotation-key: value-template` map with `{host}` substituted, defaulting to the homelab's `dns.webathome.org/hostname` | `podcomposer.py`'s `PodComposer._service`; re-stamped by merge on every bring-up (`k8s.py`'s `_merge_service_annotations`, `K8sClient.create_service`) and never read back |
+| A LoadBalancer implementation, MetalLB for one | Pluggable, seam: aspirational | follows the row above | on k3s, ServiceLB binds node ports, so **two env Services cannot share a port on one node** |
+| HTTP front end + TLS termination via annotations on per-port ClusterIP front Services | Pluggable, **seam: yes** for the annotations | manifest port `sslOffload` selects a port into it; the keys and their value templates are `exposure.frontServiceAnnotations` (`config.py`'s `ExposureConfig.front_service_annotations`), `{host}` and `{port}` substituted, default empty: a front Service then carries no annotation, and nothing terminates TLS for it | `podcomposer.py`'s `PodComposer._front_services`; the per-port front Service itself is still the only shape — target: a standard `Ingress` with a configurable class, this becoming one optional exposure provider; *gap* |
+| DNS resolving `<env-id>.<suffix>` to the env | Required | `exposure.dnsSuffix` (`config.py`'s `ExposureConfig.dns_suffix`), no default: a configuration without it refuses the controller's start | joined at `naming.py`'s `dns_name`, `offload_host`, which every minting site goes through — the env address, an offloaded port's host, the read model and the SSH host certificate's principals; the provider is **undecided** (below) |
+| An annotation on the env Service — the only thing that mints a DNS name today | Pluggable, **seam: yes** | `exposure.serviceAnnotations` (`config.py`'s `ExposureConfig.service_annotations`), an `annotation-key: value-template` map with `{host}` substituted, default empty: nothing is stamped and no name is minted | `podcomposer.py`'s `PodComposer._service`; re-stamped by merge on every bring-up (`k8s.py`'s `_merge_service_annotations`, `K8sClient.create_service`) and never read back |
 | Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml`'s `service.controller` |
 | MCP adapter exposure | Optional | chart `service.mcpPublic.{type,serverName,dnsName,isPublic}`, unset by default; the intranet Service stands alone without it | chart `values.yaml`'s `service.mcpPublic`, `templates/mcp-public-service.yaml` |
 
@@ -63,7 +60,8 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 - **A wildcard `A` record** `*.<suffix>` → the node IP: one static record, needs a zone you control.
 - **`nip.io` / `sslip.io`**: zero setup, but the node IP becomes part of every hostname.
 - **dnsmasq on the node**: self-contained, but every client must be pointed at it as its resolver.
-- **The `dns.webathome.org/hostname` controller**: what runs today, and needs that controller.
+- **A DNS controller that watches Service annotations**, external-dns for one: what
+  `exposure.serviceAnnotations` is for, and needs that controller.
 
 ## Secrets
 
@@ -75,7 +73,7 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 | A Secret holding every catalog key the deployment's `controllerConfig.kubeconfigs` and `controllerConfig.secrets` declare — missing any is `CatalogUnavailable`; `github-rw` is required only of an env whose manifest asks for `github: rw` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog`; **the required key set is configuration** — `controllerConfig.kubeconfigs`, one entry per file under `~/.kube`, and the values of `controllerConfig.secrets` | `podcomposer.py`'s `required_catalog_keys`, `SecretCatalog.names`, `config.py`'s `KubeconfigConfig`, `ControllerConfig.kubeconfigs`, `ControllerConfig.secrets` |
 | The named Secrets the deployment supplies — bot token, the surface-① client tokens, the MCP auth token, the GitHub token, the step-ca provisioner password, the samba credential | Required (each with its feature) | by name | [secrets.md](../conventions/secrets.md) |
 | Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py`'s `CLIENT_TOKEN_ENV_PREFIX`, `_load_client_registry` |
-| **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml`'s `externalSecrets` |
+| **ESO + OpenBao** | Pluggable, **seam: yes** | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml`'s `externalSecrets` |
 
 ## External services
 
@@ -110,9 +108,8 @@ marked by its switch, is [image-requirements.md](image-requirements.md).
 ## Explicitly not dependencies
 
 None of these appears anywhere in the product, and adding one would be a design change rather than a
-configuration: **cert-manager**, **Argo CD** (it deploys the chart, a deploy dependency
-[pipeline-dependencies.md](../operations/pipeline-dependencies.md) covers, and nothing running calls
-it), **a database** ([no-database.md](../conventions/no-database.md)), **a Docker daemon**, the
-**`gh` CLI**, **Prometheus** or any metrics endpoint, **host Samba or NFS** (samba is a pod sidecar,
-[samba-work-share.md](samba-work-share.md)), a **GPU**, and **`pods/exec`** (replaced by the exec
-socket, D125).
+configuration: **cert-manager**, **Argo CD** or any other tool that rolls the chart out
+(nothing running calls it), **a database** ([no-database.md](../conventions/no-database.md)), **a
+Docker daemon**, the **`gh` CLI**, **Prometheus** or any metrics endpoint, **host Samba or NFS**
+(samba is a pod sidecar, [samba-work-share.md](samba-work-share.md)), a **GPU**, and **`pods/exec`**
+(replaced by the exec socket, D125).

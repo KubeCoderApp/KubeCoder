@@ -6,14 +6,12 @@ meet, and ships a template that meets them; what else goes in is the operator's 
 god-mode toolchain, the tools spread across several, or everything baked into the dev image are all
 valid answers. Nothing here may assume which one an environment chose.
 
-So what an image contains — the tools in it and their versions — is documented by the repo that
-builds it, **DockerImages** for the images this homelab runs. What a catalog entry claims about it —
-the `kc catalog` blurb, the home overlays it declares, the ref and tag it runs — belongs to
-**KubeCoderDeploy**, whose chart carries the entry. KubeCoder runs whatever an entry names and
-enforces only the requirements the manual's
-[`toolchains` reference](../../manual/docs/reference/controller-yaml.md#toolchains) states; that
-page is the boundary put to the operator. This doc is the same boundary put to whoever writes text
-here.
+So what an image contains — the tools in it and their versions — is documented by the repository
+that builds it. What a catalog entry claims about it — the `kc catalog` blurb, the home overlays it
+declares, the ref and tag it runs — belongs to the deploy repository, whose chart carries the entry.
+KubeCoder runs whatever an entry names and enforces only the requirements the manual's [`toolchains`
+reference](../../manual/docs/reference/controller-yaml.md#toolchains) states; that page is the
+boundary put to the operator. This doc is the same boundary put to whoever writes text here.
 
 ## KubeCoder documents the mechanism only (D217)
 
@@ -58,10 +56,10 @@ that happens to satisfy it today.
 
 ## Why the mechanism is the better text anyway
 
-A fact restated here changes in the sibling repo, and whoever changes it there has no reason to look
-here — the copy goes stale silently, from that moment. Copied twice, it becomes two answers: one
-toolchain's overlay list was restated in both a controller design doc and the manual's `toolchains`
-sample, and the two copies named different overlays.
+A fact restated here changes in another repository, and whoever changes it there has no reason to
+look here — the copy goes stale silently, from that moment. Copied twice, it becomes two answers:
+one toolchain's overlay list was restated in both a controller design doc and the manual's
+`toolchains` sample, and the two copies named different overlays.
 
 Where such prose carried a real point, the point survives stated as mechanism, which is what the
 reader needed in the first place. The model is

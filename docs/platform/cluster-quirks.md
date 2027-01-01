@@ -1,21 +1,20 @@
 # Cluster quirks
 
-Properties of the prd homelab cluster that constrain how KubeCoder composes pods and how manifests
-and the chart reference images. None is a KubeCoder design choice — they are environment facts
-everything here has to be authored around.
+Two properties of image volumes that constrain how KubeCoder composes pods and how the images it
+mounts are laid out. Neither is a KubeCoder design choice: both are how a cluster has been seen to
+behave, and everything here is authored so that it works on one that does.
 
 ## ImageVolume `subPath` is silently ignored
 
-On this cluster a `subPath` on an `image` (ImageVolume) volume **does nothing**: the mount lands the
-**entire image root**, with no event, warning or error. The pod runs healthy, so the failure is
+On some clusters a `subPath` on an `image` (ImageVolume) volume **does nothing**: the mount lands
+the **entire image root**, with no event, warning or error. The pod runs healthy, so the failure is
 silent — a manifest expecting a narrowed view gets the whole image and only finds out when the wrong
 files turn up.
 
-This is the observed environment, not a general Kubernetes statement: microk8s, Kubernetes `v1.35.6`,
-containerd `2.1.6`. It was reproduced in the `development` namespace by mounting `ubuntu:24.04` whole
-and again with `subPath: etc` — both listed the full image root, and `/proc/self/mountinfo` showed
-each with source root `/`, where an honoured `subPath` would read `/etc`. ImageVolume itself works
-here; only the narrowing is broken in the CRI image-volume path.
+This is an observation, not a general Kubernetes statement: it was seen on Kubernetes `v1.35.6` with
+containerd `2.1.6`. Mount an image whole and again with a `subPath`, and `/proc/self/mountinfo`
+shows both with source root `/`, where an honoured `subPath` would read the directory it names.
+ImageVolume itself works there; only the narrowing is broken in the CRI image-volume path.
 
 The consequence: **KubeCoder never puts a `subPath` on an ImageVolume.** It composes three images
 this way, and each mount lands the whole image root —
@@ -57,26 +56,3 @@ root is almost flat — its entries are files and symlinks, plus the one directo
 symlink ([sidecars.md](../../controller/docs/kubernetes/sidecars.md)). The same rule is why
 `/opt/kubecoder` on the dev container is an ordinary directory of the dev image holding two sibling
 ImageVolume mounts, rather than a mount with volumes nested inside it.
-
-## `registry:5000` holds only the operator's own images
-
-The homelab internal registry `registry:5000` is **not** a Docker Hub mirror or a pull-through cache.
-It holds only the operator's own images — their apps plus a few custom base images. A general image
-is simply not there: `registry:5000/busybox` returns `NAME_UNKNOWN`, and the catalog
-(`curl http://registry:5000/v2/_catalog` from an in-cluster pod) is all homelab-specific repos.
-KubeCoder's own images come from it — the four controller-pod containers, the bot, the MCP adapter,
-the worker and vsix ship images, the dev and local-home images, the toolchain images, samba and the
-`terraform-backend-git` service are all `registry:5000/<image>`.
-
-The node **can** reach upstream registries directly, so the rule when authoring any pod spec, catalog
-entry or env manifest is: **reference a general base image by its upstream source, never through
-`registry:5000`.** The chart's own `controllerConfig` is the worked example — `postgres:18`,
-`opensearchproject/opensearch:2`, `rabbitmq:4.3-management`, `rustfs/rustfs:latest` and the image
-builder's `registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:v1.25.19-debug` are all
-upstream references.
-(`registry:5000/debian` does exist, but it is the operator's *own* debian base, not a Docker Hub
-mirror.)
-
-Choosing a base image for a **tool sidecar** carries one further constraint that is not a cluster
-property: `cexec` runs every remote command under `bash -lc`, so the image must carry `bash`
-([cexec-tool-activation.md](../../worker/docs/cexec-tool-activation.md)).

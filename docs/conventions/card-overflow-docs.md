@@ -3,14 +3,14 @@
 Tracker issue descriptions are capped so the boards stay scannable — a slice issue ≤ 60 words, a
 task ≤ 200 (the limits and the reasoning are in the `kubecoder:youtrack-usage` skill). Most issues
 never need more. When one genuinely does — a parked idea carrying design rationale, a blocked item
-whose gate needs explaining — the detail goes in a standalone doc under
-`../KubeCoderSpecs/handovers/`, and the issue keeps a one-line pointer to it. The depth then lives
-versioned and searchable in the specs repo instead of bloating the issue.
+whose gate needs explaining — the detail goes in a standalone doc under the spec repository's
+`handovers/`, and the issue keeps a one-line pointer to it. The depth then lives versioned and
+searchable there instead of bloating the issue.
 
-`handovers/` is the specs repo's folder for transient docs generally — scratch plans, working notes,
-parked analysis. A card-overflow doc is the kind identified by its frontmatter. **A slice's own
-artifacts never go here**, live-verification records included: they belong in the slice folder, which
-is durable and travels to `slices/completed/`
+`handovers/` is the spec repository's folder for transient docs generally — scratch plans, working
+notes, parked analysis. A card-overflow doc is the kind identified by its frontmatter. **A slice's
+own artifacts never go here**, live-verification records included: they belong in the slice folder,
+which is durable and travels to `slices/completed/`
 ([slice-test-plan.md](../operations/slice-test-plan.md) §3). The rule below — these docs are deleted
 with their issue — is exactly why.
 
@@ -43,5 +43,4 @@ its `handovers/` path — so a reader in the tracker knows the depth exists and 
 ## Lifetime
 
 These docs live and die with their issue: they are issue detail parked out-of-line, not an archive.
-When the issue is closed, delete its doc. `../KubeCoderSpecs/handovers/` is not where finished
-detail accumulates.
+When the issue is closed, delete its doc. `handovers/` is not where finished detail accumulates.

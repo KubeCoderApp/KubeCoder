@@ -11,9 +11,9 @@ named `mcp` client. Naming the clients buys identity, not scoping: the adapter's
 unrestricted as the bot's, and what it gains over a shared one is that it can be revoked on its own
 ([controller auth.md](../../controller/docs/architecture/auth.md)).
 
-Behind that credential the adapter can create and delete **any** environment, and through sessions it
-can run arbitrary commands in an env pod — including pushing to origin, which rolls a deploy. That is
-a wide blast radius for an unattended consumer, and it is a deliberate homelab trade-off rather than
+Behind that credential the adapter can create and delete **any** environment, and through sessions
+it can run arbitrary commands in an env pod — including pushing to origin, which rolls a deploy.
+That is a wide blast radius for an unattended consumer, and it is a deliberate trade-off rather than
 an oversight: the alternative is per-client scoping in the controller, which is a much larger change
 than the adapter itself.
 
@@ -35,14 +35,13 @@ Two principals are admitted, and neither is a phase of the other:
 
 - **The static shared token** read from `KUBECODER_MCP_AUTH_TOKEN`
   ([configuration](configuration.md)) — a single string with no rotation, no per-client identity and
-  no audit trail. It is permanent rather than interim: an unattended in-cluster consumer cannot drive
-  an interactive browser flow, so no OAuth shape serves it. The deployed chart always provides it,
-  from an ESO-backed Secret carrying its own leaf — so on a running KubeCoder the gate is always on,
-  and there is no NetworkPolicy doing the job instead. It is also what a `fleetAdmin` environment is
-  handed, by reference to that same Secret: the gate admits a **token**, not an environment, so such
-  an environment's reach is fleet-wide and indistinguishable from any other holder's. The chart is in
-  `/work/KubeCoderDeploy/chart/`; the general secret rule is
-  [secrets.md](../../docs/conventions/secrets.md).
+  no audit trail. It is permanent rather than interim: an unattended in-cluster consumer cannot
+  drive an interactive browser flow, so no OAuth shape serves it. The deployed chart always provides
+  it, from an ESO-backed Secret carrying its own leaf — so on a running KubeCoder the gate is always
+  on, and there is no NetworkPolicy doing the job instead. It is also what a `fleetAdmin`
+  environment is handed, by reference to that same Secret: the gate admits a **token**, not an
+  environment, so such an environment's reach is fleet-wide and indistinguishable from any other
+  holder's. The general secret rule is [secrets.md](../../docs/conventions/secrets.md).
 - **A JWT the configured authorization server issued** (D242), admitted only when its `sub` is listed
   in `KUBECODER_MCP_ALLOWED_SUBJECTS` — the adapter's mirror of the bot's chat-id allow-list (D040).
   An empty list admits no JWT at all. This principal carries what the static token lacks: an admitted

@@ -1,8 +1,8 @@
 # Shared home storage
 
-Every env pod mounts **one durable ZFS home** (D061). There is no per-env home and no sync
-subsystem: the home is a single directory on a single node's pool, which is what the single-box,
-"many shells, one machine" shape of this homelab actually is.
+Every env pod mounts **one durable home** on the share (D061). There is no per-env home and no sync
+subsystem: the home is a single directory on a single node's storage, which fits the shape KubeCoder
+is built for — many shells, one machine.
 
 The home lives at `<zfs>/system/home` and every env pod `hostPath`-mounts it at `/home/<user>` —
 `ubuntu`, uid 1000 by default, which is also the pod's `runAsUser` and `fsGroup`
@@ -10,24 +10,21 @@ The home lives at `<zfs>/system/home` and every env pod `hostPath`-mounts it at 
 
 ## Who reaches the share, and how much of it (D034)
 
-The controller mounts the **whole** share, through the `kubecoder-<stage>-zfs-pvc` PVC at `/zfs`, and
-owns the tree — it is the only component that sees the share root
+The controller mounts the **whole** share, through the chart's PVC at `/zfs`, and owns the tree — it
+is the only component that sees the share root
 ([storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md), which is also where
 the per-project `<slug>/envs/<hash>` nesting of D122 is described).
 
-The one other pod on that claim is KubeCoderDeploy's `claude-home-backup` CronJob, enabled on prd
-alone (`claudeHomeBackup.enabled`). It mounts the claim read-only at the subPath
-`system/home/.claude`, so it sees the shared home's `~/.claude` and nothing else
-(`chart/templates/claude-home-backup.yaml`).
+KubeCoder runs no other pod on that claim. What a deployment adds of its own, such as a backup job
+for `~/.claude`, sees what the deployment mounts into it.
 
 An env pod gets no PVC and no share root. It `hostPath`-mounts exactly what it is handed: the shared
 home, its own env folder's subdirectories, and — when its project declares a shared repo — that
 project's clone. Everything sensitive that is *not* the home therefore stays off the low-trust env
 pod by construction rather than by a check.
 
-The dataset is Terraform-owned and carries a **ZFS quota** (D052), the `zfs_quota` of each stage's
-`config/<stage>/terraform.tfvars` in KubeCoderDeploy. The PV's `size` is Kubernetes capacity
-accounting only; the quota is the real bound.
+What bounds the share's size is a **quota on the filesystem** that the deployment sets (D052). The
+PV's `size` is Kubernetes capacity accounting only.
 
 ## What sharing one home means
 

@@ -39,10 +39,10 @@ because the share has to be reachable. The SSH transport produces the same conse
 from its own port, so a deployment running both leaves no port-less env at all.
 
 Credentials come from a **dedicated single-key Secret** (`kubecoder-samba-credential`), projected by
-reference through `envFrom` and never copied ([secrets convention](../conventions/secrets.md), D031);
-the chart's init script reads `PASSWORD_pvginkel` from it. Because that Secret holds exactly one key,
-`envFrom` cannot over-project. The rest of the container's composition — root, the `/work`-only mount
-set, the two `subPath`-mounted config files — is
+reference through `envFrom` and never copied ([secrets convention](../conventions/secrets.md),
+D031); the chart's init script reads the share login's password from it. Because that Secret holds
+exactly one key, `envFrom` cannot over-project. The rest of the container's composition — root, the
+`/work`-only mount set, the two `subPath`-mounted config files — is
 [sidecars.md](../../controller/docs/kubernetes/sidecars.md).
 
 Files written over SMB are owned by the env user (uid 1000). The chart's `smb.conf` forces every file
@@ -75,9 +75,13 @@ removing the shared-PID exposure for this path — is an open follow-up.
 
 ## Image
 
-The sidecar image is `registry:5000/samba:latest`: an own image
-([cluster-quirks.md](cluster-quirks.md)) on a floating tag. The config block holds no raw container
-dict, so it declares no `imagePullPolicy`. It is an environment-facility image: on a configured
-digest registry each env start composes it at the tag's current digest — or, with none known, as
-written pulling `Always` — so a rebuilt `samba:latest` reaches the next env pod start with no deploy
-([pod-composition.md](../../controller/docs/kubernetes/pod-composition.md), D274).
+The sidecar image is KubeCoder's own, `kubecoder-samba`, built from `samba/` in this repository. The
+chart's ConfigMap leans on three things in it: `/etc/samba/defaults.conf`, which its `smb.conf`
+includes; the account `smb`, uid and gid 1000; and an entrypoint that runs each script in
+`/docker-entrypoint-init.d` before `smbd`.
+
+It is an app image, as the worker and vsix images are: `controllerConfig.samba.image` is composed as
+written, never by digest, and the block holds no raw container dict, so it declares no
+`imagePullPolicy`. A new one reaches an environment with the build that pins it or the promotion
+that carries that pin
+([pod-composition.md](../../controller/docs/kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)).

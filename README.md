@@ -9,8 +9,10 @@ and the worker restores the ones its registry tracks on the next boot. Work is a
 operator-initiated; an environment is created from a GitHub reference, and its
 configuration comes from the repo's `.kubecoder/config.yaml`.
 
-This repo holds the **application code**. Requirements, API contracts, and decisions
-live in [`../KubeCoderSpecs`](../KubeCoderSpecs) — that is the source of truth.
+This repo holds the **application code**, its API contracts and its documentation.
+Requirements and the index of decisions live in the **spec repository**, a checkout of its
+own beside this one. A `DNNN` in these pages is the number of a decision there, and the
+page that cites it says why the design is as it is.
 
 ## The components
 
@@ -43,9 +45,9 @@ Two ship inside the environment pod:
 One runs on the operator's own machine:
 
 - **vscode-desktop** — a second VS Code extension, this one UI-side: the whole fleet and
-  its timers in its own Activity Bar panel, live off the controller's state stream, with the fleet's
-  verbs on the rows. It works in a window attached to nothing, is installed from
-  `kubecoder.home` rather than a marketplace, and keeps itself current from there.
+  its timers in its own Activity Bar panel, live off the controller's state stream, with
+  the fleet's verbs on the rows. It works in a window attached to nothing, is installed
+  from your own KubeCoder rather than a marketplace, and keeps itself current from there.
 
 All but tunnel-reclaim share **`packages/kubecoder-contracts`**, the Pydantic wire
 models projected into Go for the worker and into TypeScript for both extensions —
@@ -59,23 +61,21 @@ MCP client ─▶ mcp-server ─────────────────
 
 ## Layout & build
 
-Mirrors the [`../DockerImages`](../DockerImages) layout — one directory per
-deployable. The Python side is a single **uv** workspace; the worker is a standalone
-Go module and each extension its own Node project. All eight component images build
-**here**, from this repo's own `Jenkinsfile` (controller, worker, vscode-extension,
-bot, mcp-server, manual, controller ingress, tunnel-reclaim) — the desktop extension
-gets none of its own, riding into the manual image, which publishes it. A ninth image
-beside them is no component at all: the stand-in `claude` the worker's suite drives,
-built for CI environments to mount. The environment-side images — the dev container and the
-toolchain sidecars — are the ones in [`../DockerImages`](../DockerImages). The chart
-that deploys the components, with each stage's config, lives in
-[`../KubeCoderDeploy`](../KubeCoderDeploy).
+One directory per deployable. The Python side is a single **uv** workspace; the worker is
+a standalone Go module and each extension its own Node project. Ten images build **here**,
+from this repo's own `Jenkinsfile`. Nine are what a deployment runs: the controller, the
+worker, the in-pod extension, the bot, the MCP adapter, the manual, the controller's
+ingress, tunnel-reclaim, and the Samba server of an environment's `/work` share. The
+desktop extension gets none of its own, riding into the manual image, which publishes it.
+The tenth is no component at all: the stand-in `claude` the worker's suite drives, built
+for CI environments to mount. The environment-side images — the dev container and the
+toolchain sidecars — are the operator's own. The chart that deploys the components, with
+each stage's config, lives in the **deploy repository**.
 
-The node is taint-dedicated, so **every controller and env pod must opt in** — the
-contract each one honours (the `homelab.local/performance=high` toleration and the
+A deployment can dedicate a node to KubeCoder with a taint, and then **every controller
+and env pod must opt in** — the contract each one honours (the taint's toleration and the
 storage-anchored placement) is in
-[`docs/platform/node-placement.md`](docs/platform/node-placement.md); the manifests
-that carry it are in the chart in [`../KubeCoderDeploy`](../KubeCoderDeploy).
+[`docs/platform/node-placement.md`](docs/platform/node-placement.md).
 
 ## Where to look
 
@@ -84,9 +84,8 @@ that carry it are in the chart in [`../KubeCoderDeploy`](../KubeCoderDeploy).
 - [`docs/api/`](docs/api/) — the two wire contracts (controller REST ①, worker REST ③) and the
   REST conventions they share.
 - [`manual/`](manual/) — the user-facing operator manual (served at `/help/`).
-- [`../KubeCoderSpecs/README.md`](../KubeCoderSpecs/README.md) — the slice index + folder layout.
-- [`../KubeCoderSpecs/slices/`](../KubeCoderSpecs/slices/) — per-slice requirements + acceptance.
-- [`../KubeCoderSpecs/decisions.md`](../KubeCoderSpecs/decisions.md) — the decision index.
+- The spec repository — its `README.md` is the slice index + folder layout, `slices/`
+  holds the per-slice requirements + acceptance, and `decisions.md` is the decision index.
 
 ## Workflow
 

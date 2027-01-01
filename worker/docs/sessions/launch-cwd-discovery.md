@@ -48,9 +48,9 @@ is skipped — never an error.
 
 The candidate is the **containing folder** (`path.Dir(f)`; a root-level `CLAUDE.md` ⇒ the repo root
 itself), rendered **`/work`-relative** via [`internal/workpath`](../cwd-resolution.md) (the shared
-D087 display rule, e.g. `/work/DesignAssistant/docs/CLAUDE.md` → `DesignAssistant/docs`). The result
-is ordered: each root's candidates in turn (the configured repo dirs in configured order, then the
-discovered repos in the name order above), and within a root in `git ls-files` order.
+D087 display rule, e.g. `/work/Widgets/docs/CLAUDE.md` → `Widgets/docs`). The result is ordered:
+each root's candidates in turn (the configured repo dirs in configured order, then the discovered
+repos in the name order above), and within a root in `git ls-files` order.
 
 A root that is **missing, not a git checkout, has no `HEAD`, or has no tracked `CLAUDE.md`**
 contributes nothing and MUST NOT error the whole scan — an env where nothing matches yields an empty

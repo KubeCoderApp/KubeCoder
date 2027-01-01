@@ -106,8 +106,8 @@ window is attached to; that row drops the attached transport's in-window arrow â
 what was attested, the rule having since widened to the transport's whole pair; a typed query in the
 create picker keeps the controller's ranking, so `alwaysShow` really bypasses the QuickPick filter;
 the in-window half of an open pair lands in this window and the new-window half in a new one; the
-session attach crosses the two extension hosts and attaches the tmux session; and HTTPS to
-`kubecoder.home` needs no certificate work.
+session attach crosses the two extension hosts and attaches the tmux session; and HTTPS to the
+deployed origin needs no certificate work.
 
 **Still unattested**: the timers view as the host draws it â€” its place between the environment view
 and capacity and the four row icons ([timers-view.md](timers-view.md)); that the help icon renders to the right of the `+` in the

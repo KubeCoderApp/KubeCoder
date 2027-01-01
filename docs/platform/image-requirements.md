@@ -32,11 +32,10 @@ The one image the agent itself runs in. Each requirement is unconditional unless
 | Toolchain sidecar whose catalog entry declares an `activationWrapper` | an executable at that `argv[0]`, which `exec "$@"`s the command it is prepended to. One that does not resolve is a **hard error** — the command never runs, and `skipParityChecks` does not mute it | `worker/internal/cexec/cexec.go`'s `interpretPreflight`, [cexec-tool-activation.md](../../worker/docs/cexec-tool-activation.md) |
 | `images.localHome` | `claude` reachable at `bin/claude` from the image root, which mounts at `$HOME/.local` (D075) | [home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md) |
 | `kaniko.image` | `/kaniko/executor` | [image-builder.md](image-builder.md) |
-| `samba.image` | an init script that reads the credential from the injected environment | `podcomposer.py`'s `PodComposer._samba_sidecar` |
 | The tunnel-reclaim sidecar | reads the shared tunnel login through the controller's PVC | [controller-pod-containers.md](controller-pod-containers.md) |
 
 **Any ImageVolume must be laid out so the image root is exactly what the mount path should contain**
-— `subPath` is silently ignored on this cluster ([cluster-quirks.md](cluster-quirks.md)), so
+— a cluster may silently ignore `subPath` on one ([cluster-quirks.md](cluster-quirks.md)), so
 narrowing is not available.
 
 **No image may depend on writing under `$HOME/.local`.** The local-home ImageVolume mounts there
@@ -46,11 +45,12 @@ read-only — in the dev container and in every parity tool sidecar alike, whate
 cache or state directory defaults into it needs that path redirected in the image: the write itself
 fails with `Read-only file system`, which surfaces as whatever that tool does with a denied write.
 
-The two ship images an env pod mounts are **KubeCoder's own**, not operator configuration: the
-worker image is `scratch` plus a static Go binary (`worker/Dockerfile`'s ship stage `FROM scratch`), and the vsix image holds
-`extension.vsix` alone. This repo builds a third that no environment mounts by default — a `scratch`
-image whose root satisfies the `images.localHome` row above with a stand-in `claude`, built for CI
-environments rather than for an operator's
-([worker/docs/claude-shim/image.md](../../worker/docs/claude-shim/image.md)). That row stays a
-requirement either way: what a `localHome` image contains is still outside what KubeCoder may assert
-(D217).
+The two ship images an env pod mounts and the image of its Samba sidecar are **KubeCoder's own**,
+not operator configuration: the worker image is `scratch` plus a static Go binary
+(`worker/Dockerfile`'s ship stage `FROM scratch`), the vsix image holds `extension.vsix` alone, and
+what the third holds is [samba-work-share.md](samba-work-share.md#image). This repo builds one more
+that no environment mounts by default — a `scratch` image whose root satisfies the
+`images.localHome` row above with a stand-in `claude`, built for CI environments rather than for an
+operator's ([worker/docs/claude-shim/image.md](../../worker/docs/claude-shim/image.md)). That row
+stays a requirement either way: what a `localHome` image contains is still outside what KubeCoder
+may assert (D217).

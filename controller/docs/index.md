@@ -295,11 +295,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   not do, the one place a catalog value is read, stamping ahead of the create, what the starting
   controller takes for a change, and what it cannot compare and leaves up.
 - [kubernetes/env-exposure.md](kubernetes/env-exposure.md) — how an environment is named and
-  exposed: the `exposure` block's DNS suffix and its two annotation-template maps with their homelab
-  defaults (D245), the load-time validation that refuses an out-of-bounds suffix, a malformed
-  annotation key or a template that does not render, why both Service kinds are re-stamped by
-  **merge** on every reconcile (D246), and why the read model's `dnsName` is derived and never read
-  back off a live object.
+  exposed: the `exposure` block's DNS suffix, which a deployment has to set, and its two
+  annotation-template maps, empty by default (D245), the load-time validation that refuses an
+  out-of-bounds suffix, a malformed annotation key or a template that does not render, why both
+  Service kinds are re-stamped by **merge** on every reconcile (D246), and why the read model's
+  `dnsName` is derived and never read back off a live object.
 - [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
   front Services (D086): the marker label, and why they are reconciled as a set, by bring-up alone.
 

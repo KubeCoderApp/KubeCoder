@@ -27,8 +27,8 @@ working in.
   among them.
 
 `architecture/kubecoder.yaml` is not a topic doc: it is the hand-authored architecture artifact
-(component identities, wire surfaces, dependency edges) that `Jenkinsfile.architecture` validates and
-archives for the homelab federation. Its `kubecoder-{controller,bot,mcp,manual}` and
+(component identities, wire surfaces, dependency edges) that `Jenkinsfile.architecture` validates
+and archives for whoever collects it. Its `kubecoder-{controller,bot,mcp,manual}` and
 `kube-coder-tunnel-reclaim` id hints are load-bearing.
 
 ## Wire contracts (`api/`)
@@ -71,14 +71,11 @@ point at — [operations/slice-test-plan.md](operations/slice-test-plan.md) and
 [operations/slice-doc-plan.md](operations/slice-doc-plan.md), which the run loop's test and doc
 phases execute.
 
-The rebuild that produced the current plugin was carried out in this repo and is recorded in
-`../KubeCoderSpecs/ai-workflow-redesign/`.
-
 KubeCoder-specific:
 
-- [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a tracker issue exceeds
-  its word limit, park the detail in a handover doc under `../KubeCoderSpecs/handovers/`; the
-  frontmatter format and the card pointer.
+- [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a tracker issue
+  exceeds its word limit, park the detail in a handover doc in the spec repository's `handovers/`;
+  the frontmatter format and the card pointer.
 
 Code and product conventions:
 
@@ -86,7 +83,7 @@ Code and product conventions:
   members, what sits outside it (the Go worker, the two VS Code extensions, the manual, `tools/`
   and the repo-root `assets/`),
   the root-only lint/test config — `ruff format` owning layout, gated beside `ruff check` (D240) —
-  and the nine images CI builds: eight deployables, two of which bake a subproject's packaged VSIX,
+  and the ten images CI builds: nine deployables, two of which bake a subproject's packaged VSIX,
   plus the `claude` shim that is not one.
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes with
   no external consumers: no compat shims, no API versioning, no tombstones; the three windows in
@@ -107,18 +104,18 @@ Code and product conventions:
   availability rule that follows, the `claude` shim as the external-binary case of it, and the
   standing exceptions, the `code` CLI behind the tunnel and the web editor among them.
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
-  (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, the
-  sentinel origin the image stamps per instance at container start (D261) and what that forbids a
-  page from naming, and the rule binding a user-visible change to its manual page.
+  (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, the two
+  placeholders each instance writes its own names over at container start (D261) and what that
+  forbids a page from naming, and the rule binding a user-visible change to its manual page.
 - [conventions/toolchain-scope.md](conventions/toolchain-scope.md) — what a toolchain image contains
-  and which caches it declares belong to DockerImages and KubeCoderDeploy (D217): the two surfaces
-  the rule binds, why a command example counts as an assertion, and where it stops.
+  and which caches it declares belong to the repositories that build and declare it (D217): the two
+  surfaces the rule binds, why a command example counts as an assertion, and where it stops.
 
 ## Platform & deployment (`platform/`)
 
-- [platform/node-placement.md](platform/node-placement.md) — the `srvk8s4` dedicated-node taint
-  (D044), who tolerates what, and why placement anchors on the ZFS PV rather than a `nodeSelector`
-  (D039/D050). The taint contract every controller and env pod must honour.
+- [platform/node-placement.md](platform/node-placement.md) — a node dedicated to KubeCoder by a
+  taint (D044), who tolerates what, and why placement anchors on the share's PV rather than a
+  `nodeSelector` (D039/D050). The taint contract every controller and env pod must honour.
 - [platform/controller-ingress.md](platform/controller-ingress.md) — the pod's one nginx front door on
   8090 (D159): the five locations, the `/help` and `/desktop` prefixes preserved rather than
   stripped, the timeout ladder that keeps long `kc project` commands and held `wait` calls alive,
@@ -127,9 +124,9 @@ Code and product conventions:
   containers in the controller pod, which three sit on the Service path, the loopback-only
   tunnel-reclaim actuator, and the pod's own volume set (the `/zfs` share, the config ConfigMap, the
   CA root a configured `stepCa` requires, the memory-backed `/run/kubecoder` scratch).
-- [platform/shared-home.md](platform/shared-home.md) — one durable ZFS home for every env pod (D061),
-  the per-project pool layout (D122), the three home tiers with what falls through to shared, and the
-  one Claude sign-in every environment shares.
+- [platform/shared-home.md](platform/shared-home.md) — one durable home for every env pod (D061),
+  the per-project layout of the share (D122), the three home tiers with what falls through to
+  shared, and the one Claude sign-in every environment shares.
 - [platform/operator-skills.md](platform/operator-skills.md) — Agent Skills arrive as operator content
   in the shared `~/.claude` tier (D162); KubeCoder ships no delivery seam, and that is the design.
 - [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — who inside an env pod is trusted
@@ -137,9 +134,10 @@ Code and product conventions:
   namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, who
   reaches the web editor with and without its token (D310), the three accepted residuals, and where a sandboxed headless session's box sits against them, with its
   known ways out.
-- [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba sidecar
-  exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), and the
-  root + shared-PID exposure the LAN-narrow mitigates.
+- [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba
+  sidecar exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), the
+  root + shared-PID exposure the LAN-narrow mitigates, and what the chart leans on in its image,
+  which this repository builds.
 - [platform/ssh-transport.md](platform/ssh-transport.md) — the in-pod sshd as a whole: the
   one deployment-wide switch, port 22 on the env's own Service and the port-less-env consequence it
   shares with samba, what an SSH login is — the env's own user — with the three things that bound
@@ -154,14 +152,13 @@ Code and product conventions:
   both launchers pass and the two ways a headless session gives it up, why the bearer rather than the route is what an ungranted env lacks, and the
   drive contract a granted pod holds: the waits and their two levels, the registration's 65-minute
   call timeout, when a long call is handed back and when it is not, and the restart recipe.
-- [platform/cluster-quirks.md](platform/cluster-quirks.md) — prd-cluster facts that constrain pod
-  and manifest authoring: ImageVolume `subPath` is silently ignored, a mount nests inside an
-  ImageVolume only where the mountpoint already exists, and `registry:5000` holds only the operator's
-  own images.
+- [platform/cluster-quirks.md](platform/cluster-quirks.md) — cluster behaviour that constrains pod
+  composition and image layout: an ImageVolume's `subPath` can be silently ignored, and a mount
+  nests inside an ImageVolume only where the mountpoint already exists.
 - [platform/dependencies.md](platform/dependencies.md) — the runtime dependency inventory scored
-  against a single-node k3s deployment: the Required / Optional / Pluggable categories and the
-  homelab-bound flag, then the cluster, storage, exposure, secrets and external-service tables, the
-  undecided DNS question, and what is explicitly not a dependency.
+  against a single-node k3s deployment: the Required / Optional / Pluggable categories, then the
+  cluster, storage, exposure, secrets and external-service tables, the undecided DNS question, and
+  what is explicitly not a dependency.
 - [platform/storage-requirements.md](platform/storage-requirements.md) — the G1–G11 filesystem
   guarantees the share and the shared home rely on, what the product never uses (locks, xattrs,
   hardlinks, free-space checks), the single-node coupling, and the three hazards on the
@@ -174,8 +171,8 @@ Code and product conventions:
 
 ## Operations (`operations/`)
 
-- [operations/ci-gates.md](operations/ci-gates.md) — the gates `Build-Main` runs before it builds any
-  image, plus the two that ride inside the image builds.
+- [operations/ci-gates.md](operations/ci-gates.md) — the gates `Build-Main` runs before it builds
+  any image, plus those that ride inside the image builds.
 - [operations/slice-test-plan.md](operations/slice-test-plan.md) — the run loop's test phase: the
   driver-held devlock (D179), the push-and-validate steps on dev, and the generation bar findings
   route through.
@@ -184,7 +181,7 @@ Code and product conventions:
   them, the gates, and the second dev roll.
 - [operations/pipeline-dependencies.md](operations/pipeline-dependencies.md) — what building,
   deploying and testing need, kept apart from runtime: the Jenkins chain and its out-of-repo shared
-  library, the promotion and Argo CD's sync, the pinned toolchains, what each of the six test
+  library, what the deploy repository has to hold, the pinned toolchains, what each of the six test
   suites needs (no cluster, no network), and the one non-isolated step.
 - [operations/k3s-deployment.md](operations/k3s-deployment.md) — the setup guide for a fresh
   single-node k3s VM, written as the target shape with every not-yet-built piece marked inline as a

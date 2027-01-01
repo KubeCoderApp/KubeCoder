@@ -11,9 +11,10 @@ kinds is [imperative-client.md](imperative-client.md).
 
 ## The suffix is configured, the names are derived
 
-`exposure.dnsSuffix` (default `home`) is authored **without** the joining dot — `naming` supplies
-it. Two derivations join it, and both take it as a keyword-only argument, so no site can mint a
-host without saying where the suffix came from:
+`exposure.dnsSuffix` is required, and a configuration without it refuses the controller's start,
+naming the key. It is authored **without** the joining dot — `naming` supplies it. Two derivations
+join it, and both take it as a keyword-only argument, so no site can mint a host without saying
+where the suffix came from:
 
 - `naming.dns_name` → `<env-id>.<dnsSuffix>`, the environment's own host;
 - `naming.offload_host` → `<port-name>.<env-id>.<dnsSuffix>`, an offloaded port's edge host.
@@ -46,11 +47,12 @@ Both are `annotation-key: value-template` maps, and each is stamped on exactly o
 `{host}` is that Service's own host from above; `{port}` is the offloaded port number and exists
 only on a front Service, which is the one Service whose annotations name a port at all.
 
-**The defaults are the homelab's own vocabulary**, so a config that omits `exposure` entirely stamps
-what the homelab's DNS controller and nginx edge read today: `dns.webathome.org/hostname: {host}` on
-the env Service, and `nginx.webathome.org/server-name: {host}` plus `enable-ssl: yes` and
-`target-port: {port}` on a front Service. There is deliberately no `is-public` among them — the
-absent flag is what keeps an offloaded port intranet-only, on step-ca.
+**Both default to empty**, and a map that is absent or empty stamps nothing of the controller's own
+on that kind. Nothing then publishes the environment's name or terminates TLS for an offloaded port,
+unless the deployment sees to it some other way: no default could do it, since every key belongs to
+the provider that reads it. With a DNS controller that reads `dns.example.com/hostname`, the env
+Service's map holds `dns.example.com/hostname: "{host}"`, and an edge that reads annotations gets
+its server name and its `{port}` from the front Service's map the same way.
 
 **Which provider publishes an environment is the deployment's choice, not the controller's.**
 Pointing an install at external-dns, at a different edge, or at neither is a config change and never
@@ -66,8 +68,7 @@ environment exposes and has no single one to substitute. Rendering rather than p
 placeholders out is what catches the shapes a parse reads as well-formed:
 `Formatter().parse` reports a replacement field nested in a format spec as part of the spec, so it
 sees `{host:{port}}` as naming `host` alone. A mis-authored template or key therefore costs one
-deploy rather than every composition from then on. An empty map is legal and means the controller
-stamps nothing of its own on that kind.
+deploy rather than every composition from then on.
 
 ## Stamped by merge, on every reconcile
 
@@ -75,11 +76,12 @@ Both kinds go through one helper, `_merge_service_annotations`. A Service that d
 created carrying the rendered map; one that already exists has the rendered map **merged into** the
 annotations the live object carries.
 
-Merge rather than replace (D246), because the controller does not own the whole annotation map:
-MetalLB stamps `metallb.io/ip-allocated-from-pool` on every env LoadBalancer Service, beside the
-controller's own keys, and a replace would strip it on the next reconcile. The cost of that choice is stated
-rather than worked around — **a key the deployment stops configuring is not removed from Services
-that already carry it**, so retiring one is an edit on the live objects.
+Merge rather than replace (D246), because the controller does not own the whole annotation map: a
+load balancer adds its own, as MetalLB stamps `metallb.io/ip-allocated-from-pool` on every env
+LoadBalancer Service, beside the controller's own keys, and a replace would strip it on the next
+reconcile. The cost of that choice is stated rather than worked around — **a key the deployment
+stops configuring is not removed from Services that already carry it**, so retiring one is an edit
+on the live objects.
 
 Re-stamping on every reconcile is what lets a changed suffix or template reach an environment
 that already exists. Its next bring-up — a [restart](../lifecycle/restart.md), a Stop then a Start, or

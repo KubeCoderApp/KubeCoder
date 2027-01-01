@@ -110,9 +110,9 @@ such key.
 `_affinity` renders `placement.nodeAffinity` into a required node-affinity term set and
 `_tolerations` renders `placement.tolerations` verbatim, both straight from `controllerConfig`, so
 repointing the labels repoints placement with no code change. The design those values encode — the
-ZFS PV storage anchor and the `homelab.local/performance=high` toleration the dedicated node
-requires — is [node-placement.md](../../../docs/platform/node-placement.md) (D050). Env pods mount
-hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that places them.
+storage anchor and the toleration a dedicated node requires — is
+[node-placement.md](../../../docs/platform/node-placement.md) (D050). Env pods mount hostPath
+subdirectories rather than a PVC, so the stamp is the *only* thing that places them.
 
 ## Pod-level fields
 
@@ -206,17 +206,17 @@ if enough envs run near their limits at once — is weighed in
 
 An env pod runs images of two classes, and they move differently.
 
-- **KubeCoder, the app** — the eight Build-Main images (controller, bot, mcp, ingress, manual,
-  tunnel-reclaim, worker, vsix), the chart and the stage config. It changes on prd only through
-  `KubeCoder/Promote-PRD` (D178). **The worker and vsix image volumes are its special case**: app
-  images mounted into an environment. They are composed at their Build-Main pins as written, never
-  resolved to a digest, and move only with a Build-Main or a promotion
+- **KubeCoder, the app** — the nine images Build-Main pins (controller, bot, mcp, ingress, manual,
+  tunnel-reclaim, worker, vsix, samba), the chart and the stage config. It changes on production
+  only through a promotion (D178). **The worker and vsix image volumes and the Samba sidecar are its
+  special case**: app images inside an environment. They are composed at their Build-Main pins as
+  written, never resolved to a digest, and move only with a Build-Main or a promotion
   ([worker-delivery.md](worker-delivery.md)).
 - **The environment facility** — what an environment is built from: the profile's dev image (the dev
-  container and the two inits that run it), the selected services and toolchains, samba, the
-  image builder and the local-home volume. `PodComposer.facility_images` is that set for one
-  manifest. It is volatile by design: a new build reaches both stages at the next environment start,
-  with no promotion, no commit to KubeCoderDeploy and no restart of a running environment.
+  container and the two inits that run it), the selected services and toolchains, the image builder
+  and the local-home volume. `PodComposer.facility_images` is that set for one manifest. It is
+  volatile by design: a new build reaches every stage at the next environment start, with no
+  promotion, no change to the deploy repository and no restart of a running environment.
 
 **The controller forces no pull policy.** A catalog entry's declared `imagePullPolicy` reaches its
 container unchanged, and the two inits that run the dev image take the profile `mainContainer`'s
@@ -228,17 +228,17 @@ policy the controller writes is the fallback's `Always`, below.
 **Resolution.** The `digestRegistries` config key names the registries to resolve on: each entry's
 `host` is a bare `host[:port]` compared verbatim with a reference's part before the first `/`, and
 `plainHttp` sends the lookup to `http://`. The default is empty, which resolves nothing and composes
-every reference as written; KubeCoderDeploy's chart names the registry on both stages, and
-controller code names none. Before a bring-up composes, `ImageDigestResolver.resolve` asks each
-facility reference on a configured registry for its tag's digest — a `HEAD` on
-`/v2/<repository>/manifests/<tag>` admitting the OCI and Docker v2 manifest and index types, with
-only a `sha256` `Docker-Content-Digest` accepted — and the pod is composed with the tagless
-`<repository>@<digest>`, which a node already holding it does not pull. The dev container and the
-two inits that run its image share one answer, and composition itself does no network I/O. The lookups run in
-sequence under one 5 s budget per bring-up (`LOOKUP_BUDGET_SECONDS`); a reference reached after it
-is spent is not asked. A bring-up that falls back to the recovery floor asks only for references it
-has not resolved yet, and the restart-validation candidate resolves nothing. Upstream registries are
-never contacted, and author-supplied inline tool images are composed as their author wrote them. A
+every reference as written; which registry to ask is the deployment's to say, and controller code
+names none. Before a bring-up composes, `ImageDigestResolver.resolve` asks each facility reference
+on a configured registry for its tag's digest — a `HEAD` on `/v2/<repository>/manifests/<tag>`
+admitting the OCI and Docker v2 manifest and index types, with only a `sha256`
+`Docker-Content-Digest` accepted — and the pod is composed with the tagless `<repository>@<digest>`,
+which a node already holding it does not pull. The dev container and the two inits that run its
+image share one answer, and composition itself does no network I/O. The lookups run in sequence
+under one 5 s budget per bring-up (`LOOKUP_BUDGET_SECONDS`); a reference reached after it is spent
+is not asked. A bring-up that falls back to the recovery floor asks only for references it has not
+resolved yet, and the restart-validation candidate resolves nothing. Upstream registries are never
+contacted, and author-supplied inline tool images are composed as their author wrote them. A
 declared policy is kept on a digest-composed container, so a catalog entry on a configured registry
 declares none: `Always` there sends every start back to the registry.
 
@@ -275,7 +275,7 @@ D119/D120: `@sha256` references, and D120's control-plane→registry lookup. It 
 deploy-time design in four ways: it resolves at environment start, not at deploy; it falls back to
 the recorded digest and then to the tag, never refusing; it covers only the configured registries;
 and it applies to the environment facility alone. The reason is the facility's: an operator's new
-dev image or toolchain should reach prd at once, which a version pin promoted with the chart cannot
-do. Keeping digests out of the controller config also spares each build the upgrade roll a config
-change triggers ([upgrade-roll.md](../lifecycle/upgrade-roll.md)). What this leaves of D136's
+dev image or toolchain should reach production at once, which a version pin promoted with the chart
+cannot do. Keeping digests out of the controller config also spares each build the upgrade roll a
+config change triggers ([upgrade-roll.md](../lifecycle/upgrade-roll.md)). What this leaves of D136's
 version-pinning mitigation is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md).

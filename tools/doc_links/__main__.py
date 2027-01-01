@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Dead-link gate for the design docs: every relative `.md` link in a Markdown file outside
 `manual/` must name a file that exists, and its `#anchor` a heading or an `<a id>` / `<a name>` in
-that file. The manual has its own gate, `mkdocs build --strict`.
+that file, and no relative link, whatever it names, may leave the repository. The manual has its
+own gate, `mkdocs build --strict`.
 
 Anchors are GitHub's heading slugs, so a link that resolves here resolves on GitHub too. Code is not
 prose: fenced and indented code blocks and inline code spans are skipped, both for the links they
-would carry and for the headings they would declare. A link whose target leaves the repository is
-not checked — the sibling specs checkout those point into is absent from CI and from a fresh clone.
+would carry and for the headings they would declare. A link that leaves the repository is dead even
+where its target lies in a checkout beside this one: a reader who has this repository alone can't
+open it. Such a page names the other repository's file in code marks instead.
 
 The files are git's: tracked plus untracked-but-not-ignored, so a doc written and not yet staged is
 checked too.
@@ -131,8 +133,8 @@ def anchors(text: str) -> set[str]:
 
 
 def check(root: Path, files: list[str]) -> tuple[int, list[DeadLink]]:
-    """Check every relative `.md` link in `files` (paths relative to `root`): the number of links
-    checked, and the dead ones."""
+    """Check every relative link in `files` (paths relative to `root`) that names a `.md` file or
+    leaves `root`: the number of links checked, and the dead ones."""
     root = root.resolve()
     targets: dict[Path, set[str]] = {}
     checked = 0
@@ -146,13 +148,15 @@ def check(root: Path, files: list[str]) -> tuple[int, list[DeadLink]]:
                 continue
             path, _, fragment = destination.partition("#")
             path = unquote(path.split("?", 1)[0])
-            if path and not path.endswith(".md"):
-                continue
             target = (source.parent / path).resolve() if path else source
-            if not target.is_relative_to(root):
+            leaves = not target.is_relative_to(root)
+            if path and not path.endswith(".md") and not leaves:
                 continue
             checked += 1
             line = text.count("\n", 0, link.start()) + 1
+            if leaves:
+                dead.append(DeadLink(name, line, destination, "leaves the repository"))
+                continue
             if not target.is_file():
                 dead.append(DeadLink(name, line, destination, "no such file"))
                 continue
@@ -191,9 +195,9 @@ def main() -> int:
     for link in dead:
         print(link)
     if dead:
-        print(f"{len(dead)} dead of {checked} relative .md links in {len(files)} files")
+        print(f"{len(dead)} dead of {checked} relative links checked in {len(files)} files")
         return 1
-    print(f"All {checked} relative .md links in {len(files)} files resolve")
+    print(f"All {checked} relative links checked in {len(files)} files resolve")
     return 0
 
 

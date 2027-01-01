@@ -11,17 +11,16 @@ display. The worker owns what it resolves to; no consumer re-derives it or appli
 
 The derivation (`TranscriptTitler`, `internal/session/title.go`) is a port of **Claude Code
 v2.1.220's own resume-list title algorithm** — the record fold, the prompt normalizer and the
-precedence chain (`P4l`), extracted verbatim in
-`KubeCoderSpecs/slices/126_session_title_identification/claude_resume_algorithm.md`: same fold, same
-precedence, same normalizer regexes as the `/resume` list's own entry builder. The rendered labels
-are not guaranteed identical, though, and the read window is not the only reason. Go's string and
-regexp semantics are not JS's, so the normalizer itself can disagree with the source on exotic
-whitespace and line terminators. Claude's direct-from-disk resume path (`opr`) applies that
-precedence to a 64 KB head plus a 64 KB tail, where this reads the whole file, so on a transcript
-over 128 KB whose only title record sits in the middle Claude's scan misses the record this
-derivation finds; `opr` also extracts by string-scanning those blobs for literal `"aiTitle":"`-style
-substrings, where this derivation folds parsed JSON records, so a transcript under 128 KB can
-diverge too.
+precedence chain (`P4l`, a function's name in Claude Code's own minified bundle, as `opr` below is):
+same fold, same precedence, same normalizer regexes as the `/resume` list's own entry builder. The
+rendered labels are not guaranteed identical, though, and the read window is not the only reason.
+Go's string and regexp semantics are not JS's, so the normalizer itself can disagree with the source
+on exotic whitespace and line terminators. Claude's direct-from-disk resume path (`opr`) applies
+that precedence to a 64 KB head plus a 64 KB tail, where this reads the whole file, so on a
+transcript over 128 KB whose only title record sits in the middle Claude's scan misses the record
+this derivation finds; `opr` also extracts by string-scanning those blobs for literal
+`"aiTitle":"`-style substrings, where this derivation folds parsed JSON records, so a transcript
+under 128 KB can diverge too.
 
 In file order, every record contributes to a fold; the chain then resolves `customTitle` → `aiTitle`
 → `lastPrompt` → the record-level `summary` field → the first normalized prompt (with a

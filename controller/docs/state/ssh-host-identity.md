@@ -1,11 +1,11 @@
 # SSH host identity (D218)
 
 Each env's sshd presents a host key the **controller** owns end to end: it generates the key, keeps
-it on the share, signs it against the homelab step-ca, and pushes key + certificate to the worker
-over surface ③. Nothing CA-related reaches the pod — no `step`, no provisioner token, no CA url and
-no root certificate — so the env pod's blast radius stays what it was. `ssh_identity.py` is the
-whole path; the daemon it renders the material for is
-[the worker's sshd capability](../../../worker/docs/capabilities/sshd.md).
+it on the share, signs it against the deployment's step-ca, and pushes key + certificate to the
+worker over surface ③. Nothing CA-related reaches the pod — no `step`, no provisioner token, no CA
+url and no root certificate — so the env pod's blast radius stays what it was. `ssh_identity.py` is
+the whole path; the daemon it renders the material for is [the worker's sshd
+capability](../../../worker/docs/capabilities/sshd.md).
 
 **D218 — the controller owns each env's SSH host identity.** The alternative was
 split issuance: hand the pod a one-time provisioner token and let it call the CA itself. That puts a
@@ -65,9 +65,9 @@ injectable could not be unit-tested here at all.
   the env-id joined to the deployment's DNS suffix
   ([env-exposure.md](../kubernetes/env-exposure.md)) — and its bare id as principals, and its key id
   is that DNS name.
-- **This client's only call is SSH host-certificate signing, never an X.509 leaf.** The deployed
-  step-ca loads no per-provisioner policy from its file-based `ca.json`, so that scope is a property
-  of this code or of nothing.
+- **This client's only call is SSH host-certificate signing, never an X.509 leaf.** A step-ca
+  configured by a file-based `ca.json` loads no per-provisioner policy from it, so that scope is a
+  property of this code or of nothing.
 
 No `stepCa` block configured is a supported mode, not a degradation: `build_step_ca_client` returns
 `None`, the env gets a bare host key, and clients TOFU once per env.

@@ -2,9 +2,9 @@
 
 There is no gallery behind any of this. VS Code's private marketplace is
 GitHub-Enterprise-only and stock VS Code honours no user-configured gallery, so distribution is
-**two static files and a built-in install command**: the deployment's own origin serves the VSIX
-and a version manifest beside the manual, the first install is a manual one, and the extension
-keeps itself current from there.
+**two static files and a built-in install command**: each KubeCoder serves the VSIX and a version
+manifest beside the manual, on its own origin, the first install is a manual one, and the extension
+keeps itself current from the KubeCoder it came from.
 
 ## What CI publishes, and where
 
@@ -31,23 +31,43 @@ no copy of its public prefix and the whole thing relocates by changing one ingre
 
 The **manual sidecar serves them**, next to the site, on a path of its own:
 
-- `manual/Dockerfile` copies `vscode-desktop/build/` into that image's nginx root as `desktop/`;
+- `manual/Dockerfile` copies `vscode-desktop/build/` into that image, outside its nginx root, since
+  both addresses in the package are still the example's;
+- at container start `manual/docker-entrypoint.d/50-publish-desktop-extension.sh` writes the package
+  that is served, and its manifest, below `/desktop/`
+  ([below](#the-extension-starts-out-at-the-kubecoder-it-was-downloaded-from));
 - the controller pod's ingress routes `/desktop/` to the **same** sidecar `/help/` goes to, prefix
   unstripped ([controller-ingress.md](../../docs/platform/controller-ingress.md));
 - so the published URLs are the serving instance's own origin plus `/desktop/latest.json` and
   `/desktop/kubecoder-desktop.vsix`, each stage publishing the build its own `-manual` tag carries.
 
-No new image and no chart change: both images are already built by this repo's CI and already
-retagged for prd. **CI must package before it builds the manual image** — that image fails at the
-`COPY` with no staged directory, and a persistent workspace would otherwise publish the previous
-build's artifacts rather than failing.
+This takes no image and no chart object of its own: the manual image and the ingress's carry it, and
+this repo's CI and a promotion move both already. **CI must package before it builds the manual
+image** — that image fails at the `COPY` with no staged directory, and a persistent workspace would
+otherwise publish the previous build's artifacts rather than failing.
 
-`test/publish.test.ts` holds the four files to one layout, deriving every name from the packaging
-script's own constants block rather than writing them out twice: the ingress upstream from
-`/help/`'s, the nginx root from the site copy, and the update setting's default from the controller
-URL's default plus that prefix. The same file holds `HELP_PATH` — the prefix the help verb composes
-onto the controller origin ([row-actions.md](row-actions.md)) — against the ingress, so moving the
-manual off that prefix reds here rather than shipping a button onto a 404.
+`test/publish.test.ts` holds all of these files to one layout, deriving every name from the
+packaging script's own constants block rather than writing them out twice: the ingress upstream from
+`/help/`'s, the served directory from the site copy, and the update setting's default from the
+controller URL's default plus that prefix. It also runs the publishing script over a package of its
+own. The same file holds `HELP_PATH` — the prefix the help verb composes onto the controller origin
+([row-actions.md](row-actions.md)) — against the ingress, so moving the manual off that prefix reds
+here rather than shipping a button onto a 404.
+
+## The extension starts out at the KubeCoder it was downloaded from
+
+`kubecoderDesktop.controllerUrl` and `kubecoderDesktop.updateManifestUrl` both default to
+`https://kubecoder.example.com` in the source. `publish_desktop_extension.py`, which the start-up
+script runs, writes the serving instance's `KUBECODER_EXTERNAL_BASE_URL` into the two defaults of
+the package's own `package.json`; every other byte stays what the build made. So a package
+downloaded from one instance drives that one and takes its updates there, and a window pointed at
+another instance needs both settings moved together.
+
+**An instance without an address offers nothing**, and neither does one that fails to write it:
+`/desktop/` is then empty. An installed extension takes any newer version it is offered, and one
+that then asks the example address for its updates would never find its way back, whereas a check
+that finds nothing tries again later. The script never fails the container's start over this,
+because without the `manual` container the controller's pod takes no traffic.
 
 ## Self-update
 
@@ -56,8 +76,8 @@ window current: on activation and every 4 h after, read the manifest, compare, a
 published version is newer, download the VSIX, install it with
 `workbench.extensions.installExtension`, and offer a reload.
 
-The manifest URL is the `kubecoderDesktop.updateManifestUrl` setting, defaulting to the published
-one. **Emptying it is what turns the check off**; there is no second flag.
+The manifest URL is the `kubecoderDesktop.updateManifestUrl` setting. **Emptying it is what turns
+the check off**; there is no second flag.
 
 **Nothing asks and nothing reports (D239).** What the workbench does once per installation runs in
 here instead, once per extension host, and it does what the workbench would: it installs what it
@@ -102,8 +122,3 @@ into it at once is the steady state rather than a race, so three things hold the
 **No certificate handling of any kind is shipped.** The extension host trusts the OS certificate
 store, which already holds the root the machine's browsers trust. That assumption is carried, not
 verified — nothing in this project has been run against the deployed HTTPS origin.
-
-## The prd/dev split
-
-The update manifest URL is an ordinary setting, and its default names the production origin. A
-window pointed at the dev instance needs both this setting and the controller URL moved together.

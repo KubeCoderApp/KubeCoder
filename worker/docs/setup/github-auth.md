@@ -5,7 +5,7 @@ The first gating setup step wires git so the in-pod Claude can use the operator'
 token.
 
 - **Always:** set `safe.directory=*` and the git identity (`user.name` / `user.email`, defaulting to
-  `KubeCoder` / `kubecoder@homelab.local`, overridable via `GIT_USER_NAME` / `GIT_USER_EMAIL`). `HOME`
+  `KubeCoder` / `kubecoder@example.com`, overridable via `GIT_USER_NAME` / `GIT_USER_EMAIL`). `HOME`
   is overridden to the env's home so `git config --global` and the credential store land there.
 - **Always, best-effort:** keep `__pycache__/` in git's default global excludes file,
   `~/.config/git/ignore`, so the bytecode cache a Python gate run leaves in a checkout does not

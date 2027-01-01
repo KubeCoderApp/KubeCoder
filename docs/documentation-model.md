@@ -42,8 +42,11 @@ are identical everywhere; only the *content* differs. There is no rigid per-docu
   checkable. Don't document aspirational or invented conventions. Cite code by **symbol** —
   `server.py`'s `select_north_gate` — never by line number: a line range goes stale on any insertion
   above it and keeps resolving, to the wrong code, so nothing reads as broken.
-- **Links must resolve.** `kc project lint --project root` (`tools/doc_links`) fails on a dead
-  relative `.md` link or `#anchor` in any Markdown file outside `manual/`.
+- **Links must resolve, and stay inside this repository.** `kc project lint --project root`
+  (`tools/doc_links`) fails on a dead relative `.md` link or `#anchor` in any Markdown file outside
+  `manual/`, and on any relative link that leaves the repository: a reader who has only this one
+  can't open it. Name such a file in code marks, as a path in the spec repository or the deploy
+  repository.
 
 Scope rule: design belongs to the subproject it describes. Design that spans subprojects, or
 describes the system as a whole (the components, the wire surfaces, shared conventions, the
@@ -68,7 +71,8 @@ the unit a slice writer cites. The *content* behind an id lives in the docs:
 
 - The **rationale** for a decision lives in the relevant topic doc, as part of the design it shaped.
   For a decision about one deployment, that doc is in the deploy repository.
-- `../KubeCoderSpecs/decisions.md` is the **decision index** — a thin table, nothing more:
+- `decisions.md` in the spec repository is the **decision index** — a thin table, nothing more. A
+  page here cites a decision by its number alone.
 
   | ID   | Decision                                | Where                                       |
   | ---- | --------------------------------------- | ------------------------------------------- |

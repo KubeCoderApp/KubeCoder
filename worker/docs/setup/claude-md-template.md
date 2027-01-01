@@ -88,7 +88,7 @@ Four `render_test.go` assertions hold that where the goldens cannot, `-update` b
 return:
 
 - `TestKubeconfigSectionAssertsNoClusterOfItsOwn` renders a synthetic single entry and fails on
-  `dev`, `prd`, `development`, `elevated`, `read-only`, `cluster` or either homelab write-file name
+  `dev`, `prd`, `development`, `elevated`, `read-only`, `cluster` or a write kubeconfig's file name
   appearing in the section.
 - `TestKubeconfigDefaultOnlyWhereDeclared` covers both branches of the mechanism prose: the default
   sentence renders where an entry named `config` was declared, and a deployment declaring `alpha` and
@@ -205,18 +205,17 @@ departure from the D147 split rather than drift back into it.
 ## Goldens
 
 `TestGoldenByteEqual` pins the render byte-for-byte over two axes. `GithubLevel` gives
-`testdata/claude_md_{rw,none}.golden`, both carrying the homelab deployment's three projected
-entries; the kubeconfig conditional gives `testdata/claude_md_nokube.golden`, the zero-entry render.
-The third is a case of its own rather than a variant of the populated pair, because it is the only
-golden in which the mechanism prose is absent along with the file list. The autostart and fleet-access dimensions are
-covered by `Contains`-style assertions instead — autostart because enumerating it would only produce
-byte-identical golden pairs whose names assert a distinction the render does not make, fleet access
-because what matters is the section's presence under the flag and its complete absence without it,
-which a pair of goldens states less directly than the assertion does. The manual
-pointer is not an axis either: all three goldens carry a stamped address, and the unstamped
-render — an absence a golden cannot express — is byte-checked in
-`TestManualPointerReplacesSkillPointer`, which also holds that no render in the matrix names an
-operator skill.
+`testdata/claude_md_{rw,none}.golden`, both carrying a deployment's three projected entries; the
+kubeconfig conditional gives `testdata/claude_md_nokube.golden`, the zero-entry render. The third is
+a case of its own rather than a variant of the populated pair, because it is the only golden in
+which the mechanism prose is absent along with the file list. The autostart and fleet-access
+dimensions are covered by `Contains`-style assertions instead — autostart because enumerating it
+would only produce byte-identical golden pairs whose names assert a distinction the render does not
+make, fleet access because what matters is the section's presence under the flag and its complete
+absence without it, which a pair of goldens states less directly than the assertion does. The manual
+pointer is not an axis either: all three goldens carry a stamped address, and the unstamped render —
+an absence a golden cannot express — is byte-checked in `TestManualPointerReplacesSkillPointer`,
+which also holds that no render in the matrix names an operator skill.
 
 Edit the template, then refresh the captured output with `go test ./internal/claudemd -update`. Never
 hand-edit a golden.

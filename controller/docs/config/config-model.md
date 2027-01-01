@@ -58,9 +58,8 @@ not run.
 
 Two consequences follow for a new key, and they are different claims. The narrow one is mechanical:
 a key the chart does not render **at all** is *forced* to be optional-with-default — `timezone`
-and the `exposure` block are two — because no chart tail could ever supply it, so a required one
-could never boot.
-The wider one is the standing rule for a key the chart *does* render but whose chart tail is
+and `codeTunnel` are two — because no chart tail could ever supply it, so a required one could never
+boot. The wider one is the standing rule for a key the chart *does* render but whose chart tail is
 operator-gated (**D191**): **declare it optional-with-default.** A default is not a safety guarantee
 on its own — `extra="forbid"` rejects an unknown key *before* any default is consulted, so a default
 answers only the missing-key direction — but a default plus a direction-dependent deploy ordering is
@@ -161,15 +160,15 @@ extractor serves every guarded container, and skipped when the block is absent.
 switch** — its own `enabled: bool = False` is, so the field is `Field(default_factory=SshdConfig)`
 and never `None`.
 That shape is D191's, not samba's: the key ships one release ahead of the chart values that set it,
-so prd genuinely runs on the default in between and the default has to be a working resting value,
-not a placeholder. Every reader gets an `SshdConfig` and none writes a presence check.
+so a deployment genuinely runs on the default in between and the default has to be a working resting
+value, not a placeholder. Every reader gets an `SshdConfig` and none writes a presence check.
 
 Three keys. `enabled` composes the transport into **every** env pod or none — deployment-wide, no
 per-env override and no start/stop ([pod-composition.md](../kubernetes/pod-composition.md)).
 `authorizedKeys` is OpenSSH public-key lines passed to the worker verbatim, read once at env start,
 so an edited list takes effect on the next roll like every other value in this file. `stepCa`
 (`caUrl` + `provisioner`) is optional: with it the controller signs each env's host key against the
-homelab step-ca, without it sshd runs on a bare key and clients TOFU once per env
+deployment's step-ca, without it sshd runs on a bare key and clients TOFU once per env
 ([ssh-host-identity.md](../state/ssh-host-identity.md)).
 
 `stepCa` carries **no root PEM and no password**. Both reach the process from its pod
@@ -183,8 +182,8 @@ the controller can read — the startup guard below is where a block missing eit
 
 `codeTunnel: CodeTunnelConfig`, on `sshd`'s shape: its own `enabled: bool = False` is the switch,
 so the field is `Field(default_factory=CodeTunnelConfig)`, an absent block is exactly a disabled
-tunnel, and no reader writes a presence check. Not for D191's reason, though — no values file
-declares this key on either stage, so the default is what both deployments run on. It is the **only**
+tunnel, and no reader writes a presence check. Not for D191's reason, though — the default is no
+state in between but what a deployment that never writes this key runs on. It is the **only**
 place a tunnel is configured — a repo manifest cannot ask for one and neither can a profile.
 
 Two keys. `enabled` composes the worker input's `codeTunnel` block into **every** env pod or none
@@ -207,7 +206,7 @@ All three keys are chart-delivered and the controller adds none: `image`, a raw 
 `resources` dict guarded like samba's, and `executorFlags`. That last one is **required rather than
 default-empty** — an empty list is legal and means "no flags", but a chart that forgot the key must
 refuse startup rather than compose a builder whose executor cannot reach the registry, since the
-shipped list is where the homelab's registry policy lives. Keeping the flags here rather than in the
+list is where the deployment's registry policy lives. Keeping the flags here rather than in the
 worker is the point: changing one is a chart change, never a worker release.
 
 ## Startup guards
@@ -306,15 +305,15 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   compared verbatim with the part of an image reference before its first `/`, so a malformed one
   would match no reference and resolve nothing, silently
   ([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)).
-- **`exposure` is validated on the model itself** — `dnsSuffix` must be a lowercase dotted DNS name
-  carrying no leading or trailing dot, within RFC 1123's length bounds (≤63 per label, ≤253 whole);
-  each annotation map's keys must be Kubernetes qualified names; and each template must **render**
+- **`exposure` is validated on the model itself** — `dnsSuffix` must be there, and the refusal names
+  it where the block lacks it or is absent. It must be a lowercase dotted DNS name carrying no
+  leading or trailing dot, within RFC 1123's length bounds (≤63 per label, ≤253 whole); each
+  annotation map's keys must be Kubernetes qualified names; and each template must **render**
   against the placeholders its own map owns, trial-rendered at load rather than parsed. Rendering
   refuses an unknown placeholder and every other shape that cannot substitute, `{host:{port}}`
   included, which a parse reads as naming `host` alone. Any offence refuses startup rather than
   minting unreachable names, an annotation the API server rejects, or a failing substitution, for
-  every environment composed after it
-  ([env-exposure.md](../kubernetes/env-exposure.md)).
+  every environment composed after it ([env-exposure.md](../kubernetes/env-exposure.md)).
 - **Per-toolchain field validation** runs on the model itself ([catalogs.md](catalogs.md)).
 - **`sandboxAppArmorProfile`, when present, is not empty** — a field constraint on the model: the API
   server rejects a `Localhost` profile with an empty `localhostProfile`, so an empty name refuses the
