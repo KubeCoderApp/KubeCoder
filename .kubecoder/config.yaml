@@ -15,7 +15,7 @@
 ref: main
 
 repos:
-  # The source of truth: slices, the three wire contracts, and the decision index.
+  # The source of truth: slices and the decision index.
   # `shared: true` because several parallel sessions read and append to this one
   # working tree — a per-environment clone would fork it.
   - url: https://github.com/pvginkel/KubeCoderSpecs
