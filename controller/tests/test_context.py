@@ -14,7 +14,12 @@ from pathlib import Path
 import pytest
 
 from kubecoder_contracts import Manifest, UsageStaleReason
-from kubecoder_controller.config import CodeTunnelConfig, ControllerConfig, Settings
+from kubecoder_controller.config import (
+    CodeTunnelConfig,
+    ControllerConfig,
+    PlacementConfig,
+    Settings,
+)
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.podcomposer import PodComposer
@@ -234,6 +239,45 @@ def test_both_composition_roots_bind_the_settings_deployment_id(
 
     test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
     assert _stamp(test_root.env_service._composer) == settings.deployment_id
+
+
+def test_both_composition_roots_agree_on_the_node_of_an_empty_placement(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The gate admits on a node and the composer binds the pod to one, each off its own copy of the
+    # settings' node name. A root that hands the composer another string, or none, would admit on
+    # one node and land on another, or refuse every pod.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    settings = replace(settings, node_name="node-name-and-no-other-settings-field")
+    config = config.model_copy(update={"placement": PlacementConfig()})
+
+    def _bound_to(composer: PodComposer) -> list[str]:
+        pod = composer.compose(
+            ENV_ID,
+            "pvginkel/DesignAssistant",
+            Manifest.model_validate(SAMPLE_MANIFEST),
+            "tok",
+            f"{ENV_ID}.self-tok",
+            "checksum-key",
+            None,
+            catalog_names=composer.catalog_names(),
+        ).pod
+        required = pod["spec"]["affinity"]["nodeAffinity"][
+            "requiredDuringSchedulingIgnoredDuringExecution"
+        ]
+        [term] = required["nodeSelectorTerms"]
+        [match] = term["matchFields"]
+        return match["values"]
+
+    core = FakeCoreV1()
+    seed_secret_catalog(core, name=settings.catalog_secret_name)
+    production = build_context(settings, config, K8sClient(settings.namespace, core, None))
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    for context in (production, test_root):
+        assert _bound_to(context.env_service._composer) == [settings.node_name]
+        assert context.capacity.target_node() == settings.node_name
 
 
 def test_both_composition_roots_wire_the_quarantine_to_the_repair_publish(

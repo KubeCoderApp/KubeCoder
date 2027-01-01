@@ -41,6 +41,7 @@ from kubecoder_controller.client_enrollment import PendingEnrollments
 from kubecoder_controller.config import (
     ControllerConfig,
     DigestRegistryConfig,
+    PlacementConfig,
     SambaConfig,
     Settings,
 )
@@ -451,6 +452,40 @@ def test_capacity(client: TestClient) -> None:
     row = body["environments"][0]
     assert row["committedMemory"] == "8Gi"  # no pod → the profile limit as prospective size
     assert row["usedMemory"] is None
+
+
+def test_an_install_that_names_no_node_runs_environments_up_to_the_default_cap(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A one-node cluster nobody labelled or named: the pod is bound to the controller's own node,
+    # the next create is refused at the default cap, and the view names the same number.
+    node = SimpleNamespace(metadata=SimpleNamespace(name="srvk8s4", labels={}), status=None)
+    unnamed = {"placement": PlacementConfig(), "nodes": {}, "default_max_environments": 1}
+    built = build_controller_app(
+        metadata_store=metadata_store,
+        config=config.model_copy(update=unnamed),
+        settings=settings,
+        core_v1=FakeCoreV1(nodes=[node]),
+    )
+    client = TestClient(built.app)
+
+    assert (
+        client.post("/environments", headers=AUTH, json={"repo": "pvginkel/A"}).status_code == 202
+    )
+    [pod] = built.core.pods_named.values()
+    required = pod["spec"]["affinity"]["nodeAffinity"][
+        "requiredDuringSchedulingIgnoredDuringExecution"
+    ]
+    assert required["nodeSelectorTerms"] == [
+        {"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["srvk8s4"]}]}
+    ]
+
+    refused = client.post("/environments", headers=AUTH, json={"repo": "pvginkel/B"})
+    assert refused.status_code == 409
+    figures = ("node", "runningEnvironments", "maxEnvironments")
+    assert [refused.json()[key] for key in figures] == ["srvk8s4", 1, 1]
+    view = client.get("/capacity", headers=AUTH).json()
+    assert [view[key] for key in figures] == ["srvk8s4", 1, 1]
 
 
 def test_capacity_metrics_unavailable_still_answers_200(

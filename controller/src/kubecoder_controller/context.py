@@ -237,6 +237,7 @@ def build_context(
         SecretCatalog(k8s, settings.catalog_secret_name),
         settings.deployment_id,
         settings.fleet_adapter,
+        settings.node_name,
     )
     git = GitClient(settings.github_token, config.github.clone_host)
     # 105 — tunnel reservation reclaim: the pod-loopback sidecar actuator + the reclaim brain over

@@ -27,6 +27,7 @@ from kubecoder_controller.constants import (
     OVERFLOW_LEASE_ANNOTATION,
     env_labels,
 )
+from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.image_digests import PinnedImage
 from kubecoder_controller.layout import shared_repo_rel_path
@@ -662,6 +663,82 @@ def test_pod_placement_and_security() -> None:
     assert keys == {"homelab.local/storage": "zpool5", "homelab.local/performance": "high"}
     assert spec["tolerations"][0]["key"] == "homelab.local/performance"
     assert spec["tolerations"][0]["effect"] == "NoSchedule"
+
+
+_TOLERATIONS = SAMPLE_CONFIG["placement"]["tolerations"]
+
+
+def _composer_on(node_name: str | None, placement: dict) -> PodComposer:
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "placement": placement})
+    return PodComposer(
+        config,
+        "kubecoder-prd",
+        fake_secret_catalog(),
+        SAMPLE_DEPLOYMENT_ID,
+        node_name=node_name,
+    )
+
+
+def _composed_both_ways(composer: PodComposer) -> list[dict]:
+    """The pod of SAMPLE_MANIFEST and the recovery floor's: the two ways a pod is composed."""
+    repo = "pvginkel/DesignAssistant"
+    tokens = ("control-tok", f"{ENV_ID}.self-tok", "checksum-key", None)
+    manifest = Manifest.model_validate(SAMPLE_MANIFEST)
+    names = composer.catalog_names()
+    return [
+        composer.compose(ENV_ID, repo, manifest, *tokens, catalog_names=names).pod,
+        composer.compose_recovery(ENV_ID, repo, *tokens).pod,
+    ]
+
+
+@pytest.mark.parametrize("placement", [{}, {"nodeAffinity": [], "tolerations": _TOLERATIONS}])
+def test_an_empty_placement_binds_the_pod_to_the_controllers_own_node(placement: dict) -> None:
+    # Matched by the node object's name, which needs no label on it. One term with one value: the
+    # apiserver takes a `matchFields` on `metadata.name` only so, and a second term would be OR'd.
+    for pod in _composed_both_ways(_composer_on("node-a", placement)):
+        assert pod["spec"]["affinity"] == {
+            "nodeAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": {
+                    "nodeSelectorTerms": [
+                        {
+                            "matchFields": [
+                                {"key": "metadata.name", "operator": "In", "values": ["node-a"]}
+                            ]
+                        }
+                    ]
+                }
+            }
+        }
+        assert "nodeName" not in pod["spec"]
+        assert pod["spec"]["tolerations"] == placement.get("tolerations", [])
+
+
+@pytest.mark.parametrize("node_name", [None, ""])
+def test_an_empty_placement_composes_no_pod_without_the_controllers_node(
+    node_name: str | None,
+) -> None:
+    composer = _composer_on(node_name, {})
+    tokens = ("control-tok", f"{ENV_ID}.self-tok", "checksum-key", None)
+    with pytest.raises(ProblemException, match="controller node name is not configured"):
+        composer.compose(
+            ENV_ID,
+            "pvginkel/DesignAssistant",
+            Manifest.model_validate(SAMPLE_MANIFEST),
+            *tokens,
+            catalog_names=composer.catalog_names(),
+        )
+    with pytest.raises(ProblemException, match="controller node name is not configured"):
+        composer.compose_recovery(ENV_ID, "pvginkel/DesignAssistant", *tokens)
+
+
+@pytest.mark.parametrize("node_name", [None, "node-a"])
+def test_a_labelled_placement_never_names_the_controllers_node(node_name: str | None) -> None:
+    for pod in _composed_both_ways(_composer_on(node_name, SAMPLE_CONFIG["placement"])):
+        required = pod["spec"]["affinity"]["nodeAffinity"][
+            "requiredDuringSchedulingIgnoredDuringExecution"
+        ]
+        [term] = required["nodeSelectorTerms"]
+        assert set(term) == {"matchExpressions"}
 
 
 def test_pod_init_containers() -> None:

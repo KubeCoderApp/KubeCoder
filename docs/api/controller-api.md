@@ -267,7 +267,7 @@ case reads `false` over a pod still carrying one.
 `.kubecoder/config.yaml` `capabilities.capacityExempt` (default `false`), with no deployment half.
 An exempt env holds no slot under its node's `maxEnvironments`: it is left out of the admission
 gate's count whatever its status or pod, and its `start`, `restart` and `reset` are never refused on
-that count — only on a target node with no cap entry, like any env's
+that count — only on a target node with no cap at all, like any env's
 (D140). Its pod's memory still counts in `GET /capacity`'s `committedMemory`. A **create** is held
 to the count like any other: it is admitted before the checkout that carries the key exists.
 Resolved at read time from the env's **current** manifest, so an edit to the key reads from the next
@@ -497,18 +497,24 @@ Synchronous validation, in order; each refuses with **no env created**:
 4. **`409 name-conflict`** iff the trimmed `name` casefold-matches another env's display label (its
    `name` if set, else its `envId`).
 5. **`409 admission-blocked`** (D023), on either of two triggers. The target node's counted
-   environments have reached its configured `maxEnvironments` — a per-node **count** cap, not a
-   memory sum (env pods are composed with a 0 memory request, so the count is the only capacity
-   governor — D124); extensions `node`, `runningEnvironments`, `maxEnvironments`,
-   `overflowEnvironments`, `overflowSlots` and `exemptEnvironments`. `maxEnvironments` is the node's
-   own cap even when a scheduled timer run's start is refused past its overflow allowance ([How a
-   timer runs](#how-a-timer-runs)); `overflowEnvironments` is how many of the counted environments
-   sit on a timer overflow slot — their pod carries the overflow lease; `overflowSlots` is the
-   deployment's `timers.overflowSlots`; and `exemptEnvironments` is how many capacity-exempt
-   environments (`capabilities.capacityExempt`) are on the node by the same status-or-pod rule, none
-   of them in `runningEnvironments`. Or the target node has **no** `maxEnvironments` entry at all:
-   the gate fails closed (D140) rather than admitting past a cap that is not configured, and that
-   refusal carries the `node` extension alone.
+   environments have reached its `maxEnvironments` — a per-node **count** cap, not a memory sum (env
+   pods are composed with a 0 memory request, so the count is the only capacity governor — D124). It
+   is the node's own entry in the controller config's `nodes` map, and
+   `controllerConfig.defaultMaxEnvironments` for a node without one. The refusal's extensions are
+   `node`, `runningEnvironments`, `maxEnvironments`, `overflowEnvironments`, `overflowSlots` and
+   `exemptEnvironments`. `maxEnvironments` is the node's cap alone even when a scheduled timer run's
+   start is refused past its overflow allowance ([How a timer runs](#how-a-timer-runs));
+   `overflowEnvironments` is how many of the counted environments sit on a timer overflow slot —
+   their pod carries the overflow lease; `overflowSlots` is the deployment's `timers.overflowSlots`;
+   and `exemptEnvironments` is how many capacity-exempt environments (`capabilities.capacityExempt`)
+   are on the node by the same status-or-pod rule, none of them in `runningEnvironments`. Or the target node
+   has **no** cap at all, neither an entry of its own nor a `defaultMaxEnvironments`: the gate fails
+   closed (D140) rather than admitting past a cap that is not configured, and that refusal carries
+   the `node` extension alone; its `detail` names both keys.
+
+   The target node is the one whose labels satisfy `controllerConfig.placement`. Under a placement
+   with no labels it is the node the controller runs on, which needs no label, and the pod is bound
+   to that node; a controller that was not told its node refuses with `500 internal`.
 
 There is **no** synchronous *config* check, and none to make: the controller builds the env off a
 **full working clone** taken during async bring-up (D045). A **missing** `.kubecoder/config.yaml` is
@@ -684,7 +690,7 @@ the idempotent early return, so its wait reads the predicate directly.
   a `wait` that held, the same rule over the post-wait snapshot, so a satisfied `wait=ready` answers
   `200`.
   Event `environment.started` when ready again.
-- `409 admission-blocked` at the per-node count cap, or on a target node with no cap entry — a
+- `409 admission-blocked` at the per-node count cap, or on a target node with no cap at all — a
   capacity-exempt env (`capabilities.capacityExempt`) on the second trigger alone, never on the
   count; `409 conflict` iff `deleting`. `404 not-found`.
 
@@ -707,7 +713,7 @@ gone:
 2. `.kubecoder/config.yaml` is re-read **fresh off disk** and a candidate composed from it —
    `422 validation-error` or `503 secret-catalog-unavailable`;
 3. the per-node admission gate `start` applies, minus the restarting env's own slot
-   (`409 admission-blocked`, on either D023 trigger — a capacity-exempt env on the no-cap-entry
+   (`409 admission-blocked`, on either D023 trigger — a capacity-exempt env on the no-cap
    trigger alone, never on the count), run **ahead of** the stop rather than inside the start, so a
    refusal here leaves the env up;
 4. `stop` → `start`.
@@ -806,7 +812,7 @@ wait](#the-wait-query--holding-a-call-until-the-environment-is-there).
 - `409 conflict` iff the env is not `stopped` — **every** other status, `error` included (an errored
   env is not resettable; recover it with `/start`).
 - `409 admission-blocked` on either trigger (reset adds a running slot, so it applies the same gate
-  `/start` does — a capacity-exempt env, which holds no slot, on the no-cap-entry trigger alone).
+  `/start` does — a capacity-exempt env, which holds no slot, on the no-cap trigger alone).
 - `202` → `Environment` (`starting`) — the pre-bring-up snapshot; the async bring-up runs against the
   cleared folder. `404 not-found`.
 
@@ -1571,7 +1577,7 @@ doesn't pretend to know. A repo without a `.kubecoder/config.yaml` is **not** re
   "usedMemory": "21Gi",          // whole-node usage (NodeMetrics); null when metrics are unavailable
   "committedMemory": "9Gi",      // summed container limits of every env's live pod, capacity-exempt envs' included
   "runningEnvironments": 1,      // the admission gate's slot count on this node — NOT environments.length, and no exempt env
-  "maxEnvironments": 5,          // the node's configured cap; null when the node carries no entry (D140)
+  "maxEnvironments": 5,          // the node's cap: its own entry, else defaultMaxEnvironments; null when neither is set (D140)
   "overflowEnvironments": 0,     // how many of runningEnvironments sit on a timer overflow slot
   "overflowSlots": 2,            // the deployment's timers.overflowSlots: slots above the cap for scheduled timer runs
   "exemptEnvironments": 0,       // capacity-exempt envs on this node, none of them in runningEnvironments
@@ -1592,13 +1598,14 @@ does not bound them by memory and the gate is `runningEnvironments` vs the node'
 one. `runningEnvironments` is the gate's own slot count on `node` (a status that counts against
 admission **or** a live pod, on an env that is not capacity-exempt), so it is not
 `environments.length`: a stopped, pod-less env is a row that holds no slot, and so is a
-capacity-exempt env whatever its status or pod. `maxEnvironments` is `null` when that node carries
-no entry in the controller config's `nodes` map — not "no limit" but the misconfiguration the gate
-refuses everything in (D140); the count still answers. `overflowEnvironments` counts the
-environments among `runningEnvironments` whose pod carries the overflow lease — started by a
-scheduled timer run on one of the deployment's `overflowSlots` above the cap ([How a timer
-runs](#how-a-timer-runs)) — so `runningEnvironments` may exceed `maxEnvironments` by up to
-`overflowSlots`. `exemptEnvironments` counts the capacity-exempt environments on `node` — a status
+capacity-exempt env whatever its status or pod. `maxEnvironments` is that node's own entry in the
+controller config's `nodes` map, and `controllerConfig.defaultMaxEnvironments` for a node without
+one. It is `null` when neither is set — not "no limit" but the misconfiguration the gate refuses
+everything in (D140); the count still answers. `overflowEnvironments` counts the environments among
+`runningEnvironments` whose pod carries the overflow lease — started by a scheduled timer run on one
+of the deployment's `overflowSlots` above the cap ([How a timer runs](#how-a-timer-runs)) — so
+`runningEnvironments` may exceed `maxEnvironments` by up to `overflowSlots`. `exemptEnvironments`
+counts the capacity-exempt environments on `node` — a status
 that counts against admission **or** a live pod, as the slot count has it — which
 `runningEnvironments` leaves out; no cap bounds it. The overflow pair and `exemptEnvironments` are
 on the `409 admission-blocked` extensions too. The usage figures are **measured**, via the

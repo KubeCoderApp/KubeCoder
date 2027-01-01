@@ -818,7 +818,7 @@ def test_capacity_admission_figures_are_required(field: str) -> None:
 
 
 def test_capacity_uncapped_node_round_trips_present_but_null() -> None:  # slice 155 R3 / D140
-    # A node with no `maxEnvironments` entry: null is "no entry", the state the gate refuses
+    # A node with no cap: null is no `nodes` entry and no default, the state the gate refuses
     # everything in — never an unlimited node — and it serialises present-but-null like the usage
     # fields (D083), while the count beside it still answers.
     view = _sample_capacity_view(used="21Gi", env_used=None, cap=None)

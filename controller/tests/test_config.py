@@ -1292,6 +1292,26 @@ def test_timers_queue_minutes_may_not_be_negative() -> None:
         ControllerConfig.model_validate(data)
 
 
+# --- defaultMaxEnvironments: the cap of every node without a `nodes` entry --------------------
+
+
+def test_default_max_environments_defaults_to_unset() -> None:
+    # Unset is "no cap for an unlisted node", which the gate refuses (D140), and not a number.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.default_max_environments is None
+
+
+@pytest.mark.parametrize("value", [0, 5])
+def test_default_max_environments_honored_when_set(value: int) -> None:
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "defaultMaxEnvironments": value})
+    assert config.default_max_environments == value
+
+
+def test_default_max_environments_may_not_be_negative() -> None:
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate({**SAMPLE_CONFIG, "defaultMaxEnvironments": -1})
+
+
 # --- slice 085: headlampLogsUrl + the logs-redirect link builder (D171) -----------------
 
 

@@ -3,19 +3,21 @@
 The **gate is a per-node environment *count* cap**, not a memory check (D066): the composer books
 every env container's memory request at 0 (D124), so the scheduler does not bound env pods by memory
 and this count is the only capacity governor — a deliberate overcommit. The cap lives in the
-controller config as a ``nodes`` map (``{node-1: {maxEnvironments: 5}}``); the controller resolves
-which node an env lands on from the **zpool topology read off node metadata** (the node whose labels
-satisfy the configured env placement). On create/start the gate blocks when the target node already
-runs ``maxEnvironments`` (counted by :meth:`CapacityService._slot_counts_on`), returning
-``409 admission-blocked``. An env whose manifest sets ``capabilities.capacityExempt`` stands
-outside that count (slice 246): it holds no slot, and its start, restart and reset are admitted on
-any count. The at-cap refusal and the view report how many exempt envs are on the node beside it.
+controller config as a ``nodes`` map (``{node-1: {maxEnvironments: 5}}``), beside an optional
+``defaultMaxEnvironments`` for every node without an entry there; the controller resolves which node
+an env lands on from the **zpool topology read off node metadata** (the node whose labels satisfy
+the configured env placement), and an empty placement is the controller's own node. On create/start
+the gate blocks when the target node already runs its cap (counted by
+:meth:`CapacityService._slot_counts_on`), returning ``409 admission-blocked``. An env whose manifest
+sets ``capabilities.capacityExempt`` stands outside that count (slice 246): it holds no slot, and
+its start, restart and reset are admitted on any count. The at-cap refusal and the view report how
+many exempt envs are on the node beside it.
 
-The gate **fails closed** (D140): a target node carrying no ``maxEnvironments`` entry at all — a
-node-key typo, a node rename, a second labelled node — is refused with that same
-``409 admission-blocked``, naming the uncapped node so the operator adds its entry. Admitting there
-would leave the only capacity governor silently disabled, which reads as protection while providing
-none.
+The gate **fails closed** (D140): a target node with no cap — no ``nodes`` entry, by a node-key
+typo, a node rename or a second labelled node, and no ``defaultMaxEnvironments`` — is refused with
+that same ``409 admission-blocked``, naming the uncapped node and both keys that would cap it.
+Admitting there would leave the only capacity governor silently disabled, which reads as protection
+while providing none.
 
 ``/capacity`` reports **measured** memory beside the gate (D190): the node's allocatable and its
 whole-node usage (``NodeMetrics``), each env pod's usage (``PodMetrics``), and the committed
@@ -37,7 +39,7 @@ from typing import Any, NamedTuple
 from kubecoder_contracts import CapacityEnvironment, CapacityView, Environment, ProblemType
 
 from .config import ControllerConfig, Settings
-from .errors import ProblemException
+from .errors import ProblemException, unknown_node_problem
 from .k8s import K8sClient
 from .live import _get
 from .naming import pod_name
@@ -113,12 +115,15 @@ class CapacityService:
         names: list[str] = []
         for node in self._k8s.list_nodes():
             labels = getattr(node.metadata, "labels", None) or {}
-            if wanted and all(labels.get(k) == v for k, v in wanted.items()):
+            if all(labels.get(k) == v for k, v in wanted.items()):
                 names.append(node.metadata.name)
         return names
 
     def target_node(self) -> str:
-        """The node a new env would be placed on (MVP: a single placement node)."""
+        """The node a new env would be placed on (MVP: a single placement node). An empty placement
+        is the controller's own node, the one the composer then binds the pod to."""
+        if not self._config.placement.node_affinity:
+            return self.node_name
         names = self._nodes_matching_placement()
         if not names:
             raise ProblemException(
@@ -150,6 +155,12 @@ class CapacityService:
                 overflow += 1
         return _NodeCounts(running, overflow, exempt)
 
+    def _cap_on(self, node_name: str) -> int | None:
+        """The environment cap of ``node_name``: its own ``nodes`` entry, else the deployment's
+        ``defaultMaxEnvironments``. ``None`` is no cap at all, which the gate refuses (D140)."""
+        limit = self._config.nodes.get(node_name)
+        return self._config.default_max_environments if limit is None else limit.max_environments
+
     # --- admission gate (count cap) ----------------------------------------------------
 
     def check_admission(self, *, env: Environment | None = None, overflow: bool = False) -> bool:
@@ -160,22 +171,23 @@ class CapacityService:
         is held to the node's carrying a cap alone, never to the count.
 
         ``overflow`` is a scheduled timer run's allowance (slice 240): the cap it is held to is the
-        node's ``maxEnvironments`` plus the deployment's ``timers.overflowSlots``. Answers whether
-        the admission is an overflow start — the count already at or above the node's own cap —
-        which only an allowance can admit, and which an exempt env's never is."""
+        node's own plus the deployment's ``timers.overflowSlots``. Answers whether the admission is
+        an overflow start — the count already at or above the node's own cap — which only an
+        allowance can admit, and which an exempt env's never is."""
         node = self.target_node()
-        limit = self._config.nodes.get(node)
-        if limit is None:
+        node_cap = self._cap_on(node)
+        if node_cap is None:
             raise ProblemException(
                 409,
                 ProblemType.admission_blocked,
                 f"node {node} has no environment limit configured",
                 detail=(
                     f"The controller config's nodes map carries no maxEnvironments entry for "
-                    f"{node}, so the admission gate cannot bound it and refuses rather than "
-                    f"admitting unbounded environments. Add "
-                    f"controllerConfig.nodes.{node}.maxEnvironments to the chart values and "
-                    f"redeploy."
+                    f"{node} and no defaultMaxEnvironments is set, so the admission gate cannot "
+                    f"bound it and refuses rather than admitting unbounded environments. Add "
+                    f"controllerConfig.nodes.{node}.maxEnvironments to the chart values, or "
+                    f"controllerConfig.defaultMaxEnvironments for every node without an entry, "
+                    f"and redeploy."
                 ),
                 # No cap numbers to carry — the detail is what carries the meaning here, and the
                 # bot's "Node X is at capacity (n/m)" line needs all three keys to render.
@@ -185,7 +197,7 @@ class CapacityService:
             return False
         counts = self._slot_counts_on(node, exclude_env_id=None if env is None else env.env_id)
         overflow_slots = self._config.timers.overflow_slots
-        cap = limit.max_environments
+        cap = node_cap
         if overflow:
             cap += overflow_slots
         if counts.running >= cap:
@@ -196,13 +208,13 @@ class CapacityService:
                 extensions={
                     "node": node,
                     "runningEnvironments": counts.running,
-                    "maxEnvironments": limit.max_environments,
+                    "maxEnvironments": node_cap,
                     "overflowEnvironments": counts.overflow,
                     "overflowSlots": overflow_slots,
                     "exemptEnvironments": counts.exempt,
                 },
             )
-        return counts.running >= limit.max_environments
+        return counts.running >= node_cap
 
     # --- /capacity (measured memory view — gates nothing, D190) ------------------------
 
@@ -210,9 +222,7 @@ class CapacityService:
     def node_name(self) -> str:
         node = self._settings.node_name
         if not node:
-            raise ProblemException(
-                500, ProblemType.internal, "controller node name is not configured"
-            )
+            raise unknown_node_problem()
         return node
 
     def _allocatable_bytes(self) -> int:
@@ -260,8 +270,7 @@ class CapacityService:
             )
         # The gate's own figures, on the view's node: its slot count (never ``len(environments)``,
         # which counts pod-less rows too) and the cap it is measured against, absent when the node
-        # carries no entry (D140).
-        limit = self._config.nodes.get(node)
+        # has none (D140).
         counts = self._slot_counts_on(node)
         return CapacityView(
             node=node,
@@ -269,7 +278,7 @@ class CapacityService:
             used_memory=None if node_used is None else format_quantity(node_used),
             committed_memory=format_quantity(committed_total),
             running_environments=counts.running,
-            max_environments=None if limit is None else limit.max_environments,
+            max_environments=self._cap_on(node),
             overflow_environments=counts.overflow,
             overflow_slots=self._config.timers.overflow_slots,
             exempt_environments=counts.exempt,

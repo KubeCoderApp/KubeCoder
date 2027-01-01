@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -8,7 +9,12 @@ from kubernetes.client.rest import ApiException
 
 from kubecoder_contracts import Environment
 from kubecoder_controller.capacity import CapacityService
-from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.config import (
+    ControllerConfig,
+    NodeConfig,
+    PlacementConfig,
+    Settings,
+)
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
@@ -443,6 +449,149 @@ def test_target_node_unmatched_raises(
     with pytest.raises(ProblemException) as exc:
         service.check_admission()
     assert exc.value.problem.status == 500
+
+
+# --- an empty placement: the controller's own node ---------------------------------------
+
+
+def _unlabelled(name: str) -> SimpleNamespace:
+    return SimpleNamespace(metadata=SimpleNamespace(name=name, labels={}), status=None)
+
+
+def _unplaced_service(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> tuple[CapacityService, LiveCache]:
+    """The gate of a deployment that configures no placement labels, over two nodes that carry none.
+    The controller's own is the second, so an answer off the node list would name the other."""
+    config = config.model_copy(update={"placement": PlacementConfig()})
+    cache = LiveCache()
+    store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
+    nodes = [_unlabelled("node-a"), _unlabelled("srvk8s4")]
+    k8s = K8sClient(settings.namespace, FakeCoreV1(nodes=nodes), FakeMetricsV1())
+    return CapacityService(config, settings, store, k8s), cache
+
+
+def test_an_empty_placement_targets_the_controllers_own_node(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    service, _cache = _unplaced_service(config, settings, metadata_store)
+    assert service.target_node() == "srvk8s4"
+
+
+def test_an_empty_placement_is_held_to_the_controllers_own_nodes_cap(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    service, cache = _unplaced_service(config, settings, metadata_store)
+    service.check_admission()
+    for i in range(2):
+        write_env(metadata_store, f"e-run{i}", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+        cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission()
+    extra = exc.value.problem.model_dump(by_alias=True)
+    assert (extra["node"], extra["maxEnvironments"]) == ("srvk8s4", 2)
+
+
+@pytest.mark.parametrize("node_name", [None, ""])
+def test_an_empty_placement_is_refused_by_a_controller_that_does_not_know_its_node(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    node_name: str | None,
+) -> None:
+    service, _cache = _unplaced_service(
+        config, replace(settings, node_name=node_name), metadata_store
+    )
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission()
+    assert exc.value.problem.status == 500
+    assert exc.value.problem.title == "controller node name is not configured"
+
+
+# --- defaultMaxEnvironments: the cap of a node without an entry of its own ---------------
+
+
+def _with_default_cap(
+    config: ControllerConfig, default: int, nodes: dict[str, int] | None = None
+) -> ControllerConfig:
+    """``config`` with the default cap and, in place of its ``nodes``, the caps named."""
+    entries = {name: NodeConfig(max_environments=cap) for name, cap in (nodes or {}).items()}
+    return config.model_copy(update={"nodes": entries, "default_max_environments": default})
+
+
+def test_the_default_cap_admits_up_to_its_number_on_a_node_without_an_entry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    config = _with_default_cap(config, 3, {"some-other-node": 1})
+    service = _service(config, settings, metadata_store, running=2)
+    service.check_admission()
+
+
+def test_the_default_cap_refuses_at_its_number_and_the_view_reports_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The at-cap refusal and not the uncapped one: it carries the numbers, the default as the cap.
+    service = _service(_with_default_cap(config, 3), settings, metadata_store, running=3)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission()
+    problem = exc.value.problem
+    assert (problem.status, problem.type) == (409, "admission-blocked")
+    assert problem.title == "node srvk8s4 is at its environment limit"
+    extra = problem.model_dump(by_alias=True)
+    assert (extra["runningEnvironments"], extra["maxEnvironments"]) == (3, 3)
+    view = service.capacity()
+    assert (view.running_environments, view.max_environments) == (3, 3)
+
+
+@pytest.mark.parametrize(("own", "default"), [(1, 5), (5, 1), (0, 5)])
+def test_a_nodes_own_entry_goes_before_the_default_cap(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    own: int,
+    default: int,
+) -> None:
+    config = _with_default_cap(config, default, {"srvk8s4": own})
+    service = _service(config, settings, metadata_store, running=own)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission()
+    assert exc.value.problem.model_dump(by_alias=True)["maxEnvironments"] == own
+    assert service.capacity().max_environments == own
+
+
+@pytest.mark.parametrize(("running", "overflowing"), [(2, False), (3, True), (4, True)])
+def test_the_overflow_allowance_stands_above_the_default_cap(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    running: int,
+    overflowing: bool,
+) -> None:
+    config = _with_overflow(_with_default_cap(config, 3), 2)
+    service = _service(config, settings, metadata_store, running=running)
+    assert service.check_admission(overflow=True) is overflowing
+
+
+def test_the_overflow_allowance_above_the_default_cap_ends_at_the_overflow_slots(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    config = _with_overflow(_with_default_cap(config, 3), 2)
+    service = _service(config, settings, metadata_store, running=5)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission(overflow=True)
+    assert exc.value.problem.model_dump(by_alias=True)["maxEnvironments"] == 3
+
+
+def test_the_uncapped_refusal_names_both_keys_that_would_cap_the_node(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    service = _service(config.model_copy(update={"nodes": {}}), settings, metadata_store, running=0)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission()
+    detail = exc.value.problem.detail
+    assert detail is not None
+    assert "controllerConfig.nodes.srvk8s4.maxEnvironments" in detail
+    assert "controllerConfig.defaultMaxEnvironments" in detail
 
 
 # --- the /capacity view: measured usage + pod-spec committed limits (slice 086, D190) ----

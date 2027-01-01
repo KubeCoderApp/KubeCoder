@@ -155,6 +155,12 @@ def unknown_env_problem(env_id: str, *, has_record: bool) -> ProblemException:
     return ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
 
 
+def unknown_node_problem() -> ProblemException:
+    """The refusal of whatever needs the controller's own node (``Settings.node_name``) on a
+    controller that was not told it: the gate, ``/capacity`` and composition."""
+    return ProblemException(500, ProblemType.internal, "controller node name is not configured")
+
+
 async def problem_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ProblemException)
     return JSONResponse(

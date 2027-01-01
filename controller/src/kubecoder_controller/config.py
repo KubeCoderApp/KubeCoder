@@ -333,7 +333,8 @@ class PlacementToleration(ConfigModel):
 
 class PlacementConfig(ConfigModel):
     # Env pods want the node that has the share AND is high-performance (D050); the keys
-    # are config so repointing the labels repoints placement (no hardcoded node name).
+    # are config so repointing the labels repoints placement (no hardcoded node name). Empty means
+    # the node the controller runs on (``Settings.node_name``), which then needs no label.
     node_affinity: list[PlacementAffinity] = Field(default_factory=list)
     tolerations: list[PlacementToleration] = Field(default_factory=list)
 
@@ -623,8 +624,7 @@ class NodeConfig(ConfigModel):
     # The admission gate's hard cap: how many environments may run on this node. A count cap (not
     # memory) is the gate by policy (D066) — env pods book a 0 memory request (D124), so the
     # scheduler does not bound them and this count is the only capacity governor. Keyed by node
-    # name; the controller resolves which node an env lands on from the node's placement labels
-    # (zpool topology, read from node metadata).
+    # name; which node an env lands on is ``CapacityService.target_node``'s answer.
     max_environments: int
 
 
@@ -810,6 +810,9 @@ class ControllerConfig(ConfigModel):
     # manifest key, the worker flag, the socket env var) is spelled ``imageBuilder``.
     kaniko: ImageBuilderConfig | None = None
     nodes: dict[str, NodeConfig] = Field(default_factory=dict)  # node-name -> admission cap
+    # The admission cap of every node without an entry in ``nodes``, for a deployment that cannot
+    # know its node's name. Unset, such a node is refused (D140).
+    default_max_environments: int | None = Field(default=None, ge=0)
     default_manifest: DefaultManifestConfig = Field(default_factory=DefaultManifestConfig)
     # The kubeconfig files this deployment projects under ~/.kube (D085), in projection order.
     # Default-empty: a controller declares no cluster of its own, so a deployment that configures

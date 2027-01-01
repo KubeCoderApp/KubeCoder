@@ -43,7 +43,8 @@ for the controller model:
   the same checkout in a ``cexec`` session and over the Samba share.
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
   the manifest's named secrets — projected by reference from the ESO catalog (D031).
-- **placement** (nodeAffinity storage+performance + the performance toleration) and
+- **placement** (nodeAffinity storage+performance, or the controller's own node where the
+  deployment configures no labels, + the performance toleration) and
   **``runAsUser``** = the configured home uid (D050/D056/D061) stamped on.
 
 The env home is split into **three storage tiers** mounted over a single shared ZFS folder at
@@ -128,6 +129,7 @@ from .env_shape import (
     normalized_tools,
     service_exposed_ports,
 )
+from .errors import unknown_node_problem
 from .gitclient import repo_slug
 from .image_digests import PinnedImage
 from .k8s import K8sClient
@@ -941,6 +943,7 @@ class PodComposer:
         catalog: SecretCatalog,
         deployment_id: str,
         fleet_adapter: FleetAdapter | None = None,
+        node_name: str | None = None,
     ) -> None:
         # ``deployment_id`` is this controller deployment's identity (``Settings.deployment_id``,
         # D156) — a per-process constant like the namespace and the catalog Secret name, so it is
@@ -958,12 +961,17 @@ class PodComposer:
         # a real deployment state rather than an unset one: a stage whose chart predates the values
         # composes every env exactly as it always did, and an env that asks is warned by the
         # projection. Both composition roots pass it.
+        #
+        # ``node_name`` is ``Settings.node_name``, the node an empty placement means
+        # (:meth:`_affinity`). None is a controller that was not told its node, which composes no
+        # pod under an empty placement and every pod under a labelled one.
         self._config = config
         self._namespace = namespace
         self._catalog = catalog
         self._catalog_secret_name = catalog.secret_name
         self._deployment_id = deployment_id
         self._fleet_adapter = fleet_adapter
+        self._node_name = node_name
 
     def catalog_names(self) -> frozenset[str]:
         """Resolve the live admissible catalog key set — a cluster read, not a free call. Raises
@@ -2550,15 +2558,29 @@ class PodComposer:
     # --- placement ---------------------------------------------------------------------
 
     def _affinity(self) -> dict[str, Any]:
-        terms = [
-            {"key": a.key, "operator": "In", "values": [a.value]}
-            for a in self._config.placement.node_affinity
-        ]
+        """The required node affinity: the configured labels, or the controller's own node where the
+        placement is empty — the node ``CapacityService.target_node`` admits on. That one is matched
+        by the node object's name, so it needs no label, and through the scheduler rather than by
+        ``spec.nodeName``, so a cordon and a taint hold as they do for a labelled placement."""
+        labels = self._config.placement.node_affinity
+        term: dict[str, Any]
+        if labels:
+            term = {
+                "matchExpressions": [
+                    {"key": a.key, "operator": "In", "values": [a.value]} for a in labels
+                ]
+            }
+        elif self._node_name:
+            term = {
+                "matchFields": [
+                    {"key": "metadata.name", "operator": "In", "values": [self._node_name]}
+                ]
+            }
+        else:
+            raise unknown_node_problem()
         return {
             "nodeAffinity": {
-                "requiredDuringSchedulingIgnoredDuringExecution": {
-                    "nodeSelectorTerms": [{"matchExpressions": terms}]
-                }
+                "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [term]}
             }
         }
 
