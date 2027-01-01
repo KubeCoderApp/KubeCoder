@@ -47,9 +47,11 @@ a permission one.
 
 1. **Fetch and rebase onto `origin/main`**, so the image you ship is a superset of what is already
    live on dev — a push from a lagging clone can revert another session's live dev change (the
-   deploy repository's `docs/operations/deploy-hazards.md`). A conflicted rebase goes to the
-   `dev:rebase-agent` sub-agent (mechanical, gate-checked); a semantic conflict it escalates is a
-   finding, not yours to resolve.
+   deploy repository's `docs/operations/deploy-hazards.md`). Where the rebase conflicts, resolve only
+   what is mechanical, such as two sides that touch adjacent lines. A conflict in which both sides
+   changed the same behavior is a finding (§4), not yours to resolve: abort the rebase. A branch that
+   holds origin's tip already (`git merge-base --is-ancestor origin/main HEAD`) needs no rebase, and
+   where it took that in by a merge, a rebase brings the conflicts back that the merge settled.
 
 2. **Contracts changed? Regenerate the projections and commit them first** — the Go artifacts, the
    extension's TypeScript declarations, or both, depending on which closure the change reaches — or
