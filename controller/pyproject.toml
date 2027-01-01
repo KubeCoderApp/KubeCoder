@@ -3,6 +3,7 @@ name = "kubecoder-controller"
 version = "0.1.0"
 description = "KubeCoder controller — the headless HTTP control plane."
 requires-python = ">=3.13"
+license = "MIT"
 dependencies = [
     "kubecoder-contracts",
     "fastapi>=0.115",

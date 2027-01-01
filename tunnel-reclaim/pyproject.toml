@@ -3,6 +3,7 @@ name = "kubecoder-tunnel-reclaim"
 version = "0.1.0"
 description = "KubeCoder tunnel-reclaim — the controller pod's dev-tunnel reclaim actuator sidecar."
 requires-python = ">=3.13"
+license = "MIT"
 dependencies = [
     "flask>=3.1",
     "waitress>=3.0",

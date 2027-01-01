@@ -3,6 +3,7 @@ name = "kubecoder-bot"
 version = "0.1.0"
 description = "KubeCoder bot — the Telegram menu adapter (pure adapter over surfaces ① + ②)."
 requires-python = ">=3.13"
+license = "MIT"
 dependencies = [
     "kubecoder-contracts",
     "fastapi>=0.115",

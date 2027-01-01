@@ -95,3 +95,7 @@ that carry it are in the chart in [`../KubeCoderDeploy`](../KubeCoderDeploy).
 One-person shop: commit straight to `main` as you go along — small, focused commits,
 **no topic branches**. Same in the sibling repos. Pushing and deploying to prd need
 the operator's explicit go-ahead; see [`CLAUDE.md`](CLAUDE.md).
+
+## License
+
+KubeCoder is released under the [MIT License](LICENSE).
