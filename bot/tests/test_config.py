@@ -106,9 +106,9 @@ def test_negative_group_ids_are_valid_in_both_lists() -> None:
 def test_one_chat_id_may_sit_in_both_lists() -> None:
     s = load_settings(
         _REQUIRED
-        | {"KUBECODER_ALLOWED_CHAT_IDS": "8524367576", "KUBECODER_ALERT_CHAT_IDS": "8524367576"}
+        | {"KUBECODER_ALLOWED_CHAT_IDS": "123456789", "KUBECODER_ALERT_CHAT_IDS": "123456789"}
     )
-    assert s.allowed_chat_ids == s.alert_chat_ids == frozenset({8524367576})
+    assert s.allowed_chat_ids == s.alert_chat_ids == frozenset({123456789})
 
 
 def test_secret_and_token_passthrough() -> None:

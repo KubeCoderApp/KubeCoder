@@ -1894,12 +1894,16 @@ def test_registered_clients_are_logged_by_name_and_never_by_credential(
 # --- slice 201: the exposure DNS suffix -------------------------------------------------
 
 
-def test_dns_suffix_defaults_to_the_homelab_value(tmp_path: Path) -> None:
-    # Optional-with-default (D191): the key ships one release ahead of the chart values that set
-    # it, so a config omitting the whole block — SAMPLE_CONFIG does — parses and mints today's
-    # names.
-    config = load_config(_write(tmp_path, SAMPLE_CONFIG))
-    assert config.exposure.dns_suffix == "home"
+@pytest.mark.parametrize("exposure", [None, {}, {"serviceAnnotations": {"dns/hostname": "{host}"}}])
+def test_missing_dns_suffix_refuses_start(tmp_path: Path, exposure: dict | None) -> None:
+    # No default: the suffix is the deployment's own domain. The refusal names the key to add
+    # whether the block lacks it or the block itself (``None`` here) is absent.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    del data["exposure"]
+    if exposure is not None:
+        data["exposure"] = exposure
+    with pytest.raises(ConfigError, match=r"(?m)^exposure\.dnsSuffix\n\s+Field required"):
+        load_config(_write(tmp_path, data))
 
 
 def test_dns_suffix_honored_when_set(tmp_path: Path) -> None:
@@ -1927,17 +1931,14 @@ def test_malformed_dns_suffix_refuses_start(tmp_path: Path, suffix: str) -> None
 # --- slice 201: the exposure annotation templates ---------------------------------------
 
 
-def test_exposure_annotations_default_to_the_homelab_vocabulary(tmp_path: Path) -> None:
-    # Optional-with-default, like the suffix (D191): SAMPLE_CONFIG configures no exposure block, so
-    # the maps are the homelab's own keys and a deployment that sets nothing stamps what the
-    # homelab's DNS and nginx edge read today.
-    config = load_config(_write(tmp_path, SAMPLE_CONFIG))
-    assert config.exposure.service_annotations == {"dns.webathome.org/hostname": "{host}"}
-    assert config.exposure.front_service_annotations == {
-        "nginx.webathome.org/server-name": "{host}",
-        "nginx.webathome.org/enable-ssl": "yes",
-        "nginx.webathome.org/target-port": "{port}",
-    }
+def test_exposure_annotations_default_to_none(tmp_path: Path) -> None:
+    # An annotation key is the vocabulary of whatever DNS and edge the deployment runs, so a
+    # config naming none gets none.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"dnsSuffix": "envs.example.test"}
+    config = load_config(_write(tmp_path, data))
+    assert config.exposure.service_annotations == {}
+    assert config.exposure.front_service_annotations == {}
 
 
 def test_exposure_annotations_honored_when_set(tmp_path: Path) -> None:
@@ -1945,6 +1946,7 @@ def test_exposure_annotations_honored_when_set(tmp_path: Path) -> None:
     # Service map that drops to a single key — is config, not code.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["exposure"] = {
+        "dnsSuffix": "envs.example.test",
         "serviceAnnotations": {
             "external-dns.alpha.kubernetes.io/hostname": "{host}",
             "external-dns.alpha.kubernetes.io/ttl": "60",
@@ -1965,7 +1967,7 @@ def test_empty_exposure_annotation_maps_are_accepted(tmp_path: Path) -> None:
     # A deployment whose exposure provider needs no annotation at all (a plain LoadBalancer with
     # cluster DNS) says so with empty maps rather than by editing the composer.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["exposure"] = {"serviceAnnotations": {}, "frontServiceAnnotations": {}}
+    data["exposure"] |= {"serviceAnnotations": {}, "frontServiceAnnotations": {}}
     config = load_config(_write(tmp_path, data))
     assert config.exposure.service_annotations == {}
     assert config.exposure.front_service_annotations == {}
@@ -1975,7 +1977,7 @@ def test_unknown_annotation_placeholder_refuses_start(tmp_path: Path) -> None:
     # Caught at load, not at compose: an unsubstitutable placeholder would otherwise fail every
     # bring-up in the deployment rather than the deploy that introduced it.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["exposure"] = {"frontServiceAnnotations": {"edge/name": "{hostname}"}}
+    data["exposure"]["frontServiceAnnotations"] = {"edge/name": "{hostname}"}
     with pytest.raises(ConfigError, match="frontServiceAnnotations"):
         load_config(_write(tmp_path, data))
 
@@ -1984,7 +1986,7 @@ def test_port_placeholder_is_rejected_on_the_env_service(tmp_path: Path) -> None
     # ``{port}`` exists only where there IS one port — a front Service. The env Service publishes
     # every one of the env's ports, so a template naming it there has no answer.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["exposure"] = {"serviceAnnotations": {"dns/hostname": "{host}:{port}"}}
+    data["exposure"]["serviceAnnotations"] = {"dns/hostname": "{host}:{port}"}
     with pytest.raises(ConfigError, match="serviceAnnotations"):
         load_config(_write(tmp_path, data))
 
@@ -2001,7 +2003,7 @@ def test_a_template_that_cannot_render_refuses_start(tmp_path: Path, template: s
     # parse-based check and then raised ``KeyError`` inside ``_render_annotations`` on EVERY env
     # bring-up. A trial render catches that shape and every other one in the same rule.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["exposure"] = {"serviceAnnotations": {"dns/hostname": template}}
+    data["exposure"]["serviceAnnotations"] = {"dns/hostname": template}
     with pytest.raises(ConfigError, match="serviceAnnotations"):
         load_config(_write(tmp_path, data))
 
@@ -2010,7 +2012,7 @@ def test_the_refusal_names_the_key_and_the_template(tmp_path: Path) -> None:
     # A deployment fixes its own file from the message: the annotation key at fault, the template
     # that broke, and the placeholders that were available.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["exposure"] = {"serviceAnnotations": {"dns/hostname": "{host:{port}}"}}
+    data["exposure"]["serviceAnnotations"] = {"dns/hostname": "{host:{port}}"}
     with pytest.raises(ConfigError) as exc:
         load_config(_write(tmp_path, data))
     message = str(exc.value)
@@ -2037,7 +2039,7 @@ def test_an_annotation_key_that_is_no_qualified_name_refuses_start(
     # Today such a key starts the controller clean and is refused by the API server at Service
     # create — on every env. Both maps are covered; they are the only two that exist.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["exposure"] = {map_key: {key: "{host}"}}
+    data["exposure"][map_key] = {key: "{host}"}
     with pytest.raises(ConfigError) as exc:
         load_config(_write(tmp_path, data))
     assert map_key in str(exc.value) and repr(key) in str(exc.value)
@@ -2048,7 +2050,7 @@ def test_legal_annotation_keys_are_accepted(tmp_path: Path, key: str) -> None:
     # A prefix-less key, a prefixed one, and a name part using every character a qualified name
     # allows — the rule bounds the API server's shape, nothing narrower.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["exposure"] = {"serviceAnnotations": {key: "{host}"}}
+    data["exposure"]["serviceAnnotations"] = {key: "{host}"}
     assert load_config(_write(tmp_path, data)).exposure.service_annotations == {key: "{host}"}
 
 

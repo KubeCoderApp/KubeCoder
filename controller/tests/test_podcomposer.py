@@ -5842,7 +5842,7 @@ def test_configured_dns_suffix_reaches_every_composed_name() -> None:
         config_dict={
             **SAMPLE_CONFIG,
             "sshd": SSHD_CONFIG_BLOCK,
-            "exposure": {"dnsSuffix": "envs.example.test"},
+            "exposure": {**SAMPLE_CONFIG["exposure"], "dnsSuffix": "envs.example.test"},
         },
     )
     host = f"{ENV_ID}.envs.example.test"
@@ -5889,14 +5889,14 @@ def test_configured_annotation_templates_reach_both_service_kinds() -> None:
     }
 
 
-def test_empty_annotation_maps_mint_annotation_free_services() -> None:
+def test_an_exposure_block_naming_no_annotations_mints_annotation_free_services() -> None:
     # Front Services are still minted for every offloaded port — their existence is the mechanism
     # — but a deployment that configures no annotation gets none.
     composed = _compose_manifest(
         _offloaded_manifest([{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]),
         config_dict={
             **SAMPLE_CONFIG,
-            "exposure": {"serviceAnnotations": {}, "frontServiceAnnotations": {}},
+            "exposure": {"dnsSuffix": "envs.example.test"},
         },
     )
     assert composed.service["metadata"]["annotations"] == {}

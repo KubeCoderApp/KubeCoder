@@ -172,6 +172,17 @@ SAMPLE_CONFIG: dict[str, Any] = {
             }
         ],
     },
+    # A deployment's exposure vocabulary: its DNS controller reads the hostname annotation off the
+    # env Service, its nginx edge the three offload annotations off each front Service.
+    "exposure": {
+        "dnsSuffix": "home",
+        "serviceAnnotations": {"dns.webathome.org/hostname": "{host}"},
+        "frontServiceAnnotations": {
+            "nginx.webathome.org/server-name": "{host}",
+            "nginx.webathome.org/enable-ssl": "yes",
+            "nginx.webathome.org/target-port": "{port}",
+        },
+    },
     "storage": {
         "zfsMountPath": "/zfs",
         "zfsHostPath": "/zpool-dev",

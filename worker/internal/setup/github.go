@@ -19,7 +19,7 @@ import (
 
 const (
 	defaultGitUserName  = "KubeCoder"
-	defaultGitUserEmail = "kubecoder@homelab.local"
+	defaultGitUserEmail = "kubecoder@example.com"
 
 	// pycacheIgnore is the bytecode cache a Python gate run leaves in a checkout; untracked, it
 	// dirties the tree a run loop checks before it dispatches.

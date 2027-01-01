@@ -398,18 +398,6 @@ def _annotation_key_problem(key: str) -> str | None:
 _SERVICE_ANNOTATION_PLACEHOLDERS = frozenset({"host"})
 _FRONT_SERVICE_ANNOTATION_PLACEHOLDERS = frozenset({"host", "port"})
 
-# The homelab's own exposure vocabulary, and the resting default of the two maps (D191): its DNS
-# controller reads the hostname annotation off the env Service, its nginx edge reads the three
-# offload annotations off each front Service. No ``is-public`` among them — the absent flag is what
-# keeps an offloaded port intranet-only, on step-ca (D086).
-_HOMELAB_SERVICE_ANNOTATIONS = {"dns.webathome.org/hostname": "{host}"}
-_HOMELAB_FRONT_SERVICE_ANNOTATIONS = {
-    "nginx.webathome.org/server-name": "{host}",
-    "nginx.webathome.org/enable-ssl": "yes",
-    "nginx.webathome.org/target-port": "{port}",
-}
-
-
 # The stand-in every placeholder is bound to for the load-time trial render. Non-empty and
 # alphabetic, matching the strings ``_render_annotations`` actually substitutes (a port arrives as
 # ``str(p.port)``), so a template that renders here renders at compose time.
@@ -445,20 +433,16 @@ class ExposureConfig(ConfigModel):
     # The DNS suffix every naming site joins the env-id onto: the env Service's DNS name
     # ``<env-id>.<suffix>``, an offloaded port's edge host ``<port-name>.<env-id>.<suffix>``, the
     # read model's ``dnsName`` and the SSH host certificate's key-id and principals. Authored
-    # without the joining dot — ``naming`` supplies it.
-    dns_suffix: str = "home"
+    # without the joining dot — ``naming`` supplies it. REQUIRED, no default: a domain is the
+    # deployment's own, so a missing key refuses startup rather than minting names under a guess.
+    dns_suffix: str
 
     # The annotations the controller stamps on the env LoadBalancer Service, and on each
     # ``sslOffload`` front Service, as ``annotation-key: value-template``. The exposure provider's
     # vocabulary is the deployment's: an external-dns key set, or none at all, costs config rather
-    # than code. Both default to the homelab's own keys (D191), so a config omitting them stamps
-    # what the homelab edge and DNS read today.
-    service_annotations: dict[str, str] = Field(
-        default_factory=lambda: dict(_HOMELAB_SERVICE_ANNOTATIONS)
-    )
-    front_service_annotations: dict[str, str] = Field(
-        default_factory=lambda: dict(_HOMELAB_FRONT_SERVICE_ANNOTATIONS)
-    )
+    # than code. Default-empty: a deployment that names none stamps none.
+    service_annotations: dict[str, str] = Field(default_factory=dict)
+    front_service_annotations: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("dns_suffix")
     @classmethod
@@ -469,7 +453,7 @@ class ExposureConfig(ConfigModel):
         # length bounds mints names that fail at TLS/SSH time on a cluster rather than at deploy.
         problem = _dns_subdomain_problem(value)
         if problem is not None:
-            raise ValueError(f"exposure.dnsSuffix {problem} (e.g. home); got {value!r}")
+            raise ValueError(f"exposure.dnsSuffix {problem} (e.g. envs.example.com); got {value!r}")
         return value
 
     @field_validator("service_annotations")
@@ -797,11 +781,10 @@ class ControllerConfig(ConfigModel):
     toolchains: dict[str, ToolchainConfig] = Field(default_factory=dict)
     whitelist: list[WhitelistNamespace] = Field(default_factory=list)
     placement: PlacementConfig = Field(default_factory=PlacementConfig)
-    # How an env is reachable from outside the cluster (slice 201). Optional-with-default on the
-    # ``sshd`` shape and for the same reason (D191): the key ships one release ahead of the chart
-    # values that set it, so the default has to be a working resting value — today's homelab
-    # suffix — rather than a placeholder.
-    exposure: ExposureConfig = Field(default_factory=ExposureConfig)
+    # How an env is reachable from outside the cluster. REQUIRED through its ``dnsSuffix``: an
+    # absent block is validated as an empty one, so the refusal names ``exposure.dnsSuffix``, the
+    # key a deployment has to add, rather than the block.
+    exposure: ExposureConfig = Field(default_factory=dict, validate_default=True)
     storage: StorageConfig
     github: GithubConfig = Field(default_factory=GithubConfig)
     images: ImagesConfig
@@ -914,8 +897,8 @@ class ControllerConfig(ConfigModel):
     def _validate_external_base_url(cls, value: str) -> str:
         # Permissive on purpose (D5/D089): accept http or https, allow a port and a path, but
         # refuse an empty/scheme-less/host-less value so a malformed chart value (e.g.
-        # "kubecoder.home") refuses startup rather than silently minting a broken, non-tappable
-        # link. Do NOT mutate the value here — tunnel_open_url already rstrips at use.
+        # "kubecoder.example.com") refuses startup rather than silently minting a broken,
+        # non-tappable link. Do NOT mutate the value here — tunnel_open_url already rstrips at use.
         candidate = value.strip()
         for scheme in ("http://", "https://"):
             if candidate.startswith(scheme):
@@ -924,7 +907,8 @@ class ControllerConfig(ConfigModel):
                     return value
                 break
         raise ValueError(
-            "externalBaseUrl must be an http(s) origin with a host (e.g. https://kubecoder.home);"
+            "externalBaseUrl must be an http(s) origin with a host"
+            " (e.g. https://kubecoder.example.com);"
             f" got {value!r}"
         )
 
@@ -944,7 +928,7 @@ class ControllerConfig(ConfigModel):
                 break
         raise ValueError(
             "internalBaseUrl must be an http(s) origin with a host"
-            " (e.g. http://kubecoder-controller.kubecoder-prd.svc.cluster.local:8080);"
+            " (e.g. http://kubecoder-controller.kubecoder.svc.cluster.local:8080);"
             f" got {value!r}"
         )
 
