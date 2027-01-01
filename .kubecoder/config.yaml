@@ -24,6 +24,9 @@ repos:
   # config under config/{dev,prd}, and the pages about KubeCoder as it runs here
   # under docs/.
   - url: https://github.com/pvginkel/KubeCoderDeploy
+  # KubeCoder's own Helm chart, for whoever installs it. The repository is public:
+  # what is pushed there can't be taken back.
+  - url: https://github.com/KubeCoderApp/HelmCharts
   # The Claude plugin this environment's own tooling comes from, including the
   # onboarding skill that authored this file.
   - url: https://github.com/pvginkel/KubeCoderConfig
