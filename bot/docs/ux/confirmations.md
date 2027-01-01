@@ -40,7 +40,7 @@ one extra run and destroys nothing.
 The **body copy is part of the language, not boilerplate** — it names exactly what the action does, so
 the operator is never surprised:
 
-- `delete_confirm` enumerates what is removed (the pod, the env storage, the LB IP, the `.home` DNS)
+- `delete_confirm` enumerates what is removed (the pod, the env storage, the LB IP and its DNS)
   and states that **the shared home is kept**.
 - `reset_confirm` names the whole blast radius and the outcome — it wipes the env's storage
   (`/work`, the persistent home folders, the services' data), rebuilds from the manifest and brings
