@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
 )
 
 // --- Item 1: VS Code server retention (#62, WK-01..WK-04, D088) ---

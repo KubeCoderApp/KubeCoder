@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // logStore is one of a session's two on-disk files (slice 075): the condensed log, or the raw file.

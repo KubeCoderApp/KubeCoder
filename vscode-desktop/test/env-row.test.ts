@@ -9,9 +9,9 @@ function environment(overrides: Partial<Environment> = {}): Environment {
   return {
     envId: 'kubecoder-a1b2c3',
     name: 'alpha',
-    repo: 'pvginkel/KubeCoder',
+    repo: 'KubeCoderApp/KubeCoder',
     repos: [
-      { url: 'https://github.com/pvginkel/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
+      { url: 'https://github.com/KubeCoderApp/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
     ],
     profile: 'default',
     status: 'running',
@@ -133,23 +133,23 @@ test('the env id rides its own line only when a name is set', () => {
   assert.deepStrictEqual(lines(environment()).slice(1, 4), [
     '**alpha**',
     'kubecoder\\-a1b2c3',
-    'pvginkel/KubeCoder · default',
+    'KubeCoderApp/KubeCoder · default',
   ]);
   assert.deepStrictEqual(lines(environment({ name: null })).slice(1, 3), [
     '**kubecoder\\-a1b2c3**',
-    'pvginkel/KubeCoder · default',
+    'KubeCoderApp/KubeCoder · default',
   ]);
 });
 
 test('the meta line carries the ref only when the snapshot has one', () => {
-  assert.strictEqual(lines(environment({ ref: 'main' }))[3], 'pvginkel/KubeCoder · main · default');
+  assert.strictEqual(lines(environment({ ref: 'main' }))[3], 'KubeCoderApp/KubeCoder · main · default');
 });
 
 // A managed environment names its client on the line after the meta line; the operator's own
 // carries no such line.
 test('a managed environment names the client that manages it', () => {
   assert.deepStrictEqual(lines(environment({ managedBy: 'pilot_app' })).slice(3, 5), [
-    'pvginkel/KubeCoder · default',
+    'KubeCoderApp/KubeCoder · default',
     'Managed by pilot\\_app',
   ]);
   assert.ok(!environmentTooltip(environment()).includes('Managed by'));
@@ -293,7 +293,7 @@ test('a stopped env lists no ports', () => {
     ports: [{ name: 'web', port: 8080, type: 'http', url: 'https://web.kubecoder.home/' }],
   });
 
-  assert.deepStrictEqual(lines(env).slice(3), ['pvginkel/KubeCoder · default']);
+  assert.deepStrictEqual(lines(env).slice(3), ['KubeCoderApp/KubeCoder · default']);
 });
 
 // No caps anywhere: the bot's '… and N more' tail exists for Telegram's message limit.
@@ -390,12 +390,12 @@ test('nothing is clamped', () => {
 });
 
 test('operator-facing prose is escaped rather than read as markup', () => {
-  const env = environment({ name: '_alpha_ *two*', repo: 'pvginkel/Kube_Coder' });
+  const env = environment({ name: '_alpha_ *two*', repo: 'KubeCoderApp/Kube_Coder' });
 
   assert.deepStrictEqual(lines(env).slice(1, 4), [
     '**\\_alpha\\_ \\*two\\***',
     'kubecoder\\-a1b2c3',
-    'pvginkel/Kube\\_Coder · default',
+    'KubeCoderApp/Kube\\_Coder · default',
   ]);
 });
 

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/projectcli"
 )
 
 // fakeRunner is a scripted wexec.Runner: it records every Spec and returns the scripted output plus a

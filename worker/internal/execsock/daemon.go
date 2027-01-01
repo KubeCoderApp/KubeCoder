@@ -18,7 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
 )
 
 // socketMode is what the daemon chmods its socket to after binding. Connecting to a unix socket

@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
 )
 
 // ErrSandboxUnavailable refuses a sandboxed create on a pod composed without the AppArmor profile

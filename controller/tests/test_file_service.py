@@ -29,8 +29,8 @@ from kubecoder_controller.storage import StorageManager
 
 from .conftest import make_store, storage_aligned_config, write_env
 
-ENV_ID = "pvginkel-kubecoder-abc123"
-REPO = "pvginkel/KubeCoder"
+ENV_ID = "kubecoderapp-kubecoder-abc123"
+REPO = "KubeCoderApp/KubeCoder"
 SPECS_URL = "https://github.com/pvginkel/KubeCoderSpecs.git"
 MANIFEST = {"repos": [{"url": SPECS_URL, "path": "KubeCoderSpecs", "shared": True}]}
 HOME_UID = 4242

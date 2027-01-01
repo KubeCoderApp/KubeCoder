@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
-	"github.com/pvginkel/KubeCoder/worker/internal/server"
-	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/server"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/setupstate"
 )
 
 const authToken = "env-token"

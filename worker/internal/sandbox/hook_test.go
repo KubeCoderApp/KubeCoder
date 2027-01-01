@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/claudeshim"
 )
 
 // captureCwd is the cwd capture.sh ran the PreToolUse capture in; every target the goldens name lies

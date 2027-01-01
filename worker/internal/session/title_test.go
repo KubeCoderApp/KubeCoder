@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
 )
 
 // newTestTitler builds a production titler over a temp home, returning it alongside the home so

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/manual"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/manual"
 )
 
 // boolPtr is a test helper for the PTYForce *bool expectations.

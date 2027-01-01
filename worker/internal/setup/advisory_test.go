@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/setupstatus"
 )
 
 // recordingRunner captures command specs without running a real binary. It can script per-call

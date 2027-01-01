@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/mcp"
 )
 
 // drainBound bounds every wait in this file. It sits well under shutdownTimeout — the deadline

@@ -3,7 +3,7 @@ package session
 import (
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // The interactive half of the environment's use, which /status reports as `activity`: whether a turn

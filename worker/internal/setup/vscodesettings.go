@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
 )
 
 // machineSettingsSeed is what a not-yet-existing shared settings file is created with: an empty JSON

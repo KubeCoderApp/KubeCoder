@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // Interval is how often the verdict is sampled. A window lapses ViewerGrace after its last report,

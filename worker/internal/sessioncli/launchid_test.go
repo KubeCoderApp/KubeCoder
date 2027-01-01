@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
 )
 
 // V09/V10: under --attach the emit happens IFF the invocation carries a launch id, on BOTH picker

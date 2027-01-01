@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
 )
 
 // DefaultLogDir is where the CLI keeps each run's full output, one file per run (Deps.LogDir).

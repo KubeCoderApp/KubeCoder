@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/setupstatus"
 )
 
 // writeProjectManifest materialises a checkout at <workRoot>/<dir> carrying a

@@ -39,7 +39,7 @@ T0 = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
 def _timer(timer_id: str = "0a1b2c3d", **fields: object) -> StoredTimer:
     values: dict[str, object] = {
         "timer_id": timer_id,
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Nightly triage",
         "prompt": "Triage the board.",
         "cron": "0 3 * * *",
@@ -68,7 +68,7 @@ def test_timers_survive_a_new_store_over_the_same_share(tmp_path: Path) -> None:
     running = TimerRunning(
         scheduled_for=T0,
         started_at=T0,
-        env_id="pvginkel-kubecoder-a3efb1",
+        env_id="kubecoderapp-kubecoder-a3efb1",
         started_environment=True,
     )
     failure = TimerFailure(
@@ -77,7 +77,7 @@ def test_timers_survive_a_new_store_over_the_same_share(tmp_path: Path) -> None:
         ended_at=T0,
         outcome=TimerFailureOutcome.skipped,
         reason=TimerFailureReason.in_use,
-        judged=[TimerJudgedEnvironment(env_id="pvginkel-kubecoder-a3efb1", detail="busy")],
+        judged=[TimerJudgedEnvironment(env_id="kubecoderapp-kubecoder-a3efb1", detail="busy")],
     )
     first = _timer(running=running, last_failure=failure, last_scheduled_for=T0)
     second = _timer("1f2e3d4c", at=T0, cron=None, model="opus", reasoning_effort="high")
@@ -103,14 +103,14 @@ def test_records_written_before_the_conversation_id_still_read(
     }
     entry = {
         "timerId": "0a1b2c3d",
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Nightly triage",
         "prompt": "Triage the board.",
         "cron": "0 3 * * *",
         "createdAt": "2026-09-18T08:00:00Z",
         "lastSuccess": {
             **record,
-            "envId": "pvginkel-kubecoder-a3efb1",
+            "envId": "kubecoderapp-kubecoder-a3efb1",
             "sessionName": "claude",
             "result": "Done.",
         },
@@ -118,7 +118,7 @@ def test_records_written_before_the_conversation_id_still_read(
             **record,
             "outcome": "failed",
             "reason": "timeout",
-            "envId": "pvginkel-kubecoder-a3efb1",
+            "envId": "kubecoderapp-kubecoder-a3efb1",
             "sessionName": "claude",
             "result": None,
             "judged": [],
@@ -143,7 +143,7 @@ def test_a_run_in_flight_written_before_its_queued_state_still_reads(tmp_path: P
     # run not waiting, for the boot pass to record lost.
     entry = {
         "timerId": "0a1b2c3d",
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Nightly triage",
         "prompt": "Triage the board.",
         "cron": "0 3 * * *",
@@ -181,7 +181,7 @@ def test_a_file_written_before_the_retries_reads_every_timer_with_no_retry_state
     }
     one_off = {
         "timerId": "0a1b2c3d",
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Digest",
         "prompt": "Digest.",
         "at": "2026-09-18T08:00:00Z",
@@ -210,7 +210,7 @@ def test_a_file_written_before_the_retries_reads_every_timer_with_no_retry_state
     }
     cron = {
         "timerId": "1f2e3d4c",
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Nightly triage",
         "prompt": "Triage the board.",
         "cron": "0 3 * * *",
@@ -357,7 +357,7 @@ def test_an_entry_that_does_not_read_is_dropped_and_the_rest_read(
     path.parent.mkdir(parents=True)
     entries = [
         good.model_dump(mode="json", by_alias=True),
-        {"timerId": "1f2e3d4c", "repo": "pvginkel/KubeCoder"},  # no title, prompt, schedule
+        {"timerId": "1f2e3d4c", "repo": "KubeCoderApp/KubeCoder"},  # no title, prompt, schedule
         {**good.model_dump(mode="json", by_alias=True), "at": "2026-09-20T09:00:00Z"},  # both
         good.model_dump(mode="json", by_alias=True),  # the id again
     ]
@@ -451,7 +451,7 @@ def _success(minute: int) -> TimerSuccess:
         scheduled_for=at,
         started_at=at,
         ended_at=at.replace(second=30),
-        env_id="pvginkel-kubecoder-a3efb1",
+        env_id="kubecoderapp-kubecoder-a3efb1",
         session_name="claude-1",
         result="Done.",
     )

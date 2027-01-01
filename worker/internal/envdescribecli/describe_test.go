@@ -11,11 +11,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cliproblem"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/confighash"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // fakeEnvReadClient is a scripted Client: it returns a canned EnvResponse and records the env-id it

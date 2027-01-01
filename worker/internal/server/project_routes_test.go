@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/projects"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
-	"github.com/pvginkel/KubeCoder/worker/internal/server"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/projects"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/server"
 )
 
 // readyProjects builds a ready surface-③ runtime whose Projects seam is the given FakeProjects.

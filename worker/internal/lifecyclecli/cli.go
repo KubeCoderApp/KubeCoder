@@ -17,8 +17,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cliproblem"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // Deps are the injectable seams Restart and Stop depend on. Production wires real seams (NewDeps);

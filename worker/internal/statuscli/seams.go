@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // probeTimeout bounds the loopback /healthz probe: the daemon is same-pod, so a slow answer is

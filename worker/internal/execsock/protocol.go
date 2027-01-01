@@ -39,7 +39,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
 )
 
 // Request is the one message a client sends after connecting. Argv is the command to run (cexec

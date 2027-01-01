@@ -32,7 +32,7 @@ applicationComponents:
     introduced: 2026-06-17
     lifecycle: active
     stereotype: SoftwareProduct
-    sourceRepository: git:pvginkel/KubeCoder
+    sourceRepository: git:KubeCoderApp/KubeCoder
     logo: kubecoder
 
   - id: app:kubecoder-bot,b6116876-1d4d-456e-9f58-b4e1e4d42408
@@ -45,7 +45,7 @@ applicationComponents:
     introduced: 2026-06-17
     lifecycle: active
     stereotype: SoftwareProduct
-    sourceRepository: git:pvginkel/KubeCoder
+    sourceRepository: git:KubeCoderApp/KubeCoder
     logo: kubecoder
 
   - id: app:kubecoder-mcp,2ecc48f5-6fae-4bec-bc10-51a84dfb006e
@@ -58,7 +58,7 @@ applicationComponents:
     introduced: 2026-07-11
     lifecycle: active
     stereotype: SoftwareProduct
-    sourceRepository: git:pvginkel/KubeCoder
+    sourceRepository: git:KubeCoderApp/KubeCoder
     logo: kubecoder
 
   - id: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
@@ -71,7 +71,7 @@ applicationComponents:
     introduced: 2026-06-17
     lifecycle: active
     stereotype: SoftwareProduct
-    sourceRepository: git:pvginkel/KubeCoder
+    sourceRepository: git:KubeCoderApp/KubeCoder
     logo: kubecoder
 
   - id: app:kubecoder-desktop,f461ab53-5966-4918-9c8c-e23db901d0c1
@@ -86,7 +86,7 @@ applicationComponents:
     introduced: 2026-08-29
     lifecycle: active
     stereotype: SoftwareProduct
-    sourceRepository: git:pvginkel/KubeCoder
+    sourceRepository: git:KubeCoderApp/KubeCoder
     logo: kubecoder
 
   - id: app:kubecoder-manual,954e5463-f946-446a-b71d-d87c8392ca46
@@ -100,7 +100,7 @@ applicationComponents:
     introduced: 2026-07-14
     lifecycle: active
     stereotype: SoftwareProduct
-    sourceRepository: git:pvginkel/KubeCoder
+    sourceRepository: git:KubeCoderApp/KubeCoder
     logo: kubecoder
 
   - id: app:kube-coder-tunnel-reclaim,2febafe3-ac93-449f-855a-3c853df5f0b5
@@ -113,7 +113,7 @@ applicationComponents:
     introduced: 2026-07-23
     lifecycle: active
     stereotype: SoftwareProduct
-    sourceRepository: git:pvginkel/KubeCoder
+    sourceRepository: git:KubeCoderApp/KubeCoder
     logo: kubecoder
 
 applicationServices:

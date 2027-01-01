@@ -4,7 +4,7 @@
 //
 // Controller config:
 //   - Job: AaC/KubeCoder
-//   - SCM: pvginkel/KubeCoder, branch main
+//   - SCM: KubeCoderApp/KubeCoder, branch main
 //   - Script Path: Jenkinsfile.architecture
 
 library identifier: 'JenkinsPipelineUtils', changelog: false

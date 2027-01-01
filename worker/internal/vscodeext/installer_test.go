@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
 )
 
 // installDeadline bounds the wait for the real Run loop's return. It only decides how long a wedged

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
 )
 
 // TS-08-01: client.List decodes a SessionListResponse from the localhost route.

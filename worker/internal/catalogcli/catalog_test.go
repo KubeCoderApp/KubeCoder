@@ -11,9 +11,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cliproblem"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // fakeCatalogClient is a scripted controllerclient.CatalogClient: it returns a canned CatalogResponse

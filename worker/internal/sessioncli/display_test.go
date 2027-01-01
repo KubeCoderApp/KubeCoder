@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // TS-08-01 (WK-12/D087): displayCwd strips ONLY the literal "/work/" prefix; /work itself and any

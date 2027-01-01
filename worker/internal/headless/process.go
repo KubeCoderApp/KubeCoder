@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/fleetmcp"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
 )
 
 // process is a running `claude` subprocess the engine drives for one turn: a raw-stdout line stream,

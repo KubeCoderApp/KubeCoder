@@ -9,11 +9,11 @@ package runtime
 import (
 	"context"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
-	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
-	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/opensession"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/setupstate"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/setupstatus"
 )
 
 // CodeTunnel is the code-tunnel capability surface.

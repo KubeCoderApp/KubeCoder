@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
-	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/tmuxtest"
 )
 
 // V07: the client the advisory emit rides abandons a daemon that accepts the connection and never

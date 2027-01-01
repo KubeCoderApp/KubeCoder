@@ -36,7 +36,7 @@ const NOW = Date.parse('2026-09-19T10:00:00Z');
 function timer(overrides: Partial<Timer> = {}): Timer {
   return {
     timerId: 't-1',
-    repo: 'pvginkel/KubeCoder',
+    repo: 'KubeCoderApp/KubeCoder',
     title: 'Nightly triage',
     prompt: 'Triage the inbox.',
     cron: '0 3 * * *',
@@ -190,15 +190,15 @@ test('a value that is no instant is rendered verbatim', () => {
 // The description beside the title: the project, and when it next runs. A one-off whose occurrence
 // is consumed has no next run.
 test('the description is the repo and the next run', () => {
-  assert.strictEqual(timerDescription(timer(), NOW), 'pvginkel/KubeCoder · 20 Sep 03:00');
+  assert.strictEqual(timerDescription(timer(), NOW), 'KubeCoderApp/KubeCoder · 20 Sep 03:00');
   assert.strictEqual(
     timerDescription(timer({ nextRunAt: '2026-09-19T20:00:00Z' }), NOW),
-    'pvginkel/KubeCoder · 22:00'
+    'KubeCoderApp/KubeCoder · 22:00'
   );
   assert.strictEqual(timerNext(timer({ nextRunAt: null }), NOW), 'no next run');
   assert.strictEqual(
     timerDescription(timer({ nextRunAt: undefined }), NOW),
-    'pvginkel/KubeCoder · no next run'
+    'KubeCoderApp/KubeCoder · no next run'
   );
 });
 
@@ -213,7 +213,7 @@ test('a pending retry reads as its number and when it is due', () => {
     lastFailure: failure({ startedAt: '2026-09-19T08:10:00Z', outcome: 'failed', reason: 'timeout' }),
   });
   assert.strictEqual(timerNext(pending, NOW), 'retry 2 at 11:20');
-  assert.strictEqual(timerDescription(pending, NOW), 'pvginkel/KubeCoder · retry 2 at 11:20');
+  assert.strictEqual(timerDescription(pending, NOW), 'KubeCoderApp/KubeCoder · retry 2 at 11:20');
   assert.ok(
     timerTooltip(pending, labelFor, NOW)
       .split(HARD_BREAK)
@@ -239,7 +239,7 @@ test('a pending retry reads as its number and when it is due', () => {
       startedEnvironment: false,
     },
   });
-  assert.strictEqual(timerDescription(overdue, NOW), 'pvginkel/KubeCoder · retry 1 at 11:00');
+  assert.strictEqual(timerDescription(overdue, NOW), 'KubeCoderApp/KubeCoder · retry 1 at 11:00');
 
   // The retry's own run in flight: the count stays, nothing is pending, and no retry is named.
   const inFlight = oneOff({
@@ -250,7 +250,7 @@ test('a pending retry reads as its number and when it is due', () => {
       startedEnvironment: false,
     },
   });
-  assert.strictEqual(timerDescription(inFlight, NOW), 'pvginkel/KubeCoder · no next run');
+  assert.strictEqual(timerDescription(inFlight, NOW), 'KubeCoderApp/KubeCoder · no next run');
 
   assert.strictEqual(timerNext(timer({ lastFailure: failure() }), NOW), '20 Sep 03:00');
 });
@@ -272,11 +272,11 @@ test('a one-off in the error state says so on the row and in the hover', () => {
     }),
   });
 
-  assert.strictEqual(timerDescription(inError, NOW), 'pvginkel/KubeCoder · in error');
+  assert.strictEqual(timerDescription(inError, NOW), 'KubeCoderApp/KubeCoder · in error');
   assert.strictEqual(
     timerTooltip(inError, labelFor, NOW),
     [
-      '**Nightly triage** · pvginkel/KubeCoder',
+      '**Nightly triage** · KubeCoderApp/KubeCoder',
       'Schedule: at 09:00',
       'Next run: no next run',
       'In error. Its retries are used up: it runs again only on Run Now.',
@@ -288,7 +288,7 @@ test('a one-off in the error state says so on the row and in the hover', () => {
   // The same last failure outside the error state — a failed run now of a one-off, a cron timer's
   // — carries neither mark.
   const ordinary = oneOff({ lastFailure: inError.lastFailure });
-  assert.strictEqual(timerDescription(ordinary, NOW), 'pvginkel/KubeCoder · no next run');
+  assert.strictEqual(timerDescription(ordinary, NOW), 'KubeCoderApp/KubeCoder · no next run');
   assert.doesNotMatch(timerTooltip(ordinary, labelFor, NOW), /In error/);
   assert.doesNotMatch(timerTooltip(timer({ lastFailure: failure() }), labelFor, NOW), /In error/);
 });
@@ -308,7 +308,7 @@ test('a run now in the error state reads as the run it is, the hover still sayin
   });
   const line = 'Queued until 12:20 — waiting for an environment slot';
 
-  assert.strictEqual(timerDescription(queued, NOW), 'pvginkel/KubeCoder · ' + line);
+  assert.strictEqual(timerDescription(queued, NOW), 'KubeCoderApp/KubeCoder · ' + line);
   const lines = timerTooltip(queued, labelFor, NOW).split(HARD_BREAK);
   assert.deepStrictEqual(lines.slice(2, 5), [
     'Next run: no next run',
@@ -321,7 +321,7 @@ test('a run now in the error state reads as the run it is, the hover still sayin
     inError: true,
     running: { ...(queued.running as NonNullable<Timer['running']>), queuedUntil: null },
   });
-  assert.strictEqual(timerDescription(started, NOW), 'pvginkel/KubeCoder · in error');
+  assert.strictEqual(timerDescription(started, NOW), 'KubeCoderApp/KubeCoder · in error');
 });
 
 // The more recent of the two records, compared as instants — a failure written with an offset
@@ -570,7 +570,7 @@ test('the hover carries the schedule, the run in flight and both records apart',
   assert.strictEqual(
     hover,
     [
-      '**Nightly triage** · pvginkel/KubeCoder',
+      '**Nightly triage** · KubeCoderApp/KubeCoder',
       'Schedule: cron `0 3 * * *`',
       'Next run: 20 Sep 03:00',
       'Running since 11:55 in KubeCoder\\-1',
@@ -596,11 +596,11 @@ test('a run waiting for a slot reads queued until when, on the row and in the ho
   });
   const line = 'Queued until 03:30 — waiting for an environment slot';
 
-  assert.strictEqual(timerDescription(queued, NOW), 'pvginkel/KubeCoder · ' + line);
+  assert.strictEqual(timerDescription(queued, NOW), 'KubeCoderApp/KubeCoder · ' + line);
   assert.strictEqual(
     timerTooltip(queued, labelFor, NOW),
     [
-      '**Nightly triage** · pvginkel/KubeCoder',
+      '**Nightly triage** · KubeCoderApp/KubeCoder',
       'Schedule: cron `0 3 * * *`',
       'Next run: 20 Sep 03:00',
       line,
@@ -615,7 +615,7 @@ test('a run waiting for a slot reads queued until when, on the row and in the ho
   const started = timer({
     running: { ...(queued.running as NonNullable<Timer['running']>), queuedUntil: null },
   });
-  assert.strictEqual(timerDescription(started, NOW), 'pvginkel/KubeCoder · 20 Sep 03:00');
+  assert.strictEqual(timerDescription(started, NOW), 'KubeCoderApp/KubeCoder · 20 Sep 03:00');
   assert.match(timerTooltip(started, labelFor, NOW), /Running since 03:00/);
 });
 
@@ -631,7 +631,7 @@ test('a one-off never run says so of both records', () => {
   assert.strictEqual(
     hover,
     [
-      '**Nightly triage** · pvginkel/KubeCoder',
+      '**Nightly triage** · KubeCoderApp/KubeCoder',
       'Schedule: at 25 Sep 09:00',
       'Next run: 25 Sep 09:00',
       'Last success: never',
@@ -664,7 +664,7 @@ test('wire text in the hover is escaped', () => {
   const hover = timerTooltip(
     timer({
       title: 'Sweep *all* the_things',
-      repo: 'pvginkel/Kube_Coder',
+      repo: 'KubeCoderApp/Kube_Coder',
       cron: '0 3 * * `1`',
       lastFailure: failure({
         judged: [{ envId: 'env-a', detail: 'Admission blocked [node](x)' }],
@@ -674,7 +674,7 @@ test('wire text in the hover is escaped', () => {
     NOW
   );
 
-  assert.ok(hover.startsWith('**Sweep \\*all\\* the\\_things** · pvginkel/Kube\\_Coder'), hover);
+  assert.ok(hover.startsWith('**Sweep \\*all\\* the\\_things** · KubeCoderApp/Kube\\_Coder'), hover);
   assert.ok(hover.includes('Schedule: cron `` 0 3 * * `1` ``'), hover);
   assert.ok(hover.includes('• KubeCoder\\-1: Admission blocked \\[node\\]\\(x\\)'), hover);
 });
@@ -696,7 +696,7 @@ test('timers order by title, then repo, then id', () => {
 // Delete's modal names the timer by its title and its project, and its affirmative is the verb.
 test('the delete confirmation names the timer and its project', () => {
   assert.deepStrictEqual(deleteTimerConfirmation(timer()), {
-    message: 'Delete timer Nightly triage · pvginkel/KubeCoder?',
+    message: 'Delete timer Nightly triage · KubeCoderApp/KubeCoder?',
     detail: "It runs no more, and it can't be restored.",
     affirmative: 'Delete',
   });

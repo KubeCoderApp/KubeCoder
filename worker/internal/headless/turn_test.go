@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/claudeshim"
 )
 
 // obj parses a JSON literal into a stream-json event map for the tracker tests. The literals carry

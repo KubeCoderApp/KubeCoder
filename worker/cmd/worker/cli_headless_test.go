@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sessioncli"
 )
 
 // TestSessionDriveSubcommandsRegistered: the five headless-drive verbs register under `kc session`

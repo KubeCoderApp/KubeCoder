@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
-	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
-	"github.com/pvginkel/KubeCoder/worker/internal/server"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/opensession"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/server"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // CT-03 (route half): POST /local/sessions carries the originating window id through to the manager

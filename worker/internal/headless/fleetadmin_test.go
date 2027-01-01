@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/fleetmcp"
 )
 
 // grantedConfig is testConfig() for an environment holding the `fleetAdmin` capability, with the

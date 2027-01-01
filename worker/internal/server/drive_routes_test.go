@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/headless"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/notify"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
-	"github.com/pvginkel/KubeCoder/worker/internal/server"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/headless"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/notify"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/server"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // readyDrive builds a ready surface-③ runtime whose Drive is the given scripted FakeDrive.

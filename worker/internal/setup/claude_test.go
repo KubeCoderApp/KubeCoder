@@ -12,13 +12,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/manual"
-	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/manual"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/mcp"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // recordRenderOutcome leaves in dir the outcome a render that ended with renderErr records, so a test

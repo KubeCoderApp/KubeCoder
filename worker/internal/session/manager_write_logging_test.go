@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 )
 
 // writeFailureMsg is the ONE message the sole registry writer (Manager.write) emits for a failed

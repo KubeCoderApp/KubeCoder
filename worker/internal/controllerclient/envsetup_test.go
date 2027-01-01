@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 func steps(pairs ...string) *controllerclient.SetupStatus {

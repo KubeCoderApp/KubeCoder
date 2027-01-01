@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // The boot restore holds the manager mutex for ONE ROW at a time, so a /status pull landing

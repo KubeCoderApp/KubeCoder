@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // ReadRegistry reads the runtime-state.json registry from the private state dir, swallowing

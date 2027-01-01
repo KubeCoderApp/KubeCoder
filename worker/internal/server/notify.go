@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 )
 
 // sseKeepaliveInterval is the cadence of SSE keepalive comments. It holds the long-lived

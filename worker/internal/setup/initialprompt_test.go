@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
-	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/tmuxtest"
 )
 
 // A seeded fresh launch carries the caller's instruction as the positional prompt Claude submits as

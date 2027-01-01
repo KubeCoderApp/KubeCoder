@@ -22,8 +22,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // Unavailable is the cause every controller-talking verb gives for a 503 that carried no problem

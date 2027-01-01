@@ -10,8 +10,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"golang.org/x/term"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // windowIdEnvVar is the environment variable the VS Code extension injects into the terminals a

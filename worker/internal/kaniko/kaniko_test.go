@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
-	"github.com/pvginkel/KubeCoder/worker/internal/manual"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/execsock"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/manual"
 )
 
 // The client is exercised END TO END against a REAL builder daemon over a REAL socket, with a real

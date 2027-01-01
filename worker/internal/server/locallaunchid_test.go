@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
-	"github.com/pvginkel/KubeCoder/worker/internal/server"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/opensession"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/server"
 )
 
 // V09/V10 (route half): both emitting routes carry the launch id through to the manager seam

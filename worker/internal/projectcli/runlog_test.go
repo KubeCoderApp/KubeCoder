@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
 )
 
 // logDepsFor is depsFor with a run log in a fresh temporary directory, a fixed clock and pid, and the

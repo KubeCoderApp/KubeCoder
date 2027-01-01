@@ -45,9 +45,9 @@ function composing(
 function environment(overrides: Partial<Environment> = {}): Environment {
   return {
     envId: 'env-a',
-    repo: 'pvginkel/KubeCoder',
+    repo: 'KubeCoderApp/KubeCoder',
     repos: [
-      { url: 'https://github.com/pvginkel/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
+      { url: 'https://github.com/KubeCoderApp/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
     ],
     profile: 'default',
     status: 'running',

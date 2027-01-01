@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
 // headerRoundTripper injects the header set it currently holds on every outbound request — the

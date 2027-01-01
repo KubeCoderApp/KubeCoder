@@ -19,9 +19,9 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/projectcli"
 )
 
 // ErrUnknownVerb is the sentinel a Run with a `{verb}` outside the four execution verbs returns; the

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // The stat a fold fixture's derivation carries. It is a real instant and a real byte count so a

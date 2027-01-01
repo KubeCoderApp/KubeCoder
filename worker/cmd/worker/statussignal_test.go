@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/notify"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/notify"
 )
 
 // TS-05-01 (WK-09 shape): the closure statusSignal builds forwards EXACTLY ONE payload-less

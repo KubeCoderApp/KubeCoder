@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/timercli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/timercli"
 )
 
 // `kc timer create` hands every flag to the create seam verbatim — the prompt's source included, as

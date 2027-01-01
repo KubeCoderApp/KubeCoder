@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // useStateDir points the private state dir at dir for the duration of the test, restoring the prior

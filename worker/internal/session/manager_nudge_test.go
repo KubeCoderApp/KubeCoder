@@ -3,7 +3,7 @@ package session
 import (
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // lastLaunch returns the launcher's most recent launch of the named session — what the restore

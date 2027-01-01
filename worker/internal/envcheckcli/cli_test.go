@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cliproblem"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // fakeClient is a scripted controllerclient.ManifestCheckClient: it returns a canned answer and
@@ -43,7 +43,7 @@ func newDeps(resp controllerclient.LifecycleResponse) (Deps, *fakeClient, *bytes
 		Out:       &out,
 		Err:       &errb,
 		ReadFile:  func(string) ([]byte, error) { return []byte(fileText), nil },
-		OriginURL: func(string) (string, error) { return "https://github.com/pvginkel/KubeCoder.git", nil },
+		OriginURL: func(string) (string, error) { return "https://github.com/KubeCoderApp/KubeCoder.git", nil },
 	}, fc, &out, &errb
 }
 
@@ -55,7 +55,7 @@ func TestCheckSendsTheFilesTextAsTheRepositoryItsCheckoutNames(t *testing.T) {
 	d.ReadFile = func(path string) ([]byte, error) { readPath = path; return []byte(fileText), nil }
 	d.OriginURL = func(dir string) (string, error) {
 		originDir = dir
-		return "https://github.com/pvginkel/KubeCoder.git", nil
+		return "https://github.com/KubeCoderApp/KubeCoder.git", nil
 	}
 
 	if code := Check(d, "/work/scratch/KubeCoder/.kubecoder/config.yaml"); code != 0 {
@@ -67,10 +67,10 @@ func TestCheckSendsTheFilesTextAsTheRepositoryItsCheckoutNames(t *testing.T) {
 	if originDir != "/work/scratch/KubeCoder/.kubecoder" {
 		t.Errorf("asked git about %q, want the directory holding the file", originDir)
 	}
-	if fc.calls != 1 || fc.gotEnvId != "env-abc" || fc.gotRepo != "pvginkel/KubeCoder" || fc.gotManifest != fileText {
+	if fc.calls != 1 || fc.gotEnvId != "env-abc" || fc.gotRepo != "KubeCoderApp/KubeCoder" || fc.gotManifest != fileText {
 		t.Errorf("client called %d times with (%q, %q, %q)", fc.calls, fc.gotEnvId, fc.gotRepo, fc.gotManifest)
 	}
-	want := "check passed: /work/scratch/KubeCoder/.kubecoder/config.yaml composes as the configuration of pvginkel/KubeCoder\n"
+	want := "check passed: /work/scratch/KubeCoder/.kubecoder/config.yaml composes as the configuration of KubeCoderApp/KubeCoder\n"
 	if out.String() != want {
 		t.Errorf("Out = %q, want %q", out.String(), want)
 	}
@@ -85,7 +85,7 @@ func TestARelativePathIsPlacedFromItsAbsoluteDirectory(t *testing.T) {
 	var originDir string
 	d.OriginURL = func(dir string) (string, error) {
 		originDir = dir
-		return "https://github.com/pvginkel/KubeCoder.git", nil
+		return "https://github.com/KubeCoderApp/KubeCoder.git", nil
 	}
 	wd, err := os.Getwd()
 	if err != nil {
@@ -252,20 +252,20 @@ func TestAnOriginThatNamesNoRepositoryIsRefusedWithoutItsCredential(t *testing.T
 
 func TestRepoFromRemote(t *testing.T) {
 	for remote, want := range map[string]string{
-		"https://github.com/pvginkel/KubeCoder.git":               "pvginkel/KubeCoder",
-		"https://github.com/pvginkel/KubeCoder":                   "pvginkel/KubeCoder",
-		"https://github.com/pvginkel/KubeCoder/":                  "pvginkel/KubeCoder",
+		"https://github.com/KubeCoderApp/KubeCoder.git":           "KubeCoderApp/KubeCoder",
+		"https://github.com/KubeCoderApp/KubeCoder":               "KubeCoderApp/KubeCoder",
+		"https://github.com/KubeCoderApp/KubeCoder/":              "KubeCoderApp/KubeCoder",
 		"https://x-access-token:tok@github.com/pvginkel/Repo.git": "pvginkel/Repo",
-		"ssh://git@github.com/pvginkel/KubeCoder.git":             "pvginkel/KubeCoder",
-		"git@github.com:pvginkel/KubeCoder.git":                   "pvginkel/KubeCoder",
-		"github.com:pvginkel/KubeCoder":                           "pvginkel/KubeCoder",
+		"ssh://git@github.com/KubeCoderApp/KubeCoder.git":         "KubeCoderApp/KubeCoder",
+		"git@github.com:KubeCoderApp/KubeCoder.git":               "KubeCoderApp/KubeCoder",
+		"github.com:KubeCoderApp/KubeCoder":                       "KubeCoderApp/KubeCoder",
 		"https://github.com/KubeCoder.git":                        "",
 		"https://git.example/group/sub/Name.git":                  "",
 		"https://github.com/":                                     "",
 		"git@github.com:KubeCoder.git":                            "",
-		"/srv/git/pvginkel/KubeCoder.git":                         "",
+		"/srv/git/KubeCoderApp/KubeCoder.git":                     "",
 		"../KubeCoder":                                            "",
-		"file:///pvginkel/KubeCoder.git":                          "",
+		"file:///KubeCoderApp/KubeCoder.git":                      "",
 		"":                                                        "",
 	} {
 		got, ok := repoFromRemote(remote)

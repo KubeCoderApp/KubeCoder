@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/headless"
-	"github.com/pvginkel/KubeCoder/worker/internal/problem"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/headless"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/problem"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // statusWaitCapMs caps the unified-status wake-on-idle block (Minor 2). GET /sessions/{name}?waitMs

@@ -5,14 +5,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/envcheckcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/lifecyclecli"
-	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
-	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
-	"github.com/pvginkel/KubeCoder/worker/internal/timercli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cexec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/envcheckcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/lifecyclecli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/projectcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/renamecli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sessioncli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/timercli"
 )
 
 // --- slice 081: no `kc` rejection is ever silent ---

@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // LocalAddr is the fixed localhost address the worker's second listener binds to (adjacent to

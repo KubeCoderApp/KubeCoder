@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cexec"
 )
 
 // stdLevels are the four standard slog levels the CLI channel must be dead at.

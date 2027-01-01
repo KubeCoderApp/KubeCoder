@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // listedWorking is the named session's `working` on the engine's list.

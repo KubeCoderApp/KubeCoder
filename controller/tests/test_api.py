@@ -4043,7 +4043,7 @@ def test_a_client_attaching_while_a_request_is_parked_is_handed_it(
 
 # --- env files (slice 245): the env's /work straight off the share ------------------------------
 
-FILES_ENV = "pvginkel-kubecoder-abc123"
+FILES_ENV = "kubecoderapp-kubecoder-abc123"
 
 
 def _files_client(
@@ -4051,7 +4051,7 @@ def _files_client(
 ) -> tuple[TestClient, Path]:
     """An env with no pod at all — nothing the file routes answer goes through one — and its
     ``work/`` folder on the share."""
-    write_env(metadata_store, FILES_ENV, "pvginkel/KubeCoder", manifest={"cwd": "KubeCoder"})
+    write_env(metadata_store, FILES_ENV, "KubeCoderApp/KubeCoder", manifest={"cwd": "KubeCoder"})
     client, _context = _client_ctx(config, settings, metadata_store)
     return client, metadata_store.env_dir(FILES_ENV) / "work"
 
@@ -4220,7 +4220,7 @@ def test_file_writes_and_deletes_stay_out_of_the_controllers_own_work_on_the_tre
     write_env(
         metadata_store,
         FILES_ENV,
-        "pvginkel/KubeCoder",
+        "KubeCoderApp/KubeCoder",
         op=EnvOp.stop,
         manifest={"cwd": "KubeCoder"},
     )

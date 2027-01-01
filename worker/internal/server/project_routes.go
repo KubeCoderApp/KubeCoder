@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/projects"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/projects"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 )
 
 // The env-wide project-command route (slice 076): the surface-③ front door onto the `kc project`

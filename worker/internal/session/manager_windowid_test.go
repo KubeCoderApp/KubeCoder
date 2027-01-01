@@ -3,7 +3,7 @@ package session
 import (
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // seedOpenTarget seeds one running registry row the open-existing path can find.

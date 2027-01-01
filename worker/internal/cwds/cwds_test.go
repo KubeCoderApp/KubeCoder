@@ -10,10 +10,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/workpath"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/workpath"
 )
 
 // fakeGit is a scripted gitSeam with INDEPENDENT per-method call counters so the WK-02 cache

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // A turn is in flight only while Claude's newest status for the conversation is busy and its tmux is

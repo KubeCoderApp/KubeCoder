@@ -15,7 +15,7 @@ package notify
 import (
 	"sync"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // subscriberBuffer is the per-subscriber channel buffer. A small buffer absorbs a momentary

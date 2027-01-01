@@ -13,7 +13,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
 )
 
 // keepRecent is how many of a store's most recent server trees a prune keeps, beside the tree its

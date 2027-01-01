@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/tmuxtest"
 )
 
 // The tmux leaf seams below run REAL tmux (per the real-implementation testing policy): each test

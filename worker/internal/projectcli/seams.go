@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"golang.org/x/term"
 
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
 )
 
 // DefaultProjectYAML is the manifest path resolved RELATIVE to the process working directory — the

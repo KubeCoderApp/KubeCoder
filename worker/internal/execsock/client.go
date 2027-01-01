@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
 )
 
 // Command is one command to run in a daemon-bearing container. Stdin, Stdout and Stderr are the

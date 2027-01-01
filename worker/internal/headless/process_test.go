@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/fleetmcp"
 )
 
 // oneReadReader returns its whole payload in a SINGLE Read, then EOF — the R-047 scenario where one

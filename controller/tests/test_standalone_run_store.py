@@ -19,13 +19,13 @@ def test_a_run_in_flight_is_one_file_rewritten_whole_and_removed(
     metadata_store: MetadataStore,
 ) -> None:
     store = StandaloneRunStore(metadata_store.root)
-    run = StoredRun(run_id="0f1e2d3c4b5a6978", repo="pvginkel/KubeCoder", asked_at=ASKED)
+    run = StoredRun(run_id="0f1e2d3c4b5a6978", repo="KubeCoderApp/KubeCoder", asked_at=ASKED)
 
     store.write(run)
     path = metadata_store.root / "system" / "prompt-runs" / "0f1e2d3c4b5a6978.json"
     assert json.loads(path.read_text()) == {
         "runId": "0f1e2d3c4b5a6978",
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "askedAt": "2026-09-18T08:00:00Z",
         "envId": None,
         "sessionName": None,

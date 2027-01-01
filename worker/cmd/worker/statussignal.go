@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 )
 
 // statusSignal builds the shared, payload-less status-changed freshness closure (D126, completing

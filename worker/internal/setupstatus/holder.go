@@ -10,7 +10,7 @@ package setupstatus
 import (
 	"sync"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // Holder is a thread-safe cell holding the latest advisory SetupStatus. The background setup

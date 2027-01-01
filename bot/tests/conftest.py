@@ -903,7 +903,7 @@ def make_timer(
     timer_id: str = "3f9a1c2e",
     *,
     title: str = "Nightly triage",
-    repo: str = "pvginkel/KubeCoder",
+    repo: str = "KubeCoderApp/KubeCoder",
     next_run_at: datetime | None = _TIMER_AT,
     running: TimerRunning | None = None,
     last_success: TimerSuccess | None = None,

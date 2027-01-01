@@ -4,7 +4,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // NameAuthority is the single cross-kind session-name allocator (slice 075 review-gate decision).

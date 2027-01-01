@@ -775,9 +775,9 @@ test('enrolling a machine whose credential was refused brings the panel back liv
 function snapshot(envId: string, overrides: Partial<Environment> = {}): Environment {
   return {
     envId,
-    repo: 'pvginkel/KubeCoder',
+    repo: 'KubeCoderApp/KubeCoder',
     repos: [
-      { url: 'https://github.com/pvginkel/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
+      { url: 'https://github.com/KubeCoderApp/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
     ],
     profile: 'default',
     status: 'running',
@@ -2580,7 +2580,7 @@ test('clearing the credential empties the capacity panel', async () => {
 // One repo, as the controller's MRU and its search both surface one.
 const RECENT_REPOS = {
   items: [
-    { repo: 'pvginkel/KubeCoder', namespace: 'pvginkel', name: 'KubeCoder' },
+    { repo: 'KubeCoderApp/KubeCoder', namespace: 'KubeCoderApp', name: 'KubeCoder' },
     { repo: 'pvginkel/DesignAssistant', namespace: 'pvginkel', name: 'DesignAssistant' },
   ],
 };
@@ -2648,7 +2648,7 @@ test('creating opens a picker on the controller recents', async () => {
     assert.strictEqual(picker.ignoreFocusOut, true, 'a window switch would dismiss the picker');
     assert.deepStrictEqual(picker.visibility, [true]);
     assert.deepStrictEqual(pickerRows(picker), [
-      { label: 'pvginkel/KubeCoder', alwaysShow: true, repo: 'pvginkel/KubeCoder' },
+      { label: 'KubeCoderApp/KubeCoder', alwaysShow: true, repo: 'KubeCoderApp/KubeCoder' },
       { label: 'pvginkel/DesignAssistant', alwaysShow: true, repo: 'pvginkel/DesignAssistant' },
     ]);
     // The spinner ran while the read was in flight and got out of the way when it landed.
@@ -4927,7 +4927,7 @@ test('a window with no manifest url configured checks nothing', async () => {
 // description reads the same whenever the suite runs: dated, and with the year.
 const NIGHTLY: Timer = {
   timerId: 't-a',
-  repo: 'pvginkel/KubeCoder',
+  repo: 'KubeCoderApp/KubeCoder',
   title: 'Nightly triage',
   prompt: 'Triage the inbox.',
   cron: '0 3 * * *',
@@ -5041,7 +5041,7 @@ test('the connect seed fills the timers view', async () => {
     assert.deepStrictEqual(
       rendered.map((item) => [item.label, item.id, item.description]),
       [
-        ['Nightly triage', 't-a', 'pvginkel/KubeCoder · 5 Jan 2030 03:00'],
+        ['Nightly triage', 't-a', 'KubeCoderApp/KubeCoder · 5 Jan 2030 03:00'],
         ['Weekly digest', 't-b', 'pvginkel/HelmCharts · 7 Jan 2030 09:00'],
       ]
     );
@@ -5123,7 +5123,7 @@ test('a one-off row follows its retries into the error state and announces nothi
     });
     await waitFor(() => timerRow(harness, 't-a').failedRuns === 1, 'the first failure');
     const [retrying] = await timerItems(harness);
-    assert.strictEqual(retrying.description, 'pvginkel/KubeCoder · retry 1 at 5 Jan 2030 04:00');
+    assert.strictEqual(retrying.description, 'KubeCoderApp/KubeCoder · retry 1 at 5 Jan 2030 04:00');
     assert.strictEqual(retrying.iconPath && retrying.iconPath.id, 'warning');
     assert.strictEqual(retrying.contextValue, TIMER_ROW_CONTEXT + ' run delete');
     assert.match(markdownTooltip(retrying)?.value || '', /Next run: retry 1 at 5 Jan 2030 04:00/);
@@ -5138,7 +5138,7 @@ test('a one-off row follows its retries into the error state and announces nothi
     });
     await waitFor(() => timerRow(harness, 't-a').inError, 'the error state');
     const [inError] = await timerItems(harness);
-    assert.strictEqual(inError.description, 'pvginkel/KubeCoder · in error');
+    assert.strictEqual(inError.description, 'KubeCoderApp/KubeCoder · in error');
     assert.strictEqual(inError.iconPath && inError.iconPath.id, 'circle-slash');
     assert.strictEqual(inError.contextValue, TIMER_ROW_CONTEXT + ' run delete');
     const hover = markdownTooltip(inError);
@@ -5212,7 +5212,7 @@ test('the timers view re-renders when the day changes in the timer zone', async 
   try {
     const renders = countTimerRenders(harness);
     const [before] = await timerItems(harness);
-    assert.strictEqual(before.description, 'pvginkel/KubeCoder · 20 Sep 03:00');
+    assert.strictEqual(before.description, 'KubeCoderApp/KubeCoder · 20 Sep 03:00');
     assert.match(markdownTooltip(before)?.value || '', /Last success: 03:00 in /);
     const requests = harness.controller.requests.length;
 
@@ -5222,7 +5222,7 @@ test('the timers view re-renders when the day changes in the timer zone', async 
     assert.strictEqual(renders(), 1);
 
     const [after] = await timerItems(harness);
-    assert.strictEqual(after.description, 'pvginkel/KubeCoder · 03:00');
+    assert.strictEqual(after.description, 'KubeCoderApp/KubeCoder · 03:00');
     assert.match(markdownTooltip(after)?.value || '', /Last success: 19 Sep 03:00 in /);
 
     // The re-render arms the next day's: the fleet stays quiet and the view keeps up.
@@ -5231,7 +5231,7 @@ test('the timers view re-renders when the day changes in the timer zone', async 
     await harness.clock.advance(1);
     assert.strictEqual(renders(), 2);
     const [nextDay] = await timerItems(harness);
-    assert.strictEqual(nextDay.description, 'pvginkel/KubeCoder · 20 Sep 03:00');
+    assert.strictEqual(nextDay.description, 'KubeCoderApp/KubeCoder · 20 Sep 03:00');
     assert.strictEqual(harness.controller.requests.length, requests);
   } finally {
     await harness.close();
@@ -5438,7 +5438,7 @@ test('delete confirms in a modal and then deletes the timer', async () => {
 
     assert.deepStrictEqual(harness.host.warnings, [
       {
-        message: 'Delete timer Nightly triage · pvginkel/KubeCoder?',
+        message: 'Delete timer Nightly triage · KubeCoderApp/KubeCoder?',
         modal: true,
         detail: "It runs no more, and it can't be restored.",
         items: ['Delete'],

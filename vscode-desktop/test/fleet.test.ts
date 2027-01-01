@@ -342,7 +342,7 @@ test('an undecodable or id-less frame is dropped, reported without its payload',
 
 // A timer as a `timer` frame carries one. The store keys on `timerId` and orders on the title and
 // the repo, so the fixture states those and the rest of the required shape.
-function timer(timerId: string, title: string, repo = 'pvginkel/KubeCoder'): Timer {
+function timer(timerId: string, title: string, repo = 'KubeCoderApp/KubeCoder'): Timer {
   return {
     timerId,
     repo,
@@ -425,11 +425,11 @@ test('a re-seed and a clear both drop every timer', () => {
 test('timers are listed by title, then by repo, then by id', () => {
   const { store } = storeWithChanges();
   store.applyTimer(timer('t-4', 'Weekly digest'));
-  store.applyTimer(timer('t-3', 'Nightly triage', 'pvginkel/KubeCoder'));
+  store.applyTimer(timer('t-3', 'Nightly triage', 'KubeCoderApp/KubeCoder'));
   store.applyTimer(timer('t-2', 'Nightly triage', 'pvginkel/HelmCharts'));
-  store.applyTimer(timer('t-1', 'Nightly triage', 'pvginkel/KubeCoder'));
+  store.applyTimer(timer('t-1', 'Nightly triage', 'KubeCoderApp/KubeCoder'));
 
-  assert.deepStrictEqual(timerIds(store), ['t-2', 't-1', 't-3', 't-4']);
+  assert.deepStrictEqual(timerIds(store), ['t-1', 't-3', 't-2', 't-4']);
 });
 
 test('a timer frame and a timer-gone frame are decoded and applied', () => {

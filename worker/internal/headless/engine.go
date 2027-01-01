@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/fleetmcp"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // IdleTTL is the headless idle-reaper window (slice 075): a session with no request for this long is

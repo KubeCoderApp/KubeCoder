@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // A restore nudge for a session whose turn had finished with a background shell still running — the

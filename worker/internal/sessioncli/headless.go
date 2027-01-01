@@ -9,8 +9,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
 )
 
 // The `kc session` headless-drive subcommands (slice 075, CT-14/15): create-headless / send /

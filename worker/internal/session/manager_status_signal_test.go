@@ -3,10 +3,10 @@ package session
 import (
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/notify"
-	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/notify"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/opensession"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 )
 
 // TS-01-01 (WK-02): a successful create fires the status-changed signal EXACTLY ONCE (one

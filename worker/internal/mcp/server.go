@@ -3,8 +3,8 @@ package mcp
 import (
 	"net/http"
 
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 )
 
 // serverName / serverVersion identify the worker's MCP server in the protocol handshake.

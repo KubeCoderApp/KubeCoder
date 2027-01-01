@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 func noop() error { return nil }

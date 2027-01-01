@@ -3,7 +3,7 @@ package setup
 import (
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
 )
 
 func stepNames(steps []namedStep) []string {

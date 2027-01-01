@@ -817,9 +817,9 @@ function buttonsOn(view: string, contextValue: string): string[] {
 function environment(overrides: Partial<Environment> = {}): Environment {
   return {
     envId: 'env-a',
-    repo: 'pvginkel/KubeCoder',
+    repo: 'KubeCoderApp/KubeCoder',
     repos: [
-      { url: 'https://github.com/pvginkel/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
+      { url: 'https://github.com/KubeCoderApp/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
     ],
     profile: 'default',
     status: 'running',
@@ -1274,7 +1274,7 @@ test('no button reaches another row kind or the capacity view', () => {
 function timer(overrides: Partial<Timer> = {}): Timer {
   return {
     timerId: 't-1',
-    repo: 'pvginkel/KubeCoder',
+    repo: 'KubeCoderApp/KubeCoder',
     title: 'Nightly triage',
     prompt: 'Triage the inbox.',
     cron: '0 3 * * *',

@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/confighash"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // establishConfigHash records the hash of the PRIMARY checkout's config.yaml (WorkRoot/<env.cwd>), so

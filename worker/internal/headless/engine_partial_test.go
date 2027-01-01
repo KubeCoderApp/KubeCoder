@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/claudeshim"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // Every headless turn runs with `--include-partial-messages` (buildArgv), so stdout carries a

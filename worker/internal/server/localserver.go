@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
-	"github.com/pvginkel/KubeCoder/worker/internal/problem"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/problem"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // NewLocal builds the UNAUTHENTICATED localhost sub-path handler (split 2). It is mounted only

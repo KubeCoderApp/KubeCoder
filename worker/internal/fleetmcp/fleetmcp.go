@@ -13,7 +13,7 @@ package fleetmcp
 import (
 	"path/filepath"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
 )
 
 // URLEnvVar and TokenEnvVar are the pod variables the controller projects onto the dev container of

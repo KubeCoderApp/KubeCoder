@@ -4048,7 +4048,7 @@ def test_the_notification_heads_with_the_outcome(reason, head) -> None:  # 228 V
     msg = render.timer_failure_notification(
         make_timer(), timer_failure(reason), {}, retries_used_up=False
     )
-    assert msg.text == f"{head}: Nightly triage · pvginkel/KubeCoder — " + render.timer_reason(
+    assert msg.text == f"{head}: Nightly triage · KubeCoderApp/KubeCoder — " + render.timer_reason(
         timer_failure(reason), {}
     )
     assert msg.buttons == []
@@ -4060,7 +4060,7 @@ def test_a_start_failure_lists_its_judged_environment() -> None:  # 228 V12
     )
     msg = render.timer_failure_notification(make_timer(), failure, _LABELS, retries_used_up=False)
     assert msg.text == (
-        "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — could not start KubeCoder-1:\n"
+        "❌ Timer failed: Nightly triage · KubeCoderApp/KubeCoder — could not start KubeCoder-1:\n"
         "• KubeCoder-1: error after its start"
     )
 
@@ -4075,7 +4075,7 @@ def test_the_notification_that_enters_the_error_state_says_the_retries_are_used_
         retries_used_up=True,
     )
     assert plain.text == (
-        "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — timed out in KubeCoder-1\n"
+        "❌ Timer failed: Nightly triage · KubeCoderApp/KubeCoder — timed out in KubeCoder-1\n"
         f"{used_up}"
     )
     assert plain.buttons == []
@@ -4086,7 +4086,7 @@ def test_the_notification_that_enters_the_error_state_says_the_retries_are_used_
         retries_used_up=True,
     )
     assert judged.text == (
-        "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — every environment was in use:\n"
+        "⏭ Timer skipped: Nightly triage · KubeCoderApp/KubeCoder — every environment was in use:\n"
         "• KubeCoder-1: session claude-2 is working\n"
         f"{used_up}"
     )
@@ -4182,7 +4182,7 @@ def _row(timer, now: datetime = _TIMER_NOW) -> str:
 )
 def test_a_timer_time_reads_in_its_own_zone_unlabelled(now, shown) -> None:  # 228 V14
     # A `0 3 * * *` timer reads 03:00 — no zone named — with its date when it is not today there.
-    assert _row(make_timer(), now) == f"🕒 Nightly triage · pvginkel/KubeCoder · {shown}"
+    assert _row(make_timer(), now) == f"🕒 Nightly triage · KubeCoderApp/KubeCoder · {shown}"
 
 
 def test_a_timer_with_no_next_run_says_so() -> None:  # 228 V08
@@ -4230,7 +4230,7 @@ _RETRY_AT = datetime(2026, 9, 19, 7, 0, tzinfo=UTC)
 def test_a_pending_retry_reads_its_number_and_when_it_is_due() -> None:  # 255 V09
     # The row keeps the icon of the failure the retry follows; the retry's time is the next run.
     retry = make_one_off(failed_runs=2, retry_at=_RETRY_AT, last_failure=timer_failure())
-    assert _row(retry) == "⏭ Nightly triage · pvginkel/KubeCoder · retry 2 at 09:00"
+    assert _row(retry) == "⏭ Nightly triage · KubeCoderApp/KubeCoder · retry 2 at 09:00"
     lines = _detail(retry).text.splitlines()
     assert lines[1:4] == [
         "Schedule: at 03:00",
@@ -4248,7 +4248,7 @@ def test_a_retry_due_on_another_day_reads_its_date() -> None:  # 255 V09
 def test_a_retry_in_flight_is_no_next_run() -> None:  # 255 V09 / the attachment's assertion 4
     # The retry was consumed as its run started: the count stays, nothing reads as a pending retry.
     in_flight = make_one_off(failed_runs=2, running=timer_running(), last_failure=timer_failure())
-    assert _row(in_flight) == "⏳ Nightly triage · pvginkel/KubeCoder · no next run"
+    assert _row(in_flight) == "⏳ Nightly triage · KubeCoderApp/KubeCoder · no next run"
     assert "Next run: no next run" in _detail(in_flight).text.splitlines()
     assert "retry" not in _detail(in_flight).text
 
@@ -4256,7 +4256,7 @@ def test_a_retry_in_flight_is_no_next_run() -> None:  # 255 V09 / the attachment
 def test_the_error_state_reads_apart_from_an_ordinary_failure() -> None:  # 255 V09
     failure = timer_failure(TimerFailureReason.timeout, env_id="e-1")
     errored = make_one_off(failed_runs=4, last_failure=failure)
-    assert _row(errored) == "⛔ Nightly triage · pvginkel/KubeCoder · in error"
+    assert _row(errored) == "⛔ Nightly triage · KubeCoderApp/KubeCoder · in error"
     msg = _detail(errored)
     assert msg.text.splitlines()[2:5] == [
         "Next run: no next run",
@@ -4267,7 +4267,7 @@ def test_the_error_state_reads_apart_from_an_ordinary_failure() -> None:  # 255 
     assert [[b.text for b in row] for row in msg.buttons] == [["Run now", "Delete"], ["« Back"]]
     # a one-off whose last run failed outside its retries reads as any failed timer
     plain = make_one_off(last_failure=failure)
-    assert _row(plain) == "❌ Nightly triage · pvginkel/KubeCoder · no next run"
+    assert _row(plain) == "❌ Nightly triage · KubeCoderApp/KubeCoder · no next run"
     assert "In error" not in _detail(plain).text
 
 
@@ -4275,7 +4275,7 @@ def test_a_run_now_in_flight_in_the_error_state_reads_both() -> None:  # 255 V09
     running = make_one_off(
         failed_runs=4, running=timer_running("e-1"), last_failure=timer_failure()
     )
-    assert _row(running) == "⏳ Nightly triage · pvginkel/KubeCoder · in error"
+    assert _row(running) == "⏳ Nightly triage · KubeCoderApp/KubeCoder · in error"
     assert _detail(running).text.splitlines()[3:5] == [
         "⛔ In error. Its retries are used up: it runs again only on Run now.",
         "⏳ Running since 03:00 in KubeCoder-1",
@@ -4284,7 +4284,7 @@ def test_a_run_now_in_flight_in_the_error_state_reads_both() -> None:  # 255 V09
 
 def test_a_cron_timer_never_reads_a_retry_or_the_error_state() -> None:  # 255 V03
     failed = make_timer(last_failure=timer_failure(TimerFailureReason.timeout, env_id="e-1"))
-    assert _row(failed) == "❌ Nightly triage · pvginkel/KubeCoder · 03:00"
+    assert _row(failed) == "❌ Nightly triage · KubeCoderApp/KubeCoder · 03:00"
     text = _detail(failed).text
     assert "Next run: 03:00" in text.splitlines()
     assert "retry" not in text and "In error" not in text
@@ -4326,7 +4326,7 @@ def test_the_timer_detail_splits_the_last_success_from_the_last_failure() -> Non
     )
     msg = _detail(make_timer(last_success=success, last_failure=failure))
     assert msg.text == (
-        "<b>Nightly triage</b> · pvginkel/KubeCoder\n"
+        "<b>Nightly triage</b> · KubeCoderApp/KubeCoder\n"
         "Schedule: cron <code>0 3 * * *</code>\n"
         "Next run: 03:00\n"
         "Last success: 18 Sep 03:00 in KubeCoder-1\n"
@@ -4445,7 +4445,7 @@ def test_the_worst_case_timer_detail_fits_telegram() -> None:  # 228 V06
 def test_the_timer_delete_confirm_names_the_timer_and_returns_to_its_detail() -> None:  # V06
     msg = render.timer_delete_confirm(make_timer(), token="ab12cd34", index="1")
     assert msg.text == (
-        "Delete timer <b>Nightly triage</b> · pvginkel/KubeCoder?\n"
+        "Delete timer <b>Nightly triage</b> · KubeCoderApp/KubeCoder?\n"
         "It runs no more, and it can't be restored."
     )
     assert [b.text for b in msg.buttons[0]] == ["Yes, delete", "« Back"]

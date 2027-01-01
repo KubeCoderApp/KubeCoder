@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
 )
 
 // fakeRunner records every spec it is asked to run and scripts failure + combined output per

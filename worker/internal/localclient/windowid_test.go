@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
 )
 
 // captureBody runs a client call against a server that records the raw request body + path.

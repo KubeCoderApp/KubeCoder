@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
 )
 
 // useClaudeHome points cfg.Home at a t.TempDir() carrying Claude's status directory and returns that

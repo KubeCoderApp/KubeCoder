@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
-	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/setupstate"
 )
 
 // cdTarget parses the `cd <dir>` target out of the inner `bash -lc 'export … && cd <dir> && exec …'`

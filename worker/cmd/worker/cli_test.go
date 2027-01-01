@@ -11,19 +11,19 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
-	"github.com/pvginkel/KubeCoder/worker/internal/envcheckcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/kaniko"
-	"github.com/pvginkel/KubeCoder/worker/internal/lifecyclecli"
-	"github.com/pvginkel/KubeCoder/worker/internal/manual"
-	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
-	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
-	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/catalogcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cexec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/envcheckcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/envdescribecli"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/kaniko"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/lifecyclecli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/manual"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/projectcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/renamecli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sessioncli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/statuscli"
 )
 
 // runCLI drives a freshly-built root command with the given args, capturing stdout/stderr and the
@@ -724,7 +724,7 @@ func TestEnvCheckTakesExactlyOneFileAndNoFlag(t *testing.T) {
 	for _, argv := range [][]string{
 		{"env", "check"},
 		{"env", "check", "a.yaml", "b.yaml"},
-		{"env", "check", "--repo", "pvginkel/KubeCoder", "a.yaml"},
+		{"env", "check", "--repo", "KubeCoderApp/KubeCoder", "a.yaml"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
 			origCheck, origDeps := envCheck, envCheckDeps

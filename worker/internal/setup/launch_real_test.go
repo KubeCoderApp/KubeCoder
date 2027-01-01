@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
-	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/tmuxtest"
 )
 
 // The launch chain below runs REAL tmux (per the real-implementation testing policy): each test owns

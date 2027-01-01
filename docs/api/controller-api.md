@@ -1725,7 +1725,7 @@ Every change to a timer is pushed on the fleet stream's [timer channel](#the-tim
 ```jsonc
 {
   "timerId": "3f9a1c2e",                  // opaque, assigned on create
-  "repo": "pvginkel/KubeCoder",           // owner/Name — the project
+  "repo": "KubeCoderApp/KubeCoder",       // owner/Name — the project
   "title": "Nightly triage",
   "prompt": "…",
   "at": null,                             // a one-off's instant, in UTC …
@@ -1949,7 +1949,7 @@ retry (`retryAt`, below).
 
 ### `POST /timers` — create
 ```jsonc
-{ "repo": "pvginkel/KubeCoder", "title": "Nightly triage", "prompt": "…",
+{ "repo": "KubeCoderApp/KubeCoder", "title": "Nightly triage", "prompt": "…",
   "cron": "0 3 * * *",                          // or "at": "2026-09-20T09:00:00+02:00" — exactly one
   "model": "opus", "reasoningEffort": "high" }  // optional; absent, null or empty → the engine's default
 ```
@@ -2043,7 +2043,7 @@ A **prompt run** is one prompt the controller runs once, at once, as it runs a t
 
 ### `POST /prompt-runs` — run a prompt
 ```jsonc
-{ "repo": "pvginkel/KubeCoder", "prompt": "…",
+{ "repo": "KubeCoderApp/KubeCoder", "prompt": "…",
   "model": "opus", "reasoningEffort": "high",          // optional; absent, null or empty → the engine's default
   "webhookUrl": "https://hooks.example/prompt-runs" }  // optional; absent or null → no delivery
 ```
@@ -2080,14 +2080,14 @@ the stop of the environment it reached, the point where a timer's run writes its
 // POST <webhookUrl>, Content-Type: application/json — no signature, secret or authorization header
 {
   "runId": "8c1f4e2a9b7d3c60",               // the id the 202 answered
-  "repo": "pvginkel/KubeCoder",
+  "repo": "KubeCoderApp/KubeCoder",
   "success": null,                           // exactly one of success / failure is set
   "failure": {
     "scheduledFor": "2026-09-30T09:00:00Z",  // scheduledFor and startedAt: the moment the run was asked for
     "startedAt": "2026-09-30T09:00:00Z",
     "endedAt": "2026-09-30T09:14:40Z",
     "outcome": "failed", "reason": "turn-error",
-    "envId": "pvginkel-kubecoder-000002", "sessionName": "claude-3",
+    "envId": "kubecoderapp-kubecoder-000002", "sessionName": "claude-3",
     "result": "…", "judged": [], "conversationId": "0f5c2a9e-…"
   },
   "log": [ "…" ]                             // the condensed log lines; null when the run reached no session or the read failed

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/claudeshim"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // R1 (card #958): a task the model left running holds the send open, and after a minute of silence

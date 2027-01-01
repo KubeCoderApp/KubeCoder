@@ -1,4 +1,4 @@
-module github.com/pvginkel/KubeCoder/worker
+module github.com/KubeCoderApp/KubeCoder/worker
 
 go 1.26.0
 

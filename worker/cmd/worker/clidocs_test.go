@@ -9,8 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/clidocs"
-	"github.com/pvginkel/KubeCoder/worker/internal/manual"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/clidocs"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/manual"
 )
 
 // unsetManualURL removes the manual-URL variable from this process for the duration of the test.

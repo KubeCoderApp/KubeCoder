@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/claudeshim"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // A busy session takes an opted-in send into its turn in flight: the turn writes the message into

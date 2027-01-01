@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 )
 
 // connect builds the MCP server for rt, serves its Streamable HTTP handler on an httptest

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
 )
 
 // The bring-up establish runs in an env with NO code-tunnel capability: cfg.TunnelEnabled() is false

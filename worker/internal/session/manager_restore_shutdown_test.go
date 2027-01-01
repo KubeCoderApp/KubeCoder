@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // assertRowStatus checks the PERSISTED row's restore disambiguator.

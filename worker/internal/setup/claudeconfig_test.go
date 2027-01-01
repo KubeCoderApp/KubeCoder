@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/internaltest"
 )
 
 // tinyLockOpts is a fast, deterministic lock budget for the acquire tests: real staleness window but

@@ -3,7 +3,7 @@ package session
 import (
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
 )
 
 // DeriveLastActivity answers "when did this INTERACTIVE session last see a message?" from the

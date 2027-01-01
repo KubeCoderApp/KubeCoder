@@ -33,9 +33,9 @@ and what `Test root`'s `uv run --no-sync pytest -n 4` then runs in.
 
 ## What is outside the workspace
 
-- **`worker/`** — a standalone **Go** module (`github.com/pvginkel/KubeCoder/worker`, Go 1.26). It
-  consumes the contracts not as a Python import but as a generated Go projection; that codegen and its
-  CI drift gate are [go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md) (D067).
+- **`worker/`** — a standalone **Go** module (`github.com/KubeCoderApp/KubeCoder/worker`, Go 1.26).
+  It consumes the contracts not as a Python import but as a generated Go projection; that codegen and
+  its CI drift gate are [go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md) (D067).
 - **`vscode-extension/`** and **`vscode-desktop/`** — the in-pod extension and the desktop one, two
   independent Node projects with a lockfile and a `node_modules` each, sharing neither and in no npm
   workspace. Both are TypeScript compiled by `tsc`

@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // timerDoc is a surface-① Timer as the controller serialises it, carrying one field the tolerant
 // subset does not read (`futureField`), so the verbatim Raw is witnessed.
-const timerDoc = `{"timerId":"3f9a1c2e","repo":"pvginkel/KubeCoder","title":"Nightly triage",` +
+const timerDoc = `{"timerId":"3f9a1c2e","repo":"KubeCoderApp/KubeCoder","title":"Nightly triage",` +
 	`"prompt":"Triage the inbox.\nThen report.","at":null,"cron":"0 3 * * *","timezone":"Europe/Amsterdam",` +
 	`"model":null,"reasoningEffort":null,"createdAt":"2026-09-18T08:00:00Z","nextRunAt":"2026-09-20T01:00:00Z",` +
 	`"lastScheduledFor":"2026-09-19T01:00:00Z","running":null,` +

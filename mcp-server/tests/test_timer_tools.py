@@ -32,7 +32,7 @@ def timer_json(timer_id: str = "t-1", **extra: Any) -> dict[str, Any]:
     """A minimal valid cron ``Timer`` wire body (camelCase) that has never run."""
     return {
         "timerId": timer_id,
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Nightly triage",
         "prompt": "Triage the open issues.",
         "cron": "0 3 * * *",
@@ -141,10 +141,10 @@ def test_list_timers_passes_the_repo_filter() -> None:
     seen: list[httpx.Request] = []
     context = make_context(_recorder(httpx.Response(200, json={"items": []}), seen))
 
-    result = call_tool(context, "list_timers", {"repo": "pvginkel/KubeCoder"})
+    result = call_tool(context, "list_timers", {"repo": "KubeCoderApp/KubeCoder"})
 
     assert result.isError is False
-    assert dict(seen[0].url.params) == {"repo": "pvginkel/KubeCoder"}
+    assert dict(seen[0].url.params) == {"repo": "KubeCoderApp/KubeCoder"}
     assert result.structuredContent["result"] == []
 
 
@@ -158,7 +158,7 @@ def test_list_timers_rows_are_headlines() -> None:
     assert row == {
         "timer_id": "t-1",
         "title": "Nightly triage",
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "schedule": "cron 0 3 * * *",
         "next_run_at": "2026-09-19T03:00:00+02:00",
         "last_run_at": "2026-09-18T03:00:00+02:00",
@@ -317,7 +317,7 @@ def test_create_timer_posts_the_camelcase_body_and_reports_id_and_next_run() -> 
         context,
         "create_timer",
         {
-            "repo": "pvginkel/KubeCoder",
+            "repo": "KubeCoderApp/KubeCoder",
             "title": "Nightly triage",
             "prompt": "Triage the open issues.",
             "cron": "0 3 * * *",
@@ -331,7 +331,7 @@ def test_create_timer_posts_the_camelcase_body_and_reports_id_and_next_run() -> 
     assert (request.method, request.url.path) == ("POST", "/timers")
     assert request.headers["authorization"] == "Bearer api-token"
     assert json.loads(request.content) == {
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Nightly triage",
         "prompt": "Triage the open issues.",
         "cron": "0 3 * * *",
@@ -356,7 +356,7 @@ def test_create_timer_one_off_keeps_its_offset_and_omits_what_was_not_given() ->
         context,
         "create_timer",
         {
-            "repo": "pvginkel/KubeCoder",
+            "repo": "KubeCoderApp/KubeCoder",
             "title": "Once",
             "prompt": "p",
             "at": "2026-09-20T09:00:00+02:00",
@@ -365,7 +365,7 @@ def test_create_timer_one_off_keeps_its_offset_and_omits_what_was_not_given() ->
 
     assert result.isError is False
     assert json.loads(seen[0].content) == {
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Once",
         "prompt": "p",
         "at": "2026-09-20T09:00:00+02:00",
@@ -382,7 +382,7 @@ def test_create_timer_refusal_is_a_tool_error_with_its_detail() -> None:
     result = call_tool(
         context,
         "create_timer",
-        {"repo": "pvginkel/KubeCoder", "title": "t", "prompt": "p", "cron": "* * *"},
+        {"repo": "KubeCoderApp/KubeCoder", "title": "t", "prompt": "p", "cron": "* * *"},
     )
 
     text = tool_error_text(result)
@@ -398,7 +398,12 @@ def test_create_timer_at_without_an_offset_is_refused_before_the_controller() ->
     result = call_tool(
         context,
         "create_timer",
-        {"repo": "pvginkel/KubeCoder", "title": "t", "prompt": "p", "at": "2026-09-20T09:00:00"},
+        {
+            "repo": "KubeCoderApp/KubeCoder",
+            "title": "t",
+            "prompt": "p",
+            "at": "2026-09-20T09:00:00",
+        },
     )
 
     assert "\nat\n  Input should have timezone info" in tool_error_text(result)
@@ -527,7 +532,7 @@ def test_run_prompt_posts_the_camelcase_body_and_replies_with_the_run_id() -> No
         context,
         "run_prompt",
         {
-            "repo": "pvginkel/KubeCoder",
+            "repo": "KubeCoderApp/KubeCoder",
             "prompt": "Triage the open issues.",
             "model": "opus",
             "reasoning_effort": "high",
@@ -540,7 +545,7 @@ def test_run_prompt_posts_the_camelcase_body_and_replies_with_the_run_id() -> No
     assert (request.method, request.url.path) == ("POST", "/prompt-runs")
     assert request.headers["authorization"] == "Bearer api-token"
     assert json.loads(request.content) == {
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "prompt": "Triage the open issues.",
         "model": "opus",
         "reasoningEffort": "high",
@@ -554,10 +559,10 @@ def test_run_prompt_omits_what_was_not_given() -> None:
     seen: list[httpx.Request] = []
     context = make_context(_recorder(httpx.Response(202, json={"runId": "8c1f4e2a9b7d3c60"}), seen))
 
-    result = call_tool(context, "run_prompt", {"repo": "pvginkel/KubeCoder", "prompt": "p"})
+    result = call_tool(context, "run_prompt", {"repo": "KubeCoderApp/KubeCoder", "prompt": "p"})
 
     assert result.isError is False
-    assert json.loads(seen[0].content) == {"repo": "pvginkel/KubeCoder", "prompt": "p"}
+    assert json.loads(seen[0].content) == {"repo": "KubeCoderApp/KubeCoder", "prompt": "p"}
 
 
 def test_run_prompt_refusal_is_a_tool_error_with_its_detail() -> None:
@@ -570,7 +575,7 @@ def test_run_prompt_refusal_is_a_tool_error_with_its_detail() -> None:
     result = call_tool(
         context,
         "run_prompt",
-        {"repo": "pvginkel/KubeCoder", "prompt": "p", "webhook_url": "/relative"},
+        {"repo": "KubeCoderApp/KubeCoder", "prompt": "p", "webhook_url": "/relative"},
     )
 
     text = tool_error_text(result)

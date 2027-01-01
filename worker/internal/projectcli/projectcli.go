@@ -22,7 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
 )
 
 // The execution verbs. Their values are the cobra subcommand names AND the manifest field selector

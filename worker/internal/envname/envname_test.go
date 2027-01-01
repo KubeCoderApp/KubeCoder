@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/envname"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/envname"
 )
 
 // TS-01-01: Write creates the parent directory (which did not yet exist) and the file holds exactly

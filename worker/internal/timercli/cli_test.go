@@ -11,18 +11,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 const (
-	envID = "pvginkel-kubecoder-a3efb1"
-	token = "pvginkel-kubecoder-a3efb1.s3cret"
+	envID = "kubecoderapp-kubecoder-a3efb1"
+	token = "kubecoderapp-kubecoder-a3efb1.s3cret"
 )
 
 // cronTimer is a timer read in Europe/Amsterdam (UTC+2 in September): its 01:00Z next run is 03:00
 // there. It has run both ways.
-const cronTimer = `{"timerId":"3f9a1c2e","repo":"pvginkel/KubeCoder","title":"Nightly triage",` +
+const cronTimer = `{"timerId":"3f9a1c2e","repo":"KubeCoderApp/KubeCoder","title":"Nightly triage",` +
 	`"prompt":"Triage the inbox.","at":null,"cron":"0 3 * * *","timezone":"Europe/Amsterdam",` +
 	`"model":null,"reasoningEffort":null,"createdAt":"2026-09-10T08:00:00Z","nextRunAt":"2026-09-20T01:00:00Z",` +
 	`"lastScheduledFor":"2026-09-19T01:00:00Z","running":null,` +
@@ -31,21 +31,21 @@ const cronTimer = `{"timerId":"3f9a1c2e","repo":"pvginkel/KubeCoder","title":"Ni
 
 // oneOff has consumed its only occurrence and never succeeded. Its failure left no retry state, as
 // one read from a store older than the retries does.
-const oneOff = `{"timerId":"77b0","repo":"pvginkel/KubeCoder","title":"Release notes","prompt":"Draft them.",` +
+const oneOff = `{"timerId":"77b0","repo":"KubeCoderApp/KubeCoder","title":"Release notes","prompt":"Draft them.",` +
 	`"at":"2026-09-19T07:30:00Z","cron":null,"timezone":"Europe/Amsterdam","model":"opus","reasoningEffort":"high",` +
 	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":null,"lastScheduledFor":"2026-09-19T07:30:00Z","running":null,` +
 	`"lastSuccess":null,` +
 	`"lastFailure":{"scheduledFor":"2026-09-19T07:30:00Z","startedAt":"2026-09-19T07:30:00Z","endedAt":"2026-09-19T08:00:00Z","outcome":"failed","reason":"timeout","envId":"e","sessionName":"s","result":null,"judged":[]},"failedRuns":null,"retryAt":null,"inError":false}`
 
 // neverRun is a fresh timer: nothing but its next run.
-const neverRun = `{"timerId":"c0ffee","repo":"pvginkel/KubeCoder","title":"Weekly deps","prompt":"Bump.",` +
+const neverRun = `{"timerId":"c0ffee","repo":"KubeCoderApp/KubeCoder","title":"Weekly deps","prompt":"Bump.",` +
 	`"at":null,"cron":"30 9 * * 1","timezone":"Europe/Amsterdam","model":null,"reasoningEffort":null,` +
 	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":"2026-09-21T07:30:00Z","lastScheduledFor":null,` +
 	`"running":null,"lastSuccess":null,"lastFailure":null,"failedRuns":null,"retryAt":null,"inError":false}`
 
 // retryPending is a one-off whose `at` run was skipped: its first retry is due an hour after that
 // run ended, and is its next run.
-const retryPending = `{"timerId":"d16e","repo":"pvginkel/KubeCoder","title":"Digest","prompt":"Write it.",` +
+const retryPending = `{"timerId":"d16e","repo":"KubeCoderApp/KubeCoder","title":"Digest","prompt":"Write it.",` +
 	`"at":"2026-09-19T07:00:00Z","cron":null,"timezone":"Europe/Amsterdam","model":null,"reasoningEffort":null,` +
 	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":"2026-09-19T08:00:05Z","lastScheduledFor":"2026-09-19T07:00:00Z","running":null,` +
 	`"lastSuccess":null,` +
@@ -54,7 +54,7 @@ const retryPending = `{"timerId":"d16e","repo":"pvginkel/KubeCoder","title":"Dig
 
 // retryInFlight is a one-off whose second retry is running: the retry was consumed as its run
 // started, so no retry is pending and it has no next run.
-const retryInFlight = `{"timerId":"9a7e","repo":"pvginkel/KubeCoder","title":"Purge","prompt":"Purge it.",` +
+const retryInFlight = `{"timerId":"9a7e","repo":"KubeCoderApp/KubeCoder","title":"Purge","prompt":"Purge it.",` +
 	`"at":"2026-09-19T02:00:00Z","cron":null,"timezone":"Europe/Amsterdam","model":null,"reasoningEffort":null,` +
 	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":null,"lastScheduledFor":"2026-09-19T04:20:00Z",` +
 	`"running":{"scheduledFor":"2026-09-19T04:20:00Z","startedAt":"2026-09-19T04:20:01Z","envId":"e","sessionName":"s","startedEnvironment":false,"queuedUntil":null},` +
@@ -63,7 +63,7 @@ const retryInFlight = `{"timerId":"9a7e","repo":"pvginkel/KubeCoder","title":"Pu
 	`"failedRuns":2,"retryAt":null,"inError":false}`
 
 // usedUp is a one-off in the error state: its `at` run and its three retries all failed.
-const usedUp = `{"timerId":"5eeb","repo":"pvginkel/KubeCoder","title":"Sweep","prompt":"Sweep it.",` +
+const usedUp = `{"timerId":"5eeb","repo":"KubeCoderApp/KubeCoder","title":"Sweep","prompt":"Sweep it.",` +
 	`"at":"2026-09-18T18:00:00Z","cron":null,"timezone":"Europe/Amsterdam","model":null,"reasoningEffort":null,` +
 	`"createdAt":"2026-09-18T08:00:00Z","nextRunAt":null,"lastScheduledFor":"2026-09-18T21:30:00Z","running":null,` +
 	`"lastSuccess":null,` +

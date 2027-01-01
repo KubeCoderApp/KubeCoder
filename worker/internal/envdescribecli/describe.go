@@ -48,11 +48,11 @@ import (
 	"io"
 	"strings"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
-	"github.com/pvginkel/KubeCoder/worker/internal/clitext"
-	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cliproblem"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/clitext"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/confighash"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // Client is the pair of authenticated reads describe makes: the env self-read and its image drift.

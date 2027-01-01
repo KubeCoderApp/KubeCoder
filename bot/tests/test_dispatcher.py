@@ -5858,8 +5858,8 @@ def test_an_observed_in_use_skip_broadcasts_loud_with_its_judged_lines(controlle
         assert sorted(p["chat_id"] for p in sends) == sorted([ALERT_CHAT_ID, OTHER_CHAT_ID])
         for p in sends:
             assert p["text"] == (
-                "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — every environment was in"
-                " use:\n• KubeCoder-1: session claude-2 is working\n"
+                "⏭ Timer skipped: Nightly triage · KubeCoderApp/KubeCoder — every environment was"
+                " in use:\n• KubeCoder-1: session claude-2 is working\n"
                 "• KubeCoder-2: its setup is still running"
             )
             assert not p.get("disable_notification")  # LOUD: falsy-or-absent
@@ -5878,7 +5878,7 @@ def test_an_observed_failure_names_the_environment_it_reached(controller) -> Non
         await d.timer_frame(make_timer(last_failure=failure))
         sends = d.rec.of("sendMessage")
         assert [p["text"] for p in sends] == [
-            "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — timed out in KubeCoder-1"
+            "❌ Timer failed: Nightly triage · KubeCoderApp/KubeCoder — timed out in KubeCoder-1"
         ]
         assert not sends[0].get("disable_notification")
 
@@ -5895,7 +5895,7 @@ def test_an_environment_the_bot_does_not_hold_is_named_by_its_env_id(controller)
         )
         await d.timer_frame(make_timer(last_failure=failure))
         assert d.rec.last_text() == (
-            "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — no capacity to start an"
+            "⏭ Timer skipped: Nightly triage · KubeCoderApp/KubeCoder — no capacity to start an"
             " environment:\n• KubeCoder-1: not running (stopped)\n• e-9: not running (stopped)"
         )
 
@@ -6007,7 +6007,7 @@ def test_a_one_off_whose_four_runs_fail_alerts_once_as_it_enters_the_error_state
         await d.timer_frame(make_one_off(failed_runs=4, last_failure=fourth))
         sends = d.rec.of("sendMessage")
         assert [p["text"] for p in sends] == [
-            "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — timed out in KubeCoder-1\n"
+            "❌ Timer failed: Nightly triage · KubeCoderApp/KubeCoder — timed out in KubeCoder-1\n"
             "Its retries are used up: it runs again only on Run now."
         ]
         assert not sends[0].get("disable_notification")
@@ -6015,7 +6015,7 @@ def test_a_one_off_whose_four_runs_fail_alerts_once_as_it_enters_the_error_state
         again = _cycle_failure(10, TimerFailureReason.turn_error)
         await d.timer_frame(make_one_off(failed_runs=4, last_failure=again))
         assert [p["text"] for p in d.rec.of("sendMessage")][1:] == [
-            "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — the turn ended in an error"
+            "❌ Timer failed: Nightly triage · KubeCoderApp/KubeCoder — the turn ended in an error"
         ]
 
     drive(controller, body)
@@ -6028,7 +6028,8 @@ def test_a_one_off_failure_outside_its_retries_alerts_as_today(controller) -> No
         await d.timer_frame(make_one_off())
         await d.timer_frame(make_one_off(last_failure=_cycle_failure(2)))
         assert [p["text"] for p in d.rec.of("sendMessage")] == [
-            "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — every environment was in use"
+            "⏭ Timer skipped: Nightly triage · KubeCoderApp/KubeCoder — every environment was in"
+            " use"
         ]
 
     drive(controller, body)
@@ -6098,7 +6099,7 @@ def test_home_timers_opens_every_projects_timers_by_next_run(controller) -> None
         assert listing["text"] == "<b>Timers</b> (2)"
         rows = _rows(listing)
         assert rows[0].startswith("🕒 Weekly · pvginkel/Other · ")
-        assert rows[1].startswith("🕒 Nightly triage · pvginkel/KubeCoder · ")
+        assert rows[1].startswith("🕒 Nightly triage · KubeCoderApp/KubeCoder · ")
         assert _callback_data(listing)[-1] == cb(render.CB_MENU, "home")
         assert len(d.rec.of("sendMessage")) == 1  # Home: the list is an edit
 
@@ -6112,7 +6113,7 @@ def test_a_timer_row_opens_its_detail_naming_its_environments(controller) -> Non
         token = await _open_timers(d, make_timer(_A, last_failure=failure))
         await d.tap(cb2(render.CB_TIMER, token, "0"), message_id=_TIMERS_MSG)
         detail = _screen(d)
-        assert detail["text"].startswith("<b>Nightly triage</b> · pvginkel/KubeCoder\n")
+        assert detail["text"].startswith("<b>Nightly triage</b> · KubeCoderApp/KubeCoder\n")
         assert "• KubeCoder-1: session claude-2 is working" in detail["text"]
         assert "<blockquote>Triage the open issues.</blockquote>" in detail["text"]
         assert _callback_data(detail) == [
@@ -6214,7 +6215,7 @@ def test_the_screens_follow_a_one_offs_retries_into_the_error_state(controller) 
             make_one_off(_A, failed_runs=3, retry_at=retry_at, last_failure=skipped)
         )
         [row] = _rows(_screen(d))
-        assert row.startswith("⏭ Nightly triage · pvginkel/KubeCoder · retry 3 at ")
+        assert row.startswith("⏭ Nightly triage · KubeCoderApp/KubeCoder · retry 3 at ")
         token = _timers_token(_screen(d))
         await d.tap(cb2(render.CB_TIMER, token, "0"), message_id=_TIMERS_MSG)
         assert "\nNext run: retry 3 at " in _screen(d)["text"]
@@ -6230,7 +6231,7 @@ def test_the_screens_follow_a_one_offs_retries_into_the_error_state(controller) 
             cb(render.CB_MENU, "tmr"),
         ]
         await d.tap(cb(render.CB_MENU, "tmr"), message_id=_TIMERS_MSG)
-        assert _rows(_screen(d)) == ["⛔ Nightly triage · pvginkel/KubeCoder · in error"]
+        assert _rows(_screen(d)) == ["⛔ Nightly triage · KubeCoderApp/KubeCoder · in error"]
 
     drive(controller, body)
 

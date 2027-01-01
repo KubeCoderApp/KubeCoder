@@ -87,7 +87,7 @@ from .conftest import (
     write_env,
 )
 
-REPO = "pvginkel/KubeCoder"
+REPO = "KubeCoderApp/KubeCoder"
 OTHER_REPO = "netide/Thing"
 TOKEN = "control-token"
 
@@ -98,8 +98,8 @@ AT = NOW + timedelta(minutes=5)
 # Seconds between a waiting run's attempts (slice 240).
 QUEUE_POLL = 0.01
 
-ALPHA = "pvginkel-kubecoder-000002"
-BETA = "pvginkel-kubecoder-000001"
+ALPHA = "kubecoderapp-kubecoder-000002"
+BETA = "kubecoderapp-kubecoder-000001"
 FOREIGN = "netide-thing-000004"
 
 
@@ -541,7 +541,7 @@ def test_a_due_timer_runs_in_the_first_available_environment_and_records_its_res
     h.add_env(BETA, name="beta")
     h.add_env(ALPHA, name="Alpha")
     h.add_env(FOREIGN, repo=OTHER_REPO, name="Aaa")
-    timer = h.create(repo="PVGinkel/kubecoder", model="opus", reasoning_effort="high")
+    timer = h.create(repo="KUBECODERAPP/kubecoder", model="opus", reasoning_effort="high")
     h.streams.default = [log_frame("working", 12), b": keepalive\n\n", result_frame("All done.")]
 
     asyncio.run(h.run_at(AT))
@@ -688,19 +688,19 @@ def test_no_available_environment_skips_in_use_and_names_each_one_judged(
     # the occurrence — a later pass does not run it again. The one stopped environment has a
     # recorded error, so there is none to start either.
     h = make_harness(config, settings, metadata_store)
-    h.add_env("pvginkel-kubecoder-00000a", name="a-stopped", running=False, errored=True)
-    h.add_env("pvginkel-kubecoder-00000b", name="b-recovery", mode=EnvMode.recovery)
+    h.add_env("kubecoderapp-kubecoder-00000a", name="a-stopped", running=False, errored=True)
+    h.add_env("kubecoderapp-kubecoder-00000b", name="b-recovery", mode=EnvMode.recovery)
     h.add_env(
-        "pvginkel-kubecoder-00000c",
+        "kubecoderapp-kubecoder-00000c",
         name="c-working",
         sessions=[session_view("claude", working=True), session_view("claude-2", working=True)],
     )
-    h.add_env("pvginkel-kubecoder-00000d", name="d-unreachable")
-    h.worker.unreachable.add("pvginkel-kubecoder-00000d")
-    h.add_env("pvginkel-kubecoder-00000e", name="e-setup")
-    seed_worker_status(h.context.worker_status_cache, "pvginkel-kubecoder-00000e")
-    h.add_env("pvginkel-kubecoder-00000f", name="f-job")
-    in_flight = {"pvginkel-kubecoder-00000f": JobKind.bringup}
+    h.add_env("kubecoderapp-kubecoder-00000d", name="d-unreachable")
+    h.worker.unreachable.add("kubecoderapp-kubecoder-00000d")
+    h.add_env("kubecoderapp-kubecoder-00000e", name="e-setup")
+    seed_worker_status(h.context.worker_status_cache, "kubecoderapp-kubecoder-00000e")
+    h.add_env("kubecoderapp-kubecoder-00000f", name="f-job")
+    in_flight = {"kubecoderapp-kubecoder-00000f": JobKind.bringup}
     h.context.env_service.job_in_flight = in_flight.get  # type: ignore[union-attr, method-assign]
     timer = h.create()
 
@@ -714,19 +714,21 @@ def test_no_available_environment_skips_in_use_and_names_each_one_judged(
     )
     assert (failure.env_id, failure.session_name, failure.result) == (None, None, None)
     assert failure.judged == [
-        TimerJudgedEnvironment(env_id="pvginkel-kubecoder-00000a", detail="not running (stopped)"),
-        TimerJudgedEnvironment(env_id="pvginkel-kubecoder-00000b", detail="in recovery mode"),
         TimerJudgedEnvironment(
-            env_id="pvginkel-kubecoder-00000c", detail="sessions claude, claude-2 are working"
+            env_id="kubecoderapp-kubecoder-00000a", detail="not running (stopped)"
+        ),
+        TimerJudgedEnvironment(env_id="kubecoderapp-kubecoder-00000b", detail="in recovery mode"),
+        TimerJudgedEnvironment(
+            env_id="kubecoderapp-kubecoder-00000c", detail="sessions claude, claude-2 are working"
         ),
         TimerJudgedEnvironment(
-            env_id="pvginkel-kubecoder-00000d", detail="the environment is not responding"
+            env_id="kubecoderapp-kubecoder-00000d", detail="the environment is not responding"
         ),
         TimerJudgedEnvironment(
-            env_id="pvginkel-kubecoder-00000e", detail="its setup is still running"
+            env_id="kubecoderapp-kubecoder-00000e", detail="its setup is still running"
         ),
         TimerJudgedEnvironment(
-            env_id="pvginkel-kubecoder-00000f", detail="a bring-up is in flight"
+            env_id="kubecoderapp-kubecoder-00000f", detail="a bring-up is in flight"
         ),
     ]
     assert h.worker.created == []
@@ -734,7 +736,7 @@ def test_no_available_environment_skips_in_use_and_names_each_one_judged(
 
     # The skipped occurrence is consumed: nothing re-fires or queues.
     h.worker.unreachable.clear()
-    h.worker.sessions["pvginkel-kubecoder-00000c"] = []
+    h.worker.sessions["kubecoderapp-kubecoder-00000c"] = []
     assert asyncio.run(h.tick_at(AT + timedelta(minutes=1))) == []
     assert h.timer(timer.timer_id).last_failure == failure
 
@@ -896,18 +898,20 @@ def test_the_start_takes_the_first_stopped_normal_unerrored_candidate_in_name_or
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     h = make_harness(config, settings, metadata_store)
-    h.add_env("pvginkel-kubecoder-00000a", name="a-recovery", running=False, mode=EnvMode.recovery)
-    h.add_env("pvginkel-kubecoder-00000b", name="b-errored", running=False, errored=True)
-    h.add_env("pvginkel-kubecoder-00000d", name="d-stopped", running=False)
-    h.add_env("pvginkel-kubecoder-00000c", name="C-stopped", running=False)
+    h.add_env(
+        "kubecoderapp-kubecoder-00000a", name="a-recovery", running=False, mode=EnvMode.recovery
+    )
+    h.add_env("kubecoderapp-kubecoder-00000b", name="b-errored", running=False, errored=True)
+    h.add_env("kubecoderapp-kubecoder-00000d", name="d-stopped", running=False)
+    h.add_env("kubecoderapp-kubecoder-00000c", name="C-stopped", running=False)
     timer = h.create()
 
     asyncio.run(h.run_at(AT))
 
-    assert h.started == ["pvginkel-kubecoder-00000c"]
+    assert h.started == ["kubecoderapp-kubecoder-00000c"]
     success = h.timer(timer.timer_id).last_success
     assert success is not None
-    assert success.env_id == "pvginkel-kubecoder-00000c"
+    assert success.env_id == "kubecoderapp-kubecoder-00000c"
 
 
 @pytest.mark.parametrize(

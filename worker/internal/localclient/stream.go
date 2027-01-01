@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // streamIdleTimeout is the response-SSE idle/per-read deadline. It MUST exceed the worker's 20 s

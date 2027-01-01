@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/claudeshim"
 )
 
 // The shim's own answer is the script the worker's happy-path tests run on. One place produces a

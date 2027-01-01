@@ -3,8 +3,8 @@ package session
 import (
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // assertQueuedNudge checks the PERSISTED row's queued-nudge request: whether it is still standing

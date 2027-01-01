@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 )
 
 // openEventsHandler is the localhost open-session SSE endpoint (GET /local/sessions/events,

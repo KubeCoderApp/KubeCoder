@@ -18,10 +18,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
-	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/cexec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/projectcli"
 )
 
 // completionTimeout bounds the loopback session read a TAB press makes. The daemon is same-pod, so a

@@ -27,8 +27,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/localclient"
 )
 
 // Transport is where a selected session opens (WK-16): Auto signals the extension and falls back to

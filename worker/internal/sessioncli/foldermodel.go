@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/workpath"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/workpath"
 )
 
 // folderEntry is one selectable folder row on the picker's New tab (slice 050, D104):

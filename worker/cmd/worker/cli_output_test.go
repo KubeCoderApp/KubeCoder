@@ -7,11 +7,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
-	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
-	"github.com/pvginkel/KubeCoder/worker/internal/timercli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/catalogcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/envdescribecli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/projectcli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sessioncli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/timercli"
 )
 
 // --- slice 098 R3: an unrecognised --output value is a usage rejection at EVERY carrier ---

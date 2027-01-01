@@ -3,7 +3,7 @@ package headless
 import (
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // A turn's reply carries every text the turn produced. A turn that backgrounds work spans several

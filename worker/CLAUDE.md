@@ -10,8 +10,8 @@ managed policy **render** (`renderpolicy`) an init container runs before the dev
 
 ## Environment
 
-- **Standalone Go module** under `worker/` (`github.com/pvginkel/KubeCoder/worker`, go 1.26) — it is
-  **not** a uv workspace member, so `uv run pytest` never touches it. The root `CLAUDE.md` and root
+- **Standalone Go module** under `worker/` (`github.com/KubeCoderApp/KubeCoder/worker`, go 1.26) — it
+  is **not** a uv workspace member, so `uv run pytest` never touches it. The root `CLAUDE.md` and root
   `docs/` still apply.
 - Work scoped to `worker/`; commit to the single shared repository.
 - **Never hand-edit anything under `internal/contracts/`** — it is generated from

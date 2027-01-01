@@ -377,7 +377,7 @@ test('a refused timer delete carries the controller problem document', async () 
 // The controller's own MRU, seeding the create picker before anything is typed.
 test('the recents read is a GET on the controller MRU', async () => {
   const seen: SeenRequest = {};
-  const recents = { items: [{ repo: 'pvginkel/KubeCoder', namespace: 'pvginkel', name: 'KubeCoder' }] };
+  const recents = { items: [{ repo: 'KubeCoderApp/KubeCoder', namespace: 'KubeCoderApp', name: 'KubeCoder' }] };
   const server = await scriptedServer(200, recents, seen);
   try {
     const outcome = await listRecentRepos(configFor(server.port));
@@ -420,14 +420,14 @@ test('a create posts the reference and nothing else', async () => {
   };
   const server = await scriptedServer(202, created, seen);
   try {
-    const outcome = await createEnvironment(configFor(server.port), 'pvginkel/KubeCoder');
+    const outcome = await createEnvironment(configFor(server.port), 'KubeCoderApp/KubeCoder');
 
     assert.strictEqual(outcome.outcome, 'ok');
     assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, created);
     assert.strictEqual(seen.method, 'POST');
     assert.strictEqual(seen.url, '/environments');
     assert.strictEqual(seen.contentType, 'application/json');
-    assert.deepStrictEqual(JSON.parse(seen.payload || ''), { repo: 'pvginkel/KubeCoder' });
+    assert.deepStrictEqual(JSON.parse(seen.payload || ''), { repo: 'KubeCoderApp/KubeCoder' });
   } finally {
     await server.close();
   }
@@ -446,7 +446,7 @@ test('a create the admission gate blocks is a problem carrying its own document'
   };
   const server = await scriptedServer(409, problem, seen);
   try {
-    const outcome = await createEnvironment(configFor(server.port), 'pvginkel/KubeCoder');
+    const outcome = await createEnvironment(configFor(server.port), 'KubeCoderApp/KubeCoder');
 
     assert.strictEqual(outcome.outcome, 'problem');
     assert.strictEqual(outcome.outcome === 'problem' && outcome.type, 'admission-blocked');

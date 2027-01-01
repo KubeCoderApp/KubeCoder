@@ -107,10 +107,10 @@ function labels(listing: RepoListing): string[] {
 // Every row the picker shows is `alwaysShow`: the controller ranked the answer over namespace +
 // name (D076) and the QuickPick's own filter would run a second, different match over it.
 test('a repo row carries the reference it creates, and is never filtered again', () => {
-  const picks = repoPicks(found('pvginkel/KubeCoder', 'pvginkel/DesignAssistant'), '');
+  const picks = repoPicks(found('KubeCoderApp/KubeCoder', 'pvginkel/DesignAssistant'), '');
 
   assert.deepStrictEqual(picks, [
-    { label: 'pvginkel/KubeCoder', alwaysShow: true, repo: 'pvginkel/KubeCoder' },
+    { label: 'KubeCoderApp/KubeCoder', alwaysShow: true, repo: 'KubeCoderApp/KubeCoder' },
     { label: 'pvginkel/DesignAssistant', alwaysShow: true, repo: 'pvginkel/DesignAssistant' },
   ]);
 });
@@ -159,11 +159,11 @@ test('the picker opens on the recents, read without a gap', async () => {
   assert.deepStrictEqual(gate.delays, []);
   assert.deepStrictEqual(renders.map((listing) => listing.busy), [true]);
 
-  scripted.answer(found('pvginkel/KubeCoder'));
+  scripted.answer(found('KubeCoderApp/KubeCoder'));
   await settle();
 
   assert.deepStrictEqual(renders.map((listing) => listing.busy), [true, false]);
-  assert.deepStrictEqual(labels(renders[1]), ['pvginkel/KubeCoder']);
+  assert.deepStrictEqual(labels(renders[1]), ['KubeCoderApp/KubeCoder']);
 
   search.dispose();
 });
@@ -274,7 +274,7 @@ test('a read in flight keeps the rows already shown, as the same list', async ()
   });
 
   search.start();
-  scripted.answer(found('pvginkel/KubeCoder'));
+  scripted.answer(found('KubeCoderApp/KubeCoder'));
   await settle();
   const shown = renders[1].picks;
 
@@ -305,7 +305,7 @@ test('disposal drops both the pending gap and the read in flight', async () => {
   await settle();
   assert.deepStrictEqual(scripted.calls, ['recents'], 'a disposed search still asked');
 
-  scripted.answer(found('pvginkel/KubeCoder'), 0);
+  scripted.answer(found('KubeCoderApp/KubeCoder'), 0);
   await settle();
   assert.deepStrictEqual(
     renders.filter((listing) => !listing.busy),
@@ -331,7 +331,7 @@ test('the default gap is a timer disposal cancels', async () => {
 // A pick's label is the reference the controller matched on and nothing else: what a row shows is
 // what a query can reach.
 test('a row shows the owner/Name and nothing beside it', () => {
-  const picks: RepoPick[] = repoPicks(found('pvginkel/KubeCoder'), '');
+  const picks: RepoPick[] = repoPicks(found('KubeCoderApp/KubeCoder'), '');
 
   assert.deepStrictEqual(Object.keys(picks[0]).sort(), ['alwaysShow', 'label', 'repo']);
 });

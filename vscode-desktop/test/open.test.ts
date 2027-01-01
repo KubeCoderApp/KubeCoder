@@ -12,9 +12,9 @@ import type { Environment, TunnelState } from '../contracts/contracts';
 function environment(envId: string, overrides: Partial<Environment> = {}): Environment {
   return {
     envId,
-    repo: 'pvginkel/KubeCoder',
+    repo: 'KubeCoderApp/KubeCoder',
     repos: [
-      { url: 'https://github.com/pvginkel/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
+      { url: 'https://github.com/KubeCoderApp/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
     ],
     profile: 'default',
     status: 'running',

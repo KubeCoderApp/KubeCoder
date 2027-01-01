@@ -10,10 +10,10 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/envname"
-	"github.com/pvginkel/KubeCoder/worker/internal/problem"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/envname"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/problem"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/runtime"
 )
 
 // New builds the surface ③ handler for the given runtime.

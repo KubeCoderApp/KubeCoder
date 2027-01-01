@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/config"
-	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/config"
+	wexec "github.com/KubeCoderApp/KubeCoder/worker/internal/exec"
 )
 
 // InstallInterval is how often the installer rescans the env for the server tree it installs

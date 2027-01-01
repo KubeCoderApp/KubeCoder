@@ -4135,12 +4135,12 @@ def test_rename_environment_request_accepts_empty_string() -> None:
 
 def test_check_manifest_request_carries_the_repo_and_the_manifest_text() -> None:
     req = CheckManifestRequest.model_validate(
-        {"repo": "pvginkel/KubeCoder", "manifest": "cwd: KubeCoder\n"}
+        {"repo": "KubeCoderApp/KubeCoder", "manifest": "cwd: KubeCoder\n"}
     )
-    assert req.repo == "pvginkel/KubeCoder"
+    assert req.repo == "KubeCoderApp/KubeCoder"
     assert req.manifest == "cwd: KubeCoder\n"
     assert req.model_dump(by_alias=True) == {
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "manifest": "cwd: KubeCoder\n",
     }
 
@@ -4148,10 +4148,10 @@ def test_check_manifest_request_carries_the_repo_and_the_manifest_text() -> None
 @pytest.mark.parametrize(
     "body",
     [
-        {"repo": "pvginkel/KubeCoder"},
+        {"repo": "KubeCoderApp/KubeCoder"},
         {"manifest": "cwd: KubeCoder\n"},
-        {"repo": "pvginkel/KubeCoder", "manifest": {"cwd": "KubeCoder"}},
-        {"repo": "pvginkel/KubeCoder", "manifest": "cwd: KubeCoder\n", "envId": "x"},
+        {"repo": "KubeCoderApp/KubeCoder", "manifest": {"cwd": "KubeCoder"}},
+        {"repo": "KubeCoderApp/KubeCoder", "manifest": "cwd: KubeCoder\n", "envId": "x"},
     ],
 )
 def test_check_manifest_request_requires_both_fields_and_takes_no_other(
@@ -5120,7 +5120,7 @@ def test_a_timer_serialises_camel_case_with_its_nulls_present() -> None:
     at = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
     timer = Timer(
         timer_id="3f9a1c2e",
-        repo="pvginkel/KubeCoder",
+        repo="KubeCoderApp/KubeCoder",
         title="Nightly triage",
         prompt="Triage.",
         cron="0 3 * * *",
@@ -5171,7 +5171,7 @@ def test_a_timers_retry_state_is_required_and_rides_camel_case() -> None:
     # body that leaves one out is refused — and null / false where they do not apply.
     body = {
         "timerId": "3f9a1c2e",
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "title": "Digest",
         "prompt": "Digest.",
         "at": "2026-11-12T09:00:00Z",
@@ -5217,7 +5217,7 @@ def test_a_timer_log_names_its_record_and_keeps_a_null_log_present() -> None:
 
 def test_a_prompt_run_request_names_a_repo_and_a_prompt_and_nothing_to_steer_the_session() -> None:
     wire = {
-        "repo": "pvginkel/KubeCoder",
+        "repo": "KubeCoderApp/KubeCoder",
         "prompt": "Go.",
         "model": "opus",
         "reasoningEffort": "high",

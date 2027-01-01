@@ -21,8 +21,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
-	"github.com/pvginkel/KubeCoder/worker/internal/lifecyclecli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/lifecyclecli"
 )
 
 // Deps are the injectable seams Check depends on. Production wires real seams (NewDeps); tests inject

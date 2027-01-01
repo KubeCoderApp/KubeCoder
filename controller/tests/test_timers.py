@@ -49,8 +49,8 @@ BOT = {"Authorization": "Bearer test-token"}  # sample_settings' `bot` client
 # 10:00 in Amsterdam (CEST, +02:00), the sample deployment's zone.
 NOW = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
 
-ENV_ID = "pvginkel-kubecoder-a3efb1"
-ENV_REPO = "pvginkel/KubeCoder"
+ENV_ID = "kubecoderapp-kubecoder-a3efb1"
+ENV_REPO = "KubeCoderApp/KubeCoder"
 OTHER_ENV_ID = "netide-thing-def"
 OTHER_REPO = "netide/Thing"
 
@@ -168,7 +168,7 @@ def test_the_cron_is_stored_normalised_and_empty_engine_parameters_are_the_defau
         pytest.param({"prompt": " \n "}, id="prompt-blank"),
         pytest.param({"prompt": "x" * (MAX_PROMPT_LENGTH + 1)}, id="prompt-too-long"),
         pytest.param({"repo": "KubeCoder"}, id="repo-no-owner"),
-        pytest.param({"repo": "pvginkel/Kube/Coder"}, id="repo-two-slashes"),
+        pytest.param({"repo": "KubeCoderApp/Kube/Coder"}, id="repo-two-slashes"),
         pytest.param({"enabled": True}, id="unknown-field"),
     ],
 )
@@ -267,11 +267,11 @@ def test_the_fleet_list_holds_every_project_and_filters_by_the_project_slug(
     client = _client(config, settings, metadata_store)
     first = _create(client, title="first")
     other = _create(client, repo=OTHER_REPO, title="other")
-    cased = _create(client, repo="PVGinkel/kubecoder", title="cased")
+    cased = _create(client, repo="KUBECODERAPP/kubecoder", title="cased")
 
     listed = client.get("/timers", headers=BOT).json()["items"]
     assert [t["timerId"] for t in listed] == [first["timerId"], other["timerId"], cased["timerId"]]
-    filtered = client.get("/timers", headers=BOT, params={"repo": "pvginkel/KUBECODER"}).json()
+    filtered = client.get("/timers", headers=BOT, params={"repo": "KubeCoderApp/KUBECODER"}).json()
     assert [t["timerId"] for t in filtered["items"]] == [first["timerId"], cased["timerId"]]
 
 
@@ -496,7 +496,7 @@ def test_the_env_family_lists_only_the_envs_project(
     client = _client(config, settings, metadata_store)
     own = _create(client, title="own")
     _create(client, repo=OTHER_REPO, title="other")
-    cased = _create(client, repo="PVGinkel/kubecoder", title="cased")
+    cased = _create(client, repo="KUBECODERAPP/kubecoder", title="cased")
 
     listed = client.get(f"/environments/{ENV_ID}/timers", headers=BOT).json()["items"]
     assert [t["timerId"] for t in listed] == [own["timerId"], cased["timerId"]]

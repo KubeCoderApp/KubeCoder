@@ -160,7 +160,7 @@ test('an environment with no sessions has no rows', () => {
 // A child's id shares the tree's id space with the environment rows, whose ids are bare env-ids.
 // Env-ids are DNS-label-safe, so the separator is what keeps the two apart.
 test('a child row id cannot collide with an environment row id', () => {
-  const envId = 'pvginkel-kubecoder-90d8b7';
+  const envId = 'kubecoderapp-kubecoder-90d8b7';
   const rows = sessionRows(envId, [session()], false);
 
   assert.strictEqual(sessionRowId(envId, 'claude'), envId + '::claude');

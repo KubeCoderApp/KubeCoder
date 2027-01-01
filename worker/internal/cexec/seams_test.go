@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/execsock"
 )
 
 // The transport is ours end to end now — an in-process daemon over a unix socket, no cluster and no

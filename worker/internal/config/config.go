@@ -14,9 +14,9 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/envname"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/confighash"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/envname"
 )
 
 const (

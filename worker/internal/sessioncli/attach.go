@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/session"
 )
 
 // Attach window: when the named session is not yet live (a slow `--resume` mid-flight, or the

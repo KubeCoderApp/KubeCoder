@@ -36,8 +36,8 @@ from .conftest import (
     write_env,
 )
 
-ENV_ID = "pvginkel-kubecoder-abc123"
-REPO = "pvginkel/KubeCoder"
+ENV_ID = "kubecoderapp-kubecoder-abc123"
+REPO = "KubeCoderApp/KubeCoder"
 SPECS_URL = "https://github.com/pvginkel/KubeCoderSpecs.git"
 INNER_URL = "https://github.com/pvginkel/Inner.git"
 # A shared repo, a second one nested inside its mount, and a per-env extra.

@@ -46,9 +46,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
-	"github.com/pvginkel/KubeCoder/worker/internal/manual"
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/execsock"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/manual"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
 )
 
 // Exit codes (A4):

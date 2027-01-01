@@ -450,7 +450,7 @@ def test_the_route_delivers_the_runs_outcome_to_its_webhook_under_the_id_it_answ
         pytest.param({"prompt": " \n "}, id="prompt-blank"),
         pytest.param({"prompt": "x" * (MAX_PROMPT_LENGTH + 1)}, id="prompt-too-long"),
         pytest.param({"repo": "KubeCoder"}, id="repo-no-owner"),
-        pytest.param({"repo": "pvginkel/Kube/Coder"}, id="repo-two-slashes"),
+        pytest.param({"repo": "KubeCoderApp/Kube/Coder"}, id="repo-two-slashes"),
         # V02: a run takes no environment and no session control.
         pytest.param({"envId": ALPHA}, id="env-id"),
         pytest.param({"sessionName": "claude-1"}, id="session-name"),

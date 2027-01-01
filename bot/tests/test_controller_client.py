@@ -672,7 +672,7 @@ def test_revoke_client_404_and_409_raise_not_swallowed() -> None:  # 187 V26
 
 _TIMER_JSON = {
     "timerId": "3f9a1c2e",
-    "repo": "pvginkel/KubeCoder",
+    "repo": "KubeCoderApp/KubeCoder",
     "title": "Nightly triage",
     "prompt": "Triage the open issues.",
     "cron": "0 3 * * *",

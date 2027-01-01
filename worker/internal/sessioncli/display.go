@@ -1,6 +1,6 @@
 package sessioncli
 
-import "github.com/pvginkel/KubeCoder/worker/internal/workpath"
+import "github.com/KubeCoderApp/KubeCoder/worker/internal/workpath"
 
 // displayCwd renders a recorded absolute cwd in the operator-facing relative-under-/work form
 // (D087), delegating to the shared workpath.Display rule so the picker and the launch-cwd discovery

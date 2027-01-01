@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
-	"github.com/pvginkel/KubeCoder/worker/internal/sandbox"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/execsock"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sandbox"
 )
 
 // TestMain lets this test binary stand in for the worker binary twice: as the box's init, which the

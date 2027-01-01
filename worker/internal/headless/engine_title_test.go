@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/contracts"
 )
 
 // scriptedTitler maps a sessionId to a title, else the name — the session package's fake-titler

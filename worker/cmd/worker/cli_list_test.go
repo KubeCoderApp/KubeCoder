@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/sessioncli"
 )
 
 // stubList replaces the `session list` seam with a recorder returning the given code, so the

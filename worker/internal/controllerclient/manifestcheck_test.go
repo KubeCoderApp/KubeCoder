@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/controllerclient"
 )
 
 // The check hits POST /environments/{envId}/manifest-check with the self-action token as the bearer
@@ -32,14 +32,14 @@ func TestCheckManifestBearerRequestShapingAndAcceptance(t *testing.T) {
 		if err := json.Unmarshal(raw, &body); err != nil {
 			t.Errorf("body is not JSON: %v\n%s", err, raw)
 		}
-		if len(body) != 2 || body["repo"] != "pvginkel/KubeCoder" || body["manifest"] != text {
+		if len(body) != 2 || body["repo"] != "KubeCoderApp/KubeCoder" || body["manifest"] != text {
 			t.Errorf("body = %v, want exactly the repo and the manifest text", body)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
 
-	res := controllerclient.New(srv.URL, "env-abc.secret").CheckManifest("env-abc", "pvginkel/KubeCoder", text)
+	res := controllerclient.New(srv.URL, "env-abc.secret").CheckManifest("env-abc", "KubeCoderApp/KubeCoder", text)
 	if res.Status != controllerclient.LifecycleOK {
 		t.Errorf("Status = %v, want LifecycleOK", res.Status)
 	}
@@ -81,7 +81,7 @@ func TestCheckManifestFailuresClassifyAsRestartsDo(t *testing.T) {
 			srv := httptest.NewServer(tc.handler)
 			defer srv.Close()
 
-			res := controllerclient.New(srv.URL, "env-abc.secret").CheckManifest("env-abc", "pvginkel/KubeCoder", "cwd: KubeCoder\n")
+			res := controllerclient.New(srv.URL, "env-abc.secret").CheckManifest("env-abc", "KubeCoderApp/KubeCoder", "cwd: KubeCoder\n")
 			if res.Status != tc.want {
 				t.Errorf("Status = %v, want %v", res.Status, tc.want)
 			}
@@ -98,7 +98,7 @@ func TestCheckManifestWithNoControllerIsATransportFailure(t *testing.T) {
 	url := srv.URL
 	srv.Close()
 
-	res := controllerclient.New(url, "env-abc.secret").CheckManifest("env-abc", "pvginkel/KubeCoder", "cwd: KubeCoder\n")
+	res := controllerclient.New(url, "env-abc.secret").CheckManifest("env-abc", "KubeCoderApp/KubeCoder", "cwd: KubeCoder\n")
 	if res.Status != controllerclient.LifecycleTransport || res.Err == nil {
 		t.Errorf("res = %+v, want LifecycleTransport with the dial error", res)
 	}

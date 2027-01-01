@@ -7,7 +7,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pvginkel/KubeCoder.git",
+    "url": "https://github.com/KubeCoderApp/KubeCoder.git",
     "directory": "vscode-extension"
   },
   "engines": {

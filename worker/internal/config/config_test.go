@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/pvginkel/KubeCoder/worker/internal/envname"
+	"github.com/KubeCoderApp/KubeCoder/worker/internal/envname"
 )
 
 const envJSON = `{
