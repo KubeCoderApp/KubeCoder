@@ -178,7 +178,7 @@ Code and product conventions:
   route through.
 - [operations/slice-doc-plan.md](operations/slice-doc-plan.md) — the run loop's doc phase: one
   diff-based writer over the whole slice, the doc surfaces, the deploy repository's pages among
-  them, the gates, and the second dev roll.
+  them, the gates, and how the docs go out with the slice's own push.
 - [operations/pipeline-dependencies.md](operations/pipeline-dependencies.md) — what building,
   deploying and testing need, kept apart from runtime: the Jenkins chain and its out-of-repo shared
   library, what the deploy repository has to hold, the pinned toolchains, what each of the six test

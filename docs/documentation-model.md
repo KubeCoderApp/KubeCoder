@@ -94,9 +94,9 @@ editing. Ids are never renumbered and never dropped.
 
 A slice's docs are written from what it shipped, not from what it intended. In practice:
 
-- **The run loop's doc phase** is the primary keeper — one writer, after the test phase, working
-  from the whole slice's diff ([slice-doc-plan.md](operations/slice-doc-plan.md)). It updates every
-  affected topic doc and lands a decision the slice established in its owning doc, with the row in
+- **The run loop's doc phase** is the primary keeper — one writer, before the slice is pushed,
+  working from the whole slice's diff ([slice-doc-plan.md](operations/slice-doc-plan.md)). It updates
+  every affected topic doc and lands a decision the slice established in its owning doc, with the row in
   the decision index. Neither `/dev:plan-slice` nor `/dev:run-slice`'s close-out does doc work: the plan
   carries no doc content by rule, and the session escalates rather than absorbing.
 - **`/update-docs`** seeds a scope from nothing and reconciles drift in bulk — on demand, or with a

@@ -46,7 +46,7 @@ lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sess
 there by path (`git commit -- <paths>`), and re-read `decisions.md` right before appending.
 
 **Pushing `main` rolls `kubecoder@dev`, and the run loop arranges that itself** — `run_loop.py`
-takes the spec repo's devlock across its test and doc phases and pushes under that hold. **Never
+takes the spec repo's devlock for its last step, the test phase, and pushes under that hold. **Never
 `git push` yourself, in any repo: only the run loop pushes autonomously.** Every other session
 ends its work at the commit — no push, no build tracking — and leaves pushing to the operator's
 explicit request; an unrequested push is an unrequested deploy. **Deploying to prd always

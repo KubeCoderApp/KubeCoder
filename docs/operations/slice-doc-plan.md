@@ -1,10 +1,10 @@
 # Slice doc plan — the doc phase's procedure
 
-KubeCoder's documentation pass. The run loop's **doc phase** executes this doc: after the test
-phase completes, the driver dispatches one doc-writer session whose instruction is "read this doc
-and execute it". This is the slice's **only** prose-doc writer — the executors were told to write
-none — so every doc surface the slice's behavior touches is updated here, once, with the whole
-shipped behavior in view.
+KubeCoder's documentation pass. The run loop's **doc phase** executes this doc: once the slice's
+phases are reviewed and its close-out report is worked through, and before anything of it is pushed,
+the driver dispatches one doc-writer session whose instruction is "read this doc and execute it".
+This is the slice's **only** prose-doc writer — the executors were told to write none — so every doc
+surface the slice's behavior touches is updated here, once, with the whole shipped behavior in view.
 
 ## 1. Inputs
 
@@ -19,8 +19,8 @@ shipped behavior in view.
   the doc steering there is, by design**: the plan carries no doc-deliverable content
   (plan-template.md holds the rule), and you derive what to write from the diff and the
   rulings — your own reading of the shipped code, never a pre-written spec.
-- **`verification.json`** — checked off by the test phase; a criterion's evidence often names the
-  behavior a page must describe.
+- **`verification.json`** — the slice's acceptance criteria. They are ruled in the test phase, which
+  comes after this one; a criterion often names the behavior a page must describe.
 
 ## 2. The pass — one writer, whole-slice view
 
@@ -85,9 +85,8 @@ The phase lands in **one pass**: write everything, gate, commit on the dispatch'
 (specs-repo edits staged **by name**; an edit in the deploy repository on the `main` it has checked
 out, its commit named in your verdict) — late finds are more commits on the branch before your
 hand-back, never a reason to land twice. **Never push — any repo, any branch.** After your
-hand-back the driver runs the full `kc project test` sweep (a red sweep comes back to your
-session as a nudge), rebases the branch onto `origin/main`, fast-forwards `main` and pushes.
-The dev roll that push triggers is deliberately not tracked: the sweep's `mkdocs --strict`
-gate already proved the manual builds, and the manual image (`kubecoder-manual`) reaches dev's
-`/help/` when the roll lands on its own. That roll is dev's: this phase pushes the KubeCoder repo,
-and the app reaches prd only through `KubeCoder/Promote-PRD`.
+hand-back the driver fast-forwards `main` to the branch, locally, and gates what the run committed
+since its full test run, the docs among it. The docs go out with the rest of the slice, in the push
+that the test phase makes ([slice-test-plan.md](slice-test-plan.md)): they have no push and no dev
+roll of their own. The manual image (`kubecoder-manual`) reaches dev's `/help/` with that
+roll, and prd's only through `KubeCoder/Promote-PRD`.

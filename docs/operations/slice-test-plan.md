@@ -1,9 +1,10 @@
 # Slice test plan — the test phase's procedure
 
-KubeCoder's deploy-verification procedure. The run loop's **test phase** executes this doc: once a
-slice's phases are all merged, the driver dispatches a test-phase session whose instruction is
-"read this doc and execute it". The procedure, the gate semantics, and how findings route live
-here, not in the dispatch prompt.
+KubeCoder's deploy-verification procedure. The run loop's **test phase** executes this doc. It is
+the run's last step, which the loop also calls Acceptance: once a slice's phases are merged and
+reviewed and its docs are written, the driver dispatches a session whose instruction is "read this
+doc and execute it". That session makes the slice's pushes. The procedure, the gate semantics, and
+how findings route live here, not in the dispatch prompt.
 
 **Why a slice validates on `kubecoder@dev`.** The sandbox suites prove the code against faked and
 in-process seams; the only place the full controller→worker→bot→cluster stack runs for real is a
@@ -27,13 +28,14 @@ it. The environments' Samba is none of these: this repo builds it, and it moves 
 
 ## 1. Coordination — the driver-held devlock, no permission gate
 
-**The driver holds the devlock for the whole test-and-doc window** (D179): the `flock` is taken in
-the `run_loop.py` process before this phase is dispatched and released only after the doc phase —
-a driver crash releases it via fd close. Under that hold, **pushing `origin/main` and rolling
-`kubecoder@dev` for this slice's verification is pre-authorized — the lock *is* the coordination;
-there is no operator ask and no permission gate in this plan.** Parallel sessions block on the
-same flock (`scripts/devlock.sh` in the spec repo; `devlock.sh status` names the holder), so two
-sessions can never validate on dev at once.
+**The driver holds the devlock for the whole of this phase** (D179): the `flock` is taken in the
+`run_loop.py` process before the session is dispatched, and released once a round has left nothing
+to do — a driver crash releases it via fd close. It is let go too while the run writes what a
+finding asks for (§4), and taken again before the next round. Under that hold, **pushing
+`origin/main` and rolling `kubecoder@dev` for this slice's verification is pre-authorized — the lock
+*is* the coordination; there is no operator ask and no permission gate in this plan.** Parallel
+sessions block on the same flock (`scripts/devlock.sh` in the spec repo; `devlock.sh status` names
+the holder), so two sessions can never validate on dev at once.
 
 What stays outside the pre-authorization: **promoting the app to prd**, changes to the stored
 secrets, and standalone `terraform` runs — operator territory, per the deploy repository's
@@ -95,10 +97,10 @@ a permission one.
    Take that exposure knowingly rather than by surprise: once the build lands, a broken image is a
    live prd problem to report, not a dev artefact.
 
-   **The driver checks this before the doc phase**, over every repo the run recorded as touched
+   **The driver checks this behind your round**, over every repo the run recorded as touched
    (`origin/<base>..<base>`, spec repo excluded): a repo left behind comes back to your session
    as a nudge — push what is owed, in whatever order the repos need — and past the second nudge
-   the run bails `unpushed` (the dev plugin's `run-loop.md`). The order is yours to
+   the run bails `unpushed` (the dev plugin's `run-delivery.md`). The order is yours to
    choose; the driver never pushes for you.
 
 5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in the
