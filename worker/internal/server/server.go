@@ -58,6 +58,7 @@ func New(rt *runtime.Runtime) http.Handler {
 			CodeTunnel: rt.CodeTunnel.Status(),
 			Sshd:       rt.Sshd.Status(),
 			Editor:     rt.Editor.Status(),
+			Https:      rt.Https.Status(),
 			Sessions:   rt.Drive.List().Sessions,
 			Activity:   rt.EnvUse.Activity(),
 			Setup:      setup,
@@ -112,6 +113,26 @@ func New(rt *runtime.Runtime) http.Handler {
 		if err := rt.Sshd.SetHostIdentity(identity); err != nil {
 			slog.Error("host identity push rejected", "error", err)
 			writeInternal(w, "failed to apply the host identity")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// The controller pushes the certificate for the environment's HTTPS ports and its key, whole every
+	// time, on the host identity's terms: no read-back, and a body the capability cannot use leaves
+	// the previous certificate in place and answers 500. /status says what is held.
+	mux.HandleFunc("PUT /capabilities/https/certificate", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
+		if !requireHttpsEnabled(w, rt) {
+			return
+		}
+		var push contracts.HttpsCertificate
+		if err := json.NewDecoder(r.Body).Decode(&push); err != nil {
+			writeInternal(w, "failed to decode the certificate")
+			return
+		}
+		if err := rt.Https.SetCertificate(push); err != nil {
+			slog.Error("certificate push rejected", "error", err)
+			writeInternal(w, "failed to apply the certificate")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -272,6 +293,20 @@ func requireSshdEnabled(w http.ResponseWriter, rt *runtime.Runtime) bool {
 		http.StatusConflict,
 		contracts.ProblemTypeCapabilityUnavailable,
 		"sshd is not enabled for this environment",
+	))
+	return false
+}
+
+// requireHttpsEnabled writes a 409 capability-unavailable problem and returns false when the env has
+// no port whose HTTPS the worker ends. The check runs before the operation.
+func requireHttpsEnabled(w http.ResponseWriter, rt *runtime.Runtime) bool {
+	if rt.Https.Enabled() {
+		return true
+	}
+	problem.Write(w, problem.New(
+		http.StatusConflict,
+		contracts.ProblemTypeCapabilityUnavailable,
+		"the worker ends the HTTPS of no port of this environment",
 	))
 	return false
 }

@@ -89,6 +89,7 @@ from .podcomposer import (
     recovery_manifest,
     validate_catalog_names,
     validate_home_overlays,
+    validate_https_ports,
     validate_primary_repo_path,
     validate_shared_repos,
 )
@@ -648,7 +649,7 @@ class EnvironmentService:
 
                 # THE RECOVERY DECISION (slice 151, R2). Everything this region can refuse — an
                 # unreadable secret catalog, an unparseable/invalid `.kubecoder/config.yaml`, and
-                # the four pre-provision validators — lands the env in RECOVERY MODE: composed
+                # the five pre-provision validators — lands the env in RECOVERY MODE: composed
                 # from the constant floor (podcomposer.recovery_manifest) instead of leaving it in
                 # `error` with no pod, and `refusal` carries the message onto the durable mode once
                 # the pod exists. The operator's file is never rewritten (ensure_manifest writes
@@ -700,12 +701,13 @@ class EnvironmentService:
                     # reason and not only inside compose(): compose() is not called until after
                     # ensure_env has mkdir'd a directory per selected service, so a refusal that
                     # landed only there would provision storage for an env going to the floor.
-                    # All four validators are pure; compose() re-runs them, which is why the create
+                    # All five validators are pure; compose() re-runs them, which is why the create
                     # path can afford to call them twice.
                     validate_catalog_names(manifest, self._config, catalog_names)
                     validate_home_overlays(manifest, self._config)
                     validate_shared_repos(manifest, self._config)
                     validate_primary_repo_path(manifest, repo)
+                    validate_https_ports(manifest, self._config)
                 except (CatalogUnavailable, ManifestInvalid) as exc:
                     refusal = str(exc)
                     logger.warning(

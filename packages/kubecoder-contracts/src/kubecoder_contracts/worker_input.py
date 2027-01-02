@@ -49,6 +49,14 @@ class WorkerSshd(CamelModel):
     authorized_keys: list[str]
 
 
+class WorkerHttpsPort(CamelModel):
+    """A port whose HTTPS the worker ends: the env's Service leads ``port`` to ``pod_port``, where
+    the worker listens, and the worker passes plain HTTP on to the program on ``port``."""
+
+    port: int  # the program's number in the pod, and the one the env is reached at
+    pod_port: int  # the worker's own number in the pod, one of ``HTTPS_PORTS``
+
+
 class WorkerKubeconfig(CamelModel):
     """One kubeconfig file the controller projected under ~/.kube, as the worker is told about it.
 
@@ -127,6 +135,10 @@ class WorkerEnvConfig(CamelModel):
     # on both sshd routes and reports `state: disabled` on /status. Same reasoning as
     # `code_tunnel`'s optionality; the controller omits the block whenever `sshd` is disabled.
     sshd: WorkerSshd | None = None
+    # The ports that ask for HTTPS (``sslOffload``), where the deployment has no HTTPS proxy to give
+    # it. Empty where it has one, and where no port asks: the worker then answers 409
+    # capability-unavailable on the certificate route and reports `state: disabled` on /status.
+    https_ports: list[WorkerHttpsPort] = Field(default_factory=list)
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
     # Per-service/per-tool instruction blocks the controller projects from the resolved catalog
     # (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a

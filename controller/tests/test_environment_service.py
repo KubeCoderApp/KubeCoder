@@ -1103,6 +1103,26 @@ def test_create_defaults_cwd_to_repo_dir_when_manifest_omits_it(tmp_path: Path) 
     assert env_json["cwd"] == "DesignAssistant"
 
 
+def test_create_with_more_offloaded_ports_than_fit_enters_recovery(tmp_path: Path) -> None:
+    # Without an HTTPS proxy each such port takes a number of the worker's, and there are 40. The
+    # refusal comes before anything is provisioned, so the extra repo is not cloned either.
+    ports = [
+        {"name": f"web-{i}", "port": 5000 + i, "type": "http", "sslOffload": True}
+        for i in range(41)
+    ]
+    extra = {"url": "https://github.com/pvginkel/Extra"}
+    git = WritingGit({"cwd": "DesignAssistant", "ports": ports, "repos": [extra]})
+    h = _harness(tmp_path, git=git, overrides={"exposure": {}})
+
+    env = h.service.create(REPO)
+
+    meta = h.meta.read(env.env_id)
+    assert env.env_id in h.core.pods_named  # the environment runs, on the floor
+    assert meta is not None and meta.mode is EnvMode.recovery
+    assert "has room for 40" in (meta.recovery_refusal or "")
+    assert [url for url, _, _ in git.clones] == [f"https://github.com/{REPO}.git"]
+
+
 def test_create_enters_recovery_on_a_corrupt_manifest(tmp_path: Path) -> None:
     # The headline: a corrupt .kubecoder/config.yaml no longer prevents the environment from
     # loading. The env comes up in recovery mode, and the parse error rides the DECLARED mode

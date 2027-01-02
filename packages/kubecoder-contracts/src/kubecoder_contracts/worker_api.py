@@ -107,6 +107,47 @@ class EditorToken(CamelModel):
     token: str
 
 
+class HttpsState(StrEnum):
+    """Whether the worker ends the HTTPS of the environment's ports.
+
+    ``disabled`` is an environment without such a port, which one on a deployment with an HTTPS
+    proxy always is. A certificate that has ended counts as none, so ``serving`` goes back to
+    ``awaiting-certificate`` at its end.
+    """
+
+    disabled = "disabled"
+    awaiting_certificate = "awaiting-certificate"
+    serving = "serving"
+
+
+class HeldCertificate(CamelModel):
+    """The certificate the worker ends HTTPS with, by what tells whether it is the right one."""
+
+    host: str  # the one DNS name or IP address it is for
+    not_after: datetime
+    # which root it is from: the root's Subject Key Identifier, in lower-case hex
+    root: str
+
+
+class HttpsStatus(CamelModel):
+    """The `https` member of `/status` — always present."""
+
+    state: HttpsState
+    certificate: HeldCertificate | None = None  # present iff `state` is `serving`
+
+
+class HttpsCertificate(CamelModel):
+    """`PUT /capabilities/https/certificate` — the env's certificate and its key, whole every time.
+
+    One certificate does for every port of the env. The worker keeps both in memory alone, so a
+    restarted one waits for them again.
+    """
+
+    private_key: str  # PEM
+    # PEM: the env's own certificate, then the one that signed it, which a browser doesn't know
+    certificate_chain: str
+
+
 class StepStatus(StrEnum):
     pending = "pending"
     in_progress = "in-progress"
@@ -154,6 +195,7 @@ class WorkerStatus(CamelModel):
     code_tunnel: TunnelStatus
     sshd: SshdStatus
     editor: EditorStatus
+    https: HttpsStatus
     setup: SetupStatus | None = None  # advisory setup status; absent until the worker writes it
     # whether `setup` is the advisory sequence's LAST status. The controller cannot derive this
     # from `setup.overall`, which reads `succeeded` in every gap between one step's outcome and

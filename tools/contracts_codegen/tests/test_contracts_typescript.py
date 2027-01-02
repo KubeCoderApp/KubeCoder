@@ -98,6 +98,7 @@ EXPECTED_TS_DEFS = {
     "WorkerCodeTunnel",
     "WorkerEnvConfig",
     "WorkerGithub",
+    "WorkerHttpsPort",
     "WorkerKubeconfig",
     "WorkerPreamble",
     "WorkerService",

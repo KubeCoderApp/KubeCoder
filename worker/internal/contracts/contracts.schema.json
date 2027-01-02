@@ -232,6 +232,79 @@
       "title": "HeadlessStatus",
       "type": "string"
     },
+    "HeldCertificate": {
+      "additionalProperties": false,
+      "description": "The certificate the worker ends HTTPS with, by what tells whether it is the right one.",
+      "properties": {
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "notAfter": {
+          "format": "date-time",
+          "title": "Notafter",
+          "type": "string"
+        },
+        "root": {
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "notAfter",
+        "root"
+      ],
+      "title": "HeldCertificate",
+      "type": "object"
+    },
+    "HttpsCertificate": {
+      "additionalProperties": false,
+      "description": "`PUT /capabilities/https/certificate` \u2014 the env's certificate and its key, whole every time.\n\nOne certificate does for every port of the env. The worker keeps both in memory alone, so a\nrestarted one waits for them again.",
+      "properties": {
+        "certificateChain": {
+          "title": "Certificatechain",
+          "type": "string"
+        },
+        "privateKey": {
+          "title": "Privatekey",
+          "type": "string"
+        }
+      },
+      "required": [
+        "privateKey",
+        "certificateChain"
+      ],
+      "title": "HttpsCertificate",
+      "type": "object"
+    },
+    "HttpsState": {
+      "description": "Whether the worker ends the HTTPS of the environment's ports.\n\n``disabled`` is an environment without such a port, which one on a deployment with an HTTPS\nproxy always is. A certificate that has ended counts as none, so ``serving`` goes back to\n``awaiting-certificate`` at its end.",
+      "enum": [
+        "disabled",
+        "awaiting-certificate",
+        "serving"
+      ],
+      "title": "HttpsState",
+      "type": "string"
+    },
+    "HttpsStatus": {
+      "additionalProperties": false,
+      "description": "The `https` member of `/status` \u2014 always present.",
+      "properties": {
+        "certificate": {
+          "$ref": "#/$defs/HeldCertificate"
+        },
+        "state": {
+          "$ref": "#/$defs/HttpsState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "HttpsStatus",
+      "type": "object"
+    },
     "InstructionSection": {
       "additionalProperties": false,
       "description": "One per-service/per-tool instruction block the controller projects into the env pod (D147).\n\nThe controller emits one entry per in-use service/tool whose resolved `instructions` is\nnon-empty; the worker surfaces them through `kc env describe`, rendering `name` as a heading\nand `instructions` as the body. Both fields are required \u2014 an entry with an empty name or body\nwould render an empty section, so a section only exists when it has content.",
@@ -413,6 +486,8 @@
         "not-a-directory",
         "editor-token-refused",
         "editor-unreachable",
+        "certificate-missing",
+        "program-unreachable",
         "internal"
       ],
       "type": "string"
@@ -1058,6 +1133,13 @@
           "title": "Host",
           "type": "string"
         },
+        "httpsPorts": {
+          "items": {
+            "$ref": "#/$defs/WorkerHttpsPort"
+          },
+          "title": "Httpsports",
+          "type": "array"
+        },
         "imageBuilder": {
           "default": false,
           "title": "Imagebuilder",
@@ -1154,6 +1236,26 @@
         "level"
       ],
       "title": "WorkerGithub",
+      "type": "object"
+    },
+    "WorkerHttpsPort": {
+      "additionalProperties": false,
+      "description": "A port whose HTTPS the worker ends: the env's Service leads ``port`` to ``pod_port``, where\nthe worker listens, and the worker passes plain HTTP on to the program on ``port``.",
+      "properties": {
+        "podPort": {
+          "title": "Podport",
+          "type": "integer"
+        },
+        "port": {
+          "title": "Port",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port",
+        "podPort"
+      ],
+      "title": "WorkerHttpsPort",
       "type": "object"
     },
     "WorkerKubeconfig": {
@@ -1254,6 +1356,9 @@
           "title": "Envid",
           "type": "string"
         },
+        "https": {
+          "$ref": "#/$defs/HttpsStatus"
+        },
         "phase": {
           "title": "Phase",
           "type": "string"
@@ -1282,6 +1387,7 @@
         "codeTunnel",
         "sshd",
         "editor",
+        "https",
         "setupFinal",
         "activity"
       ],

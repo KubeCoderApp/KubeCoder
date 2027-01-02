@@ -200,7 +200,7 @@ def test_an_instance_without_a_suffix_leads_to_the_address_on_the_card(tree: Pat
     (tree / "built" / "ports.html").write_text(
         f"<code>http://&lt;env-id&gt;.{PLACEHOLDER_SUFFIX}:&lt;port&gt;</code> and "
         f"<code>https://&lt;name&gt;.&lt;env-id&gt;.{PLACEHOLDER_SUFFIX}</code> as well\n"
-        f"# https://web.&lt;env-id&gt;.{PLACEHOLDER_SUFFIX}, TLS terminated at the edge\n"
+        f"# https://web.&lt;env-id&gt;.{PLACEHOLDER_SUFFIX}, over HTTPS\n"
     )
     (tree / "built" / "ports.md").write_text(
         f"- `https://<env-id>.{PLACEHOLDER_SUFFIX}:<port>`\n"
@@ -218,7 +218,7 @@ def test_an_instance_without_a_suffix_leads_to_the_address_on_the_card(tree: Pat
     assert (served / "ports.html").read_text() == (
         f"<code>http://{BY_ADDRESS_HTML}:&lt;port&gt;</code> and "
         f"<code>https://{BY_ADDRESS_HTML}:&lt;port&gt;</code> as well\n"
-        f"# https://{BY_ADDRESS_HTML}:&lt;port&gt;, TLS terminated at the edge\n"
+        f"# https://{BY_ADDRESS_HTML}:&lt;port&gt;, over HTTPS\n"
     )
     assert (served / "ports.md").read_text() == (
         f"- `https://{BY_ADDRESS}:<port>`\n"

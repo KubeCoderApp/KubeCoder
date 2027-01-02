@@ -60,6 +60,7 @@ func routeInventoryRuntime(t *testing.T) *http.ServeMux {
 	opts.SshdDir = t.TempDir()
 	opts.EnvNamePath = filepath.Join(t.TempDir(), "env-name")
 	opts.Sshd = true
+	opts.HttpsPorts = []contracts.WorkerHttpsPort{{Port: 5000, PodPort: 44560}}
 	rt := readyRuntimeWith(opts, &internaltest.FakeSessions{
 		OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning},
 	})

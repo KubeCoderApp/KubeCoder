@@ -74,6 +74,11 @@ PLATFORM_ENV_NAMES = frozenset(
 # next listener of KubeCoder's own is covered by taking a number in here.
 RESERVED_PORTS = range(44500, 44600)
 
+# The part of ``RESERVED_PORTS`` that the worker ends the HTTPS of a repository's ports on, one
+# number each (:class:`~kubecoder_contracts.worker_input.WorkerHttpsPort`). What KubeCoder runs in
+# the pod itself takes its numbers below.
+HTTPS_PORTS = range(44560, RESERVED_PORTS.stop)
+
 
 def is_platform_env_name(name: str) -> bool:
     """Whether `name` is an env-var name the platform owns, which an author may not declare.

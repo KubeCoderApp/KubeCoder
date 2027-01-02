@@ -40,6 +40,10 @@ class ProblemType(StrEnum):
     # editor token, and an editor whose socket does not answer.
     editor_token_refused = "editor-token-refused"
     editor_unreachable = "editor-unreachable"
+    # The ports the worker ends the HTTPS of (worker-api.md, *Capability: https*): a worker that
+    # holds no certificate, and a port that no program answers on.
+    certificate_missing = "certificate-missing"
+    program_unreachable = "program-unreachable"
     internal = "internal"
 
 

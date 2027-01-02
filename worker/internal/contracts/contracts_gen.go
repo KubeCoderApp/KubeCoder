@@ -244,6 +244,48 @@ const HeadlessStatusIdle HeadlessStatus = "idle"
 const HeadlessStatusInterrupting HeadlessStatus = "interrupting"
 const HeadlessStatusStarting HeadlessStatus = "starting"
 
+// The certificate the worker ends HTTPS with, by what tells whether it is the
+// right one.
+type HeldCertificate struct {
+	// Host corresponds to the JSON schema field "host".
+	Host string `json:"host"`
+
+	// NotAfter corresponds to the JSON schema field "notAfter".
+	NotAfter time.Time `json:"notAfter"`
+
+	// Root corresponds to the JSON schema field "root".
+	Root string `json:"root"`
+}
+
+// `PUT /capabilities/https/certificate` — the env's certificate and its key, whole
+// every time.
+//
+// One certificate does for every port of the env. The worker keeps both in memory
+// alone, so a
+// restarted one waits for them again.
+type HttpsCertificate struct {
+	// CertificateChain corresponds to the JSON schema field "certificateChain".
+	CertificateChain string `json:"certificateChain"`
+
+	// PrivateKey corresponds to the JSON schema field "privateKey".
+	PrivateKey string `json:"privateKey"`
+}
+
+type HttpsState string
+
+const HttpsStateAwaitingCertificate HttpsState = "awaiting-certificate"
+const HttpsStateDisabled HttpsState = "disabled"
+const HttpsStateServing HttpsState = "serving"
+
+// The `https` member of `/status` — always present.
+type HttpsStatus struct {
+	// Certificate corresponds to the JSON schema field "certificate".
+	Certificate *HeldCertificate `json:"certificate,omitempty"`
+
+	// State corresponds to the JSON schema field "state".
+	State HttpsState `json:"state"`
+}
+
 // One per-service/per-tool instruction block the controller projects into the env
 // pod (D147).
 //
@@ -370,6 +412,7 @@ type ProblemType string
 
 const ProblemTypeAdmissionBlocked ProblemType = "admission-blocked"
 const ProblemTypeCapabilityUnavailable ProblemType = "capability-unavailable"
+const ProblemTypeCertificateMissing ProblemType = "certificate-missing"
 const ProblemTypeConflict ProblemType = "conflict"
 const ProblemTypeEditorTokenRefused ProblemType = "editor-token-refused"
 const ProblemTypeEditorUnreachable ProblemType = "editor-unreachable"
@@ -384,6 +427,7 @@ const ProblemTypeNotADirectory ProblemType = "not-a-directory"
 const ProblemTypeNotAFile ProblemType = "not-a-file"
 const ProblemTypeNotFound ProblemType = "not-found"
 const ProblemTypePathOutsideWork ProblemType = "path-outside-work"
+const ProblemTypeProgramUnreachable ProblemType = "program-unreachable"
 const ProblemTypeSecretCatalogUnavailable ProblemType = "secret-catalog-unavailable"
 const ProblemTypeSessionBusy ProblemType = "session-busy"
 const ProblemTypeUnauthenticated ProblemType = "unauthenticated"
@@ -943,6 +987,9 @@ type WorkerEnvConfig struct {
 	// Host corresponds to the JSON schema field "host".
 	Host string `json:"host"`
 
+	// HttpsPorts corresponds to the JSON schema field "httpsPorts".
+	HttpsPorts []WorkerHttpsPort `json:"httpsPorts,omitempty"`
+
 	// ImageBuilder corresponds to the JSON schema field "imageBuilder".
 	ImageBuilder bool `json:"imageBuilder,omitempty"`
 
@@ -987,6 +1034,18 @@ type WorkerEnvConfig struct {
 type WorkerGithub struct {
 	// Level corresponds to the JSON schema field "level".
 	Level GithubLevel `json:"level"`
+}
+
+// A port whose HTTPS the worker ends: the env's Service leads “port“ to
+// “pod_port“, where
+// the worker listens, and the worker passes plain HTTP on to the program on
+// “port“.
+type WorkerHttpsPort struct {
+	// PodPort corresponds to the JSON schema field "podPort".
+	PodPort int `json:"podPort"`
+
+	// Port corresponds to the JSON schema field "port".
+	Port int `json:"port"`
 }
 
 // One kubeconfig file the controller projected under ~/.kube, as the worker is
@@ -1061,6 +1120,9 @@ type WorkerStatus struct {
 
 	// EnvId corresponds to the JSON schema field "envId".
 	EnvId string `json:"envId"`
+
+	// Https corresponds to the JSON schema field "https".
+	Https HttpsStatus `json:"https"`
 
 	// Phase corresponds to the JSON schema field "phase".
 	Phase string `json:"phase"`

@@ -19,6 +19,8 @@ from kubecoder_contracts import (
     EditorState,
     EditorStatus,
     EnvActivity,
+    HttpsState,
+    HttpsStatus,
     ImageCarrierKind,
     Manifest,
     SshdState,
@@ -63,6 +65,7 @@ def _status(env_id: str) -> WorkerStatus:
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.disabled),
         editor=EditorStatus(state=EditorState.starting),
+        https=HttpsStatus(state=HttpsState.disabled),
         setup_final=False,
         activity=EnvActivity(in_use=False),
     )

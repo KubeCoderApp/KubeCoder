@@ -39,6 +39,7 @@ from pydantic import BaseModel, TypeAdapter
 from pydantic.json_schema import models_json_schema
 
 from kubecoder_contracts import (
+    HTTPS_PORTS,
     RESERVED_PORTS,
     AgentNotificationForward,
     CapacityView,
@@ -59,6 +60,10 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     HeadlessStatus,
+    HeldCertificate,
+    HttpsCertificate,
+    HttpsState,
+    HttpsStatus,
     InstructionSection,
     ListResponse,
     LogEvent,
@@ -103,6 +108,7 @@ from kubecoder_contracts import (
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
+    WorkerHttpsPort,
     WorkerKubeconfig,
     WorkerPreamble,
     WorkerService,
@@ -123,6 +129,7 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     SshdStatus,
     SshdHostIdentity,
     EditorToken,
+    HttpsCertificate,
     WorkerStatus,
     WorkerEnvConfig,
     Problem,
@@ -195,6 +202,15 @@ _HOST_KEY_PEM = (
     "-----END OPENSSH PRIVATE KEY-----\n"
 )
 # fmt: on
+# No PEM but its shape, lines that each end in a newline: a made-up key reads as a real one to a
+# scan for secrets.
+_HTTPS_KEY = "the key's first line\nits second line\n"
+_HTTPS_CHAIN = "the first certificate\nthe second certificate\n"
+_HELD_CERTIFICATE = HeldCertificate(
+    host="ns-proj-abc123.home",
+    not_after=_DT,  # type: ignore[arg-type]
+    root="3f9a1c2b5d7e9f0a1b2c3d4e5f60718293a4b5c6",
+)
 
 FIXTURE_MODELS: dict[str, BaseModel] = {
     "ReadyStep": ReadyStep(
@@ -236,6 +252,13 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         port=44558,
     ),
     "EditorToken": EditorToken(token="9f2c4e7a1b3d5f60718293a4b5c6d7e8"),
+    "HeldCertificate": _HELD_CERTIFICATE,
+    # `awaiting-certificate` is the hyphenated slug, here for the Go enum identifier as sshd's is;
+    # the minimal fixture carries `serving`.
+    "HttpsStatus": HttpsStatus(
+        state=HttpsState.awaiting_certificate, certificate=_HELD_CERTIFICATE
+    ),
+    "HttpsCertificate": HttpsCertificate(private_key=_HTTPS_KEY, certificate_chain=_HTTPS_CHAIN),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
@@ -256,6 +279,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             opens="/work/DesignAssistant/DesignAssistant.code-workspace",
             port=44558,
         ),
+        https=HttpsStatus(state=HttpsState.awaiting_certificate, certificate=_HELD_CERTIFICATE),
         setup=SetupStatus(
             overall=SetupStepStatus.succeeded,
             steps=[
@@ -290,6 +314,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         port=44522,
         authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
     ),
+    "WorkerHttpsPort": WorkerHttpsPort(port=5000, pod_port=44560),
     "WorkerKubeconfig": WorkerKubeconfig(
         file="config", description="read-only on the dev and prd clusters"
     ),
@@ -321,6 +346,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             port=44522,
             authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
         ),
+        https_ports=[WorkerHttpsPort(port=5000, pod_port=44560)],
         preamble=WorkerPreamble(instructions="repo is a monorepo; python 3.13"),
         instruction_sections=[
             InstructionSection(
@@ -574,12 +600,19 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     # Required-only: the `starting` slug, `opens` and `port` absent (omitted).
     "EditorStatus": EditorStatus(state=EditorState.starting),
     "EditorToken": EditorToken(token="9f2c4e7a1b3d5f60718293a4b5c6d7e8"),
+    # Every field required (no defaults) → the minimal build equals the required-only build.
+    "HeldCertificate": _HELD_CERTIFICATE,
+    # Required-only: the plain `serving` slug, `certificate` absent (omitted).
+    "HttpsStatus": HttpsStatus(state=HttpsState.serving),
+    # Both fields required (no defaults) → the minimal build equals the required-only build.
+    "HttpsCertificate": HttpsCertificate(private_key=_HTTPS_KEY, certificate_chain=_HTTPS_CHAIN),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.running),
         editor=EditorStatus(state=EditorState.starting),
+        https=HttpsStatus(state=HttpsState.disabled),
         setup_final=False,
         activity=EnvActivity(in_use=False),
     ),
@@ -590,6 +623,8 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         port=44522,
         authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
     ),
+    # Both fields required (no defaults) → the minimal build equals the required-only build.
+    "WorkerHttpsPort": WorkerHttpsPort(port=5000, pod_port=44560),
     # Both fields required (no defaults) → the minimal build equals the required-only build.
     "WorkerKubeconfig": WorkerKubeconfig(
         file="config", description="read-only on the dev and prd clusters"
@@ -803,10 +838,11 @@ def build_tool_defs_embed_go() -> bytes:
 
 def build_reserved_ports_go() -> bytes:
     """Build the generated Go source that carries ``RESERVED_PORTS``, the range of port numbers the
-    manifest model refuses, as two constants.
+    manifest model refuses, and ``HTTPS_PORTS``, the part of it that the controller hands out, each
+    as two constants.
 
-    Pure, and gofmt-clean exactly as written, as the drift gate's ``gofmt -l`` needs it. The range
-    is a rule's and no model's field, so the schema cannot carry it.
+    Pure, and gofmt-clean exactly as written, as the drift gate's ``gofmt -l`` needs it. The ranges
+    are a rule's and no model's field, so the schema cannot carry them.
     """
     return (
         "// Code generated by tools/contracts_codegen, DO NOT EDIT.\n"
@@ -820,6 +856,13 @@ def build_reserved_ports_go() -> bytes:
         f"\tReservedPortFirst = {RESERVED_PORTS[0]}\n"
         f"\tReservedPortLast  = {RESERVED_PORTS[-1]}\n"
         ")\n"
+        "\n"
+        "// HttpsPortFirst and HttpsPortLast bound the ones that the controller hands out, one to\n"
+        "// each port whose HTTPS the worker ends. No other listener of KubeCoder's takes one.\n"
+        "const (\n"
+        f"\tHttpsPortFirst = {HTTPS_PORTS[0]}\n"
+        f"\tHttpsPortLast  = {HTTPS_PORTS[-1]}\n"
+        ")\n"
     ).encode()
 
 
@@ -830,7 +873,7 @@ def write_artifacts(output_dir: Path) -> None:
     at ``<output_dir>/testdata/<wireName>.json``, the minimal / absent-optional fixtures at
     ``<output_dir>/testdata/minimal/<wireName>.json``, the MCP tool definitions at
     ``<output_dir>/tooldefs.json``, the generated Go embed shim that re-exports those
-    bytes at ``<output_dir>/tooldefs_gen.go``, and the reserved port range at
+    bytes at ``<output_dir>/tooldefs_gen.go``, and the reserved port ranges at
     ``<output_dir>/reservedports_gen.go``. Each is serialized with sorted keys + a
     trailing newline so re-emission is byte-identical (the gate's invariant).
     """

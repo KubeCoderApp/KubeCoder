@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kubecoder_contracts import RESERVED_PORTS, Manifest, is_platform_env_name
+from kubecoder_contracts import HTTPS_PORTS, RESERVED_PORTS, Manifest, is_platform_env_name
 from kubecoder_controller import naming
 from kubecoder_controller.config import (
     FLEET_ADAPTER_SECRET_KEY,
@@ -1325,6 +1325,8 @@ def test_kubecoders_own_ports_are_ones_a_repository_cannot_declare() -> None:
 
     # The one exception: a file share has 445 everywhere, and a repository may declare it.
     assert {port for port in own if port not in RESERVED_PORTS} == {SAMBA_PORT}
+    # None of them is a number that the worker is given for the HTTPS of a repository's port.
+    assert not own & set(HTTPS_PORTS)
 
 
 def test_dev_container_readiness_tolerates_a_slow_first_setup() -> None:
@@ -3914,6 +3916,106 @@ def test_offload_does_not_alter_main_service_or_pod() -> None:
     dev = composed.pod["spec"]["containers"][0]
     container_ports = {p["name"]: p for p in dev["ports"]}
     assert container_ports["web"]["containerPort"] == 5000
+
+
+# --- without an HTTPS proxy the worker ends the HTTPS of an offloaded port ----------------
+
+
+_NO_PROXY = {
+    "with a DNS suffix": {"dnsSuffix": "envs.example.com"},
+    "without one": {},
+    "annotations without a suffix": {"frontServiceAnnotations": {"example.com/ssl": "yes"}},
+}
+
+
+@pytest.mark.parametrize("exposure", _NO_PROXY.values(), ids=_NO_PROXY.keys())
+def test_without_an_https_proxy_an_offloaded_port_leads_to_the_worker(exposure: dict) -> None:
+    # The env's Service leads each such port to a number of its own, and the env's file says which
+    # is whose. The program keeps its number, where the front Service goes on leading, and a port
+    # that doesn't ask for HTTPS leads to its program as ever.
+    composed = _compose_manifest(
+        _offloaded_manifest(
+            [
+                {"name": "web", "port": 5000, "type": "http", "sslOffload": True},
+                {"name": "raw", "port": 6000, "type": "http"},
+                {"name": "api", "port": 8080, "type": "http", "sslOffload": True},
+            ]
+        ),
+        config_dict={**SAMPLE_CONFIG, "exposure": exposure},
+    )
+    first, second = HTTPS_PORTS[0], HTTPS_PORTS[1]
+
+    service = {p["name"]: p for p in composed.service["spec"]["ports"]}
+    assert service["web"] == {
+        "name": "web",
+        "port": 5000,
+        "targetPort": first,
+        "protocol": "TCP",
+    }
+    assert (service["api"]["port"], service["api"]["targetPort"]) == (8080, second)
+    assert (service["raw"]["port"], service["raw"]["targetPort"]) == (6000, 6000)
+
+    env_json = json.loads(composed.config_map("192.0.2.37")["data"]["env.json"])
+    assert env_json["httpsPorts"] == [
+        {"port": 5000, "podPort": first},
+        {"port": 8080, "podPort": second},
+    ]
+    assert [(p["name"], p["port"]) for p in env_json["ports"]] == [
+        ("web", 5000),
+        ("raw", 6000),
+        ("api", 8080),
+    ]
+
+    container_ports = composed.pod["spec"]["containers"][0]["ports"]
+    assert [p["containerPort"] for p in container_ports] == [
+        CONTROL_PORT,
+        first,
+        second,
+        5000,
+        6000,
+        8080,
+    ]
+    fronts = [s["spec"]["ports"][0] for s in composed.front_services]
+    assert [(p["port"], p["targetPort"]) for p in fronts] == [(5000, 5000), (8080, 8080)]
+
+
+def test_with_an_https_proxy_the_worker_ends_no_https() -> None:
+    # SAMPLE_CONFIG has the proxy: the pod, its Service and its file are as without the setting.
+    offloaded = {"name": "web", "port": 5000, "type": "http", "sslOffload": True}
+    composed = _compose_manifest(_offloaded_manifest([offloaded]))
+    plain = _compose_manifest(_offloaded_manifest([{**offloaded, "sslOffload": False}]))
+
+    assert composed.service == plain.service
+    assert composed.pod == plain.pod
+    assert json.loads(composed.config_map(None)["data"]["env.json"])["httpsPorts"] == []
+
+
+def _asking_for_https(count: int) -> dict:
+    return _offloaded_manifest(
+        [
+            {"name": f"web-{i}", "port": 5000 + i, "type": "http", "sslOffload": True}
+            for i in range(count)
+        ]
+    )
+
+
+def test_as_many_offloaded_ports_as_there_are_numbers_for_are_composed() -> None:
+    composed = _compose_manifest(
+        _asking_for_https(len(HTTPS_PORTS)), config_dict={**SAMPLE_CONFIG, "exposure": {}}
+    )
+    leads_to = {
+        p["targetPort"] for p in composed.service["spec"]["ports"] if p["name"].startswith("web-")
+    }
+    assert leads_to == set(HTTPS_PORTS)
+
+
+def test_more_offloaded_ports_than_there_are_numbers_for_are_refused() -> None:
+    # The message says how many fit. An HTTPS proxy needs no number of the worker's, so there any
+    # number of them composes.
+    one_too_many = _asking_for_https(len(HTTPS_PORTS) + 1)
+    with pytest.raises(ManifestInvalid, match="^41 ports set sslOffload, .* has room for 40$"):
+        _compose_manifest(one_too_many, config_dict={**SAMPLE_CONFIG, "exposure": {}})
+    assert len(_compose_manifest(one_too_many).front_services) == len(HTTPS_PORTS) + 1
 
 
 # --- slice 069: the Samba /work sidecar (D139, CT-01/CT-02/RE-01) -----------------------

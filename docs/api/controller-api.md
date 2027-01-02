@@ -219,7 +219,10 @@ program that speaks HTTPS itself, so its link is `https` on a name and on an IP 
 `tcp`, `udp` and `tcp/udp` carry `url: null` and are addressed as a bare `host:port`. The composed
 env LoadBalancer Service derives its k8s ports from the type: `http`/`https`/`tcp` → one port,
 protocol `TCP`; `udp` → one port, protocol `UDP`; `tcp/udp` → **two** entries on the same port
-number (`TCP` then `UDP`). That Service also sets `externalTrafficPolicy: Local`, which preserves
+number (`TCP` then `UDP`). Each leads to the same number in the pod, but for one: an `sslOffload` port
+on a deployment without an HTTPS proxy leads to the worker, which ends its HTTPS there and passes plain
+HTTP on to the program ([worker-api.md](worker-api.md#the-envs-https-ports)). That holds for a caller
+inside the cluster as well. That Service also sets `externalTrafficPolicy: Local`, which preserves
 the client source IP.
 
 **What an env is reached at (`endpoints.host`):** the controller's own answer, and the one everything

@@ -83,6 +83,7 @@ from functools import partial
 from typing import Any
 
 from kubecoder_contracts import (
+    HTTPS_PORTS,
     GithubLevel,
     InstructionSection,
     Manifest,
@@ -94,6 +95,7 @@ from kubecoder_contracts import (
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
+    WorkerHttpsPort,
     WorkerKubeconfig,
     WorkerPreamble,
     WorkerService,
@@ -647,6 +649,29 @@ def validate_primary_repo_path(manifest: Manifest, repo: str) -> None:
             )
 
 
+def https_ports(manifest: Manifest, config: ControllerConfig) -> list[WorkerHttpsPort]:
+    """The manifest's ``sslOffload`` ports, each with the number in the pod that the worker ends its
+    HTTPS on, handed out in the manifest's order. Empty where the deployment has an HTTPS proxy,
+    which ends it in front of the env. :func:`validate_https_ports` has held their count."""
+    if config.exposure.has_https_proxy:
+        return []
+    asking = [p.port for p in manifest.ports if p.ssl_offload]
+    return [
+        WorkerHttpsPort(port=port, pod_port=pod_port)
+        for port, pod_port in zip(asking, HTTPS_PORTS, strict=False)
+    ]
+
+
+def validate_https_ports(manifest: Manifest, config: ControllerConfig) -> None:
+    """Reject more ``sslOffload`` ports than the worker has numbers of its own for. A check of the
+    deployment's and not the manifest model's, since an HTTPS proxy takes any number of them."""
+    asking = sum(p.ssl_offload for p in manifest.ports)
+    if not config.exposure.has_https_proxy and asking > len(HTTPS_PORTS):
+        raise ManifestInvalid(
+            f"{asking} ports set sslOffload, and one environment has room for {len(HTTPS_PORTS)}"
+        )
+
+
 def required_catalog_keys(config: ControllerConfig) -> frozenset[str]:
     """The catalog keys the DEPLOYMENT declares for itself, as opposed to the names an operator's
     manifest declares: exactly the ``kubeconfigs`` entries' keys and the deployment-wide
@@ -1066,6 +1091,7 @@ class PodComposer:
         # ``_worker_env``'s ``repo_dirs`` and ``_shared_repo_mounts``' overmount of the primary
         # checkout. The create path calls it earlier too, before provisioning; it is pure.
         validate_primary_repo_path(manifest, repo)
+        validate_https_ports(manifest, self._config)
         profile = self._config.profile(manifest.profile)
         # ONE resolution of the kubeconfig files this env gets (D085), handed to the worker input
         # and to the pod alike: what the pod mounts and what the worker is told it may use are the
@@ -1187,6 +1213,7 @@ class PodComposer:
             github=WorkerGithub(level=manifest.capabilities.github),
             code_tunnel=tunnel,
             sshd=sshd,
+            https_ports=https_ports(manifest, self._config),
             preamble=WorkerPreamble(instructions=manifest.preamble.instructions),
             instruction_sections=self._instruction_sections(manifest),
             # The ports and services THIS pod is composed with, out of the same fold and the same
@@ -1340,8 +1367,15 @@ class PodComposer:
 
     def _service(self, env_id: str, manifest: Manifest) -> dict[str, Any] | None:
         ports: list[dict[str, Any]] = []
+        # A port whose HTTPS the worker ends leads to the worker's number for it. The program keeps
+        # its own, and the port's front Service goes on leading there.
+        worker_ends = {p.port: p.pod_port for p in https_ports(manifest, self._config)}
         for p in manifest.ports:
-            ports.extend(_service_port_entries(p.name, p.port, p.type))
+            ports.extend(
+                _service_port_entries(
+                    p.name, p.port, p.type, target=worker_ends.get(p.port, p.port)
+                )
+            )
         for name, expose in normalized_services(manifest):
             service_cfg = self._config.services[name]
             port_types = {sp.port: sp.type for sp in service_cfg.ports}
@@ -1364,19 +1398,14 @@ class PodComposer:
         # also makes a previously port-less env acquire a Service (the SMB share must be reachable).
         if self._config.samba is not None:
             ports.extend(_service_port_entries(SAMBA_PORT_NAME, SAMBA_PORT, PortType.tcp))
-        # The in-pod sshd (slice 170): 22/TCP named 'ssh' published onto the in-pod 44522. The only
-        # Service port whose targetPort differs from its port, so it is built here rather than
-        # through _service_port_entries — but it joins the same list, so
-        # _reject_colliding_service_ports covers its name too. Like samba's, adding it makes a
-        # port-less env acquire a Service: whenever sshd is enabled the env must be reachable.
+        # The in-pod sshd (slice 170): 22/TCP named 'ssh' published onto the in-pod 44522. Like
+        # samba's, adding it makes a port-less env acquire a Service: whenever sshd is enabled the
+        # env must be reachable.
         if self._config.sshd.enabled:
-            ports.append(
-                {
-                    "name": SSHD_PORT_NAME,
-                    "port": SSHD_SERVICE_PORT,
-                    "targetPort": SSHD_POD_PORT,
-                    "protocol": "TCP",
-                }
+            ports.extend(
+                _service_port_entries(
+                    SSHD_PORT_NAME, SSHD_SERVICE_PORT, PortType.tcp, target=SSHD_POD_PORT
+                )
             )
         _reject_colliding_service_ports(ports)
         if not ports:
@@ -1631,6 +1660,9 @@ class PodComposer:
                 if self._config.sshd.enabled
                 else []
             )
+            # And the worker's listeners for HTTPS, without a name, which could be one of the
+            # manifest's ports'.
+            + [{"containerPort": p.pod_port} for p in https_ports(manifest, self._config)]
             + [{"containerPort": p.port, "name": p.name} for p in manifest.ports]
         )
         container["readinessProbe"] = {
@@ -2703,20 +2735,24 @@ def _render_annotations(templates: dict[str, str], **values: str | None) -> dict
     return {key: template.format(**values) for key, template in templates.items()}
 
 
-def _service_port_entries(base_name: str, port: int, port_type: PortType) -> list[dict[str, Any]]:
-    """Map one logical port to its k8s Service ``spec.ports`` entries, taking the PortType → L4
-    expansion from the contracts export :func:`port_type_l4_protocols` (D134, export-not-copy): a
-    single-protocol port keeps its plain ``base_name``; a ``tcp/udp`` port yields two entries on the
-    same port number named ``<base>-tcp`` / ``<base>-udp`` (k8s requires unique names when >1), in
-    the export's order. Every entry carries an explicit ``protocol``."""
+def _service_port_entries(
+    base_name: str, port: int, port_type: PortType, *, target: int | None = None
+) -> list[dict[str, Any]]:
+    """Map one logical port to its k8s Service ``spec.ports`` entries, each leading to ``target`` in
+    the pod, or to ``port`` itself where that is not given. The PortType → L4 expansion is the
+    contracts export :func:`port_type_l4_protocols` (D134, export-not-copy): a single-protocol port
+    keeps its plain ``base_name``; a ``tcp/udp`` port yields two entries on the same port number
+    named ``<base>-tcp`` / ``<base>-udp`` (k8s requires unique names when >1), in the export's
+    order. Every entry carries an explicit ``protocol``."""
     protocols = port_type_l4_protocols(port_type)
+    target = target or port
     if len(protocols) == 1:
-        return [{"name": base_name, "port": port, "targetPort": port, "protocol": protocols[0]}]
+        return [{"name": base_name, "port": port, "targetPort": target, "protocol": protocols[0]}]
     return [
         {
             "name": f"{base_name}-{protocol.lower()}",
             "port": port,
-            "targetPort": port,
+            "targetPort": target,
             "protocol": protocol,
         }
         for protocol in protocols

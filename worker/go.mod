@@ -13,6 +13,7 @@ require golang.org/x/term v0.45.0
 
 require (
 	github.com/charmbracelet/colorprofile v0.4.3
+	github.com/coder/websocket v1.8.14
 	github.com/moby/patternmatcher v0.6.1
 	github.com/spf13/cobra v1.9.1
 	golang.org/x/crypto v0.55.0

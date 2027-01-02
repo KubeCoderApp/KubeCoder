@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from kubecoder_contracts import (
     ENV_WAIT_OUTCOME_HEADER,
+    HTTPS_PORTS,
     PLATFORM_ENV_NAMES,
     PLATFORM_ENV_PREFIX,
     RESERVED_PORTS,
@@ -60,6 +61,10 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     HeadlessStatus,
+    HeldCertificate,
+    HttpsCertificate,
+    HttpsState,
+    HttpsStatus,
     ImageCarrierKind,
     ImageDrift,
     InstructionSection,
@@ -136,6 +141,7 @@ from kubecoder_contracts import (
     UsageWindowName,
     WorkerEnvConfig,
     WorkerGithub,
+    WorkerHttpsPort,
     WorkerPreamble,
     WorkerService,
     WorkerSshd,
@@ -2781,6 +2787,14 @@ def _sample_worker_status(
             opens="/work/DesignAssistant/DesignAssistant.code-workspace",
             port=44558,
         ),
+        https=HttpsStatus(
+            state=HttpsState.serving,
+            certificate=HeldCertificate(
+                host="acme-widgets-a3efb1.envs.example.com",
+                not_after=datetime(2026, 6, 23, 18, 25, 10, tzinfo=UTC),
+                root="3f9a1c2b5d7e9f0a1b2c3d4e5f60718293a4b5c6",
+            ),
+        ),
         setup=setup,
         setup_final=setup_final,
         activity=EnvActivity(in_use=False),
@@ -2937,6 +2951,58 @@ def test_editor_token_round_trips_and_is_required() -> None:
     assert EditorToken.model_validate({"token": "9f2c4e7a1b3d5f60"}) == token
     with pytest.raises(ValidationError):
         EditorToken.model_validate({})
+
+
+def test_worker_status_https_is_required_and_round_trips() -> None:
+    # `/status` always carries the entry, and says of a certificate the worker holds for what host
+    # it is, until when and from which root. Without one the certificate is a present null.
+    status = _sample_worker_status()
+    wire = status.model_dump(by_alias=True, mode="json")
+    assert wire["https"] == {
+        "state": "serving",
+        "certificate": {
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "notAfter": "2026-06-23T18:25:10Z",
+            "root": "3f9a1c2b5d7e9f0a1b2c3d4e5f60718293a4b5c6",
+        },
+    }
+    assert WorkerStatus.model_validate(wire) == status
+    assert HttpsStatus(state=HttpsState.awaiting_certificate).model_dump(by_alias=True) == {
+        "state": "awaiting-certificate",
+        "certificate": None,
+    }
+
+    del wire["https"]
+    with pytest.raises(ValidationError):
+        WorkerStatus.model_validate(wire)
+
+
+def test_https_certificate_is_whole_every_time() -> None:
+    # The PUT body: the key and the chain, both required, camelCase on the wire.
+    push = HttpsCertificate(private_key="a key\n", certificate_chain="its own\nthe next\n")
+    wire = push.model_dump(by_alias=True)
+    assert wire == {"privateKey": "a key\n", "certificateChain": "its own\nthe next\n"}
+    assert HttpsCertificate.model_validate(wire) == push
+    for missing in wire:
+        with pytest.raises(ValidationError):
+            HttpsCertificate.model_validate({k: v for k, v in wire.items() if k != missing})
+
+
+def test_worker_env_config_https_ports_are_a_list_of_number_pairs() -> None:
+    # Absent reads as none, which is the env file of a deployment with an HTTPS proxy.
+    bare = WorkerEnvConfig(
+        env_id="acme-widgets-a3efb1",
+        cwd="Widgets",
+        host="192.0.2.37",
+        dns_name=None,
+        memory_limit="9Gi",
+        github=WorkerGithub(level=GithubLevel.rw),
+    )
+    assert bare.https_ports == []
+    composed = bare.model_copy(update={"https_ports": [WorkerHttpsPort(port=5000, pod_port=44560)]})
+    wire = composed.model_dump(by_alias=True)
+    assert wire["httpsPorts"] == [{"port": 5000, "podPort": 44560}]
+    assert WorkerEnvConfig.model_validate(wire) == composed
 
 
 def test_sshd_status_certificate_absent_is_a_present_null() -> None:
@@ -4110,6 +4176,8 @@ def test_problem_type_closure_is_additive() -> None:
         "not-a-directory",
         "editor-token-refused",
         "editor-unreachable",
+        "certificate-missing",
+        "program-unreachable",
         "internal",
     ]
 
@@ -4704,6 +4772,13 @@ def test_manifest_toolchain_expose_rejects_out_of_range_number(bad_port: int) ->
 def test_reserved_ports_are_44500_to_44599() -> None:
     # The range every consumer reads is the one the rule below refuses, pinned here as numbers.
     assert (RESERVED_PORTS[0], RESERVED_PORTS[-1], len(RESERVED_PORTS)) == (44500, 44599, 100)
+
+
+def test_https_ports_are_the_end_of_the_reserved_range() -> None:
+    # No repository can declare a number that the worker ends HTTPS on, since each of them is in
+    # the range the rule refuses.
+    assert (HTTPS_PORTS[0], HTTPS_PORTS[-1], len(HTTPS_PORTS)) == (44560, 44599, 40)
+    assert set(HTTPS_PORTS) <= set(RESERVED_PORTS)
 
 
 @pytest.mark.parametrize("own_port", [44500, 44555, 44599])

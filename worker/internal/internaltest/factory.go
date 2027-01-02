@@ -76,6 +76,8 @@ type SettingsOpts struct {
 	// /run/kubecoder-sshd.
 	SshdKeys []string
 	SshdDir  string
+	// HttpsPorts are the ports whose HTTPS the worker ends, as the input contract names them.
+	HttpsPorts []contracts.WorkerHttpsPort
 }
 
 // MakeConfig builds a Config mirroring conftest._make_settings defaults.
@@ -125,6 +127,7 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		RepoDirs:    opts.RepoDirs,
 		ControlPort: 9000,
 		FleetAdmin:  opts.FleetAdmin,
+		HttpsPorts:  opts.HttpsPorts,
 	}
 	if opts.Tunnel {
 		env.CodeTunnel = &contracts.WorkerCodeTunnel{AutoStart: opts.AutoStart, TunnelName: opts.TunnelName}
@@ -196,6 +199,22 @@ type FakeEditor struct {
 
 func (f *FakeEditor) Status() contracts.EditorStatus { return f.Report }
 func (f *FakeEditor) Token() (string, bool)          { return f.EditorToken, f.EditorToken != "" }
+
+// FakeHttps is a scripted Https capability: Enabled reports IsEnabled, Status returns Report, and
+// SetCertificate records each push and returns CertificateErr.
+type FakeHttps struct {
+	IsEnabled      bool
+	Report         contracts.HttpsStatus
+	Pushes         []contracts.HttpsCertificate
+	CertificateErr error
+}
+
+func (f *FakeHttps) Enabled() bool                 { return f.IsEnabled }
+func (f *FakeHttps) Status() contracts.HttpsStatus { return f.Report }
+func (f *FakeHttps) SetCertificate(push contracts.HttpsCertificate) error {
+	f.Pushes = append(f.Pushes, push)
+	return f.CertificateErr
+}
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
 // ListReport; ListLocal returns ListLocalReport (the localhost list, most-recently-active first); Status
@@ -691,6 +710,9 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	// Default the web editor so /status and the editor's token route are drivable; a test that
 	// scripts it injects its own FakeEditor.
 	rt.Editor = &FakeEditor{Report: contracts.EditorStatus{State: contracts.EditorStateStarting}, EditorToken: "editor-token"}
+	// Default the HTTPS ports so /status and the certificate's route are drivable; a test that
+	// inspects the pushes or scripts a rejection injects its own FakeHttps.
+	rt.Https = &FakeHttps{IsEnabled: len(opts.HttpsPorts) > 0, Report: contracts.HttpsStatus{State: contracts.HttpsStateDisabled}}
 	// Default the environment's use so /status is drivable; a test that scripts it injects its own.
 	rt.EnvUse = &FakeEnvUse{}
 	return rt

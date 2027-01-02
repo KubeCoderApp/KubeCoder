@@ -724,6 +724,7 @@ export interface WorkerEnvConfig {
   github: WorkerGithub;
   codeTunnel?: WorkerCodeTunnel | null;
   sshd?: WorkerSshd | null;
+  httpsPorts?: WorkerHttpsPort[];
   preamble?: WorkerPreamble;
   instructionSections?: InstructionSection[];
   ports?: Port[];
@@ -741,6 +742,15 @@ export interface WorkerEnvConfig {
 
 export interface WorkerGithub {
   level: GithubLevel;
+}
+
+/**
+ * A port whose HTTPS the worker ends: the env's Service leads ``port`` to ``pod_port``, where
+ * the worker listens, and the worker passes plain HTTP on to the program on ``port``.
+ */
+export interface WorkerHttpsPort {
+  port: number;
+  podPort: number;
 }
 
 /**

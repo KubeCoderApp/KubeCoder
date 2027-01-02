@@ -3,10 +3,10 @@
 **Producer:** the worker agent (one per env pod). **Consumer:** the controller.
 
 The worker is a **smart agent** (D001) with a deliberately **small scope** (D033): set up + launch +
-resume Claude, run the code-tunnel on request, and supervise the env's `sshd` and its web editor. It
-does **not** clone the repos (the controller does, D045), **not** manage or report the service
-sidecars (D029), and **not** archive Claude history — `~/.claude` lives in the durable shared ZFS
-home (D061).
+resume Claude, run the code-tunnel on request, supervise the env's `sshd` and its web editor, and end
+the HTTPS of its ports where the deployment has no HTTPS proxy. It does **not** clone the repos (the
+controller does, D045), **not** manage or report the service sidecars (D029), and **not** archive
+Claude history — `~/.claude` lives in the durable shared ZFS home (D061).
 
 Declarative wiring arrives without HTTP, via the
 [input contract](#worker-input-contract-mounted) below; this API is only for things
@@ -72,6 +72,11 @@ back and leaves this `ReadyzReport` shape and its `status` vocabulary unchanged.
   "editor":     { "state": "running",        // starting | running | failed — see the editor capability below
                   "opens": "/work/Widgets/Widgets.code-workspace",                     // present iff `state` is `running`
                   "port": 44558 },                                                     // the gate's port; present iff `state` is `running`
+  "https":      { "state": "serving",        // disabled | awaiting-certificate | serving — see the https capability below
+                  "certificate": {           // the certificate it holds; present iff `state` is `serving`
+                    "host": "acme-widgets-a3efb1.envs.example.com",
+                    "notAfter": "2026-06-23T18:25:10Z",
+                    "root": "3f9a1c2b5d7e9f0a1b2c3d4e5f60718293a4b5c6" } },
   "sessions": [                               // the env's WHOLE session set, both kinds; key ABSENT when empty
     { "name": "claude", "title": "Reviewing the deploy chart", "state": "running",
       "mode": "interactive", "cwd": "/work/Widgets",
@@ -308,6 +313,67 @@ command line and in no environment the editor gets.
 It answers what the editor's supervisor last read or made. An editor that holds none — a start still
 ahead, or a token that cannot be written — answers `409 capability-unavailable`. Nothing of the token
 is logged.
+
+---
+
+## Capability: https
+The worker ends the HTTPS of the env's ports that ask for it (`sslOffload`), where the deployment has no
+HTTPS proxy to do it, and passes plain HTTP on to the program. The input contract's `httpsPorts` names
+each such port and the number in the pod, within KubeCoder's own range, that the env's LoadBalancer
+Service leads it to. The program keeps its own number: inside the pod, on the pod IP and through the
+port's front Service it answers in plain. With an HTTPS proxy the list is empty and the capability is
+disabled.
+
+Like sshd it has **no start/stop pair**, and it is **not** a `/readyz` step. It doesn't hang on the
+`sshd` block. A number that something else in the pod has costs that port alone: the worker's log names
+it, and the worker tries again after 1 second, the wait doubling up to 30 seconds.
+
+`/status`'s `https` block is always present:
+
+- `disabled` — `httpsPorts` is empty.
+- `awaiting-certificate` — the worker has no certificate that it can serve. It starts here, also after a
+  restart of its container, and comes back here when the one it holds ends.
+- `serving` — it holds one, and `certificate` says which: the one `host` that it is for, a DNS name or an
+  IP address; `notAfter`, its end; and `root`, the Subject Key Identifier of the root it is from, in
+  lower-case hex.
+
+A certificate that comes and one that ends both poke `status-changed`.
+
+### `PUT /capabilities/https/certificate`
+The controller pushes the env's certificate and its key — the **whole** of it every time, with no partial
+update and no read-back. One certificate does for all of the env's ports.
+```jsonc
+{ "privateKey": "…",               // PEM, the certificate's own key
+  "certificateChain": "…" }        // PEM: the env's own certificate, then the one that signed it, which the worker sends along since a browser knows the root alone
+```
+`204` on success. New connections get the certificate from then on, and the open ones stay. The key is in
+the worker's memory and in no file. The push is all-or-nothing: a body the worker cannot serve leaves the
+certificate from before in place and answers `500 internal`. That is one whose key is not the
+certificate's, whose chain ends at the env's own certificate or is not signed link by link, which is for
+no host or for several, which doesn't name the root's key (the last certificate's Authority Key
+Identifier), or which has ended. `409 capability-unavailable` **iff** `httpsPorts` is empty.
+
+### The env's HTTPS ports
+These answer whoever reaches the env from the network, with no token; they are not surface ③. HTTPS and
+plain HTTP come in on the same number, and the worker tells them apart by the first byte a caller sends.
+
+- **HTTPS with a certificate** goes to the program, on whichever of `127.0.0.1` and `::1` it listens. It
+  gets the request as the browser sent it, `Host` and cookies included, with `X-Forwarded-Proto: https`
+  and the caller's address in `X-Forwarded-For`, both in the place of what the caller sent under those
+  names. Its answer comes back as it sent it and when it sent it. WebSockets go through, and nothing times
+  out but a caller's first byte, its TLS handshake and the read of a request's headers, each after 30
+  seconds. The worker speaks HTTP/1.1, and opens a connection to the program for each request.
+- **A program that doesn't answer** is `502` `application/problem+json` of type `program-unreachable`,
+  whose title names the port.
+- **Plain HTTP with a certificate** is a `307` to the same host, path and query over `https`, always with
+  the port's own number, and with `Cache-Control: no-store`. Nothing of it reaches the program.
+- **Without a certificate**, and one that has ended counts as none, nothing of the program goes out. A plain
+  request is `503` `application/problem+json` of type `certificate-missing`, whose title says that there is
+  no certificate and that the environment's card says why. A TLS handshake fails. The HTTPS connections
+  that are open when a certificate ends, WebSockets among them, are closed.
+
+None of the worker's own answers carries `Strict-Transport-Security`, which would outlast the setting and
+take in the host's other ports. A program that sends it has it passed on.
 
 ---
 
@@ -823,8 +889,8 @@ server — **D002 holds**; this adds to the worker's surface, it does not supers
 - The stream carries the MCP tool-call forward (`notification`), emitted when the in-pod Claude
   invokes **that** tool — the worker's other MCP tool acts in the pod and forwards nothing — plus the
   `status-changed` re-render poke the worker emits whenever any part of the worker-status document —
-  `phase`, advisory setup, the **session set**, tunnel, `sshd`, the editor, or the environment's `activity`
-  going in or out of use — changes. A Claude **turn
+  `phase`, advisory setup, the **session set**, tunnel, `sshd`, the editor, the HTTPS certificate coming
+  or ending, or the environment's `activity` going in or out of use — changes. A Claude **turn
   boundary** is one of those changes, because a session's derived `title` and `lastActivityAt` move
   with it: an interactive session pokes on its
   prompt-submit and answer-complete hooks ([Turn-boundary poke](#turn-boundary-poke)), a headless one
@@ -844,7 +910,7 @@ data: { "envId": "acme-widgets-a3efb1", "kind": "notification",
         "message": "build is green — deploying" }
 
 // status-changed — payload-less poke: any part of the env's worker-status document (phase,
-// advisory setup, the session set, tunnel, sshd, the editor, or activity) changed, re-project it — a Claude turn
+// advisory setup, the session set, tunnel, sshd, the editor, https, or activity) changed, re-project it — a Claude turn
 // boundary is one such change. Only envId + kind; message is absent.
 data: { "envId": "acme-widgets-a3efb1", "kind": "status-changed" }
 ```
@@ -915,7 +981,7 @@ malformed/empty body reads as `""` — a clear):
 |---|---|
 | `200` | read; tunnel state; sshd status; the editor token; session list; session start op result; status snapshot; session log; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
 | `202` | headless turn accepted (`…/messages`) — no body |
-| `204` | tunnel stopped; session ended; turn interrupted; env-name updated/cleared; sshd host identity accepted |
+| `204` | tunnel stopped; session ended; turn interrupted; env-name updated/cleared; sshd host identity accepted; HTTPS certificate accepted |
 | `400` | `validation-error` — a headless create whose `env` carries a `KUBECODER_`-prefixed NAME, or whose sandbox scope the worker refuses; a headless `response` stream whose `format` is neither `condensed` nor `raw` |
 | `401` | bad/absent per-env control token (every route except the two probes) |
 | `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops); unknown project `{verb}` or component |
@@ -943,12 +1009,16 @@ is, without a fetch (D003). Exact paths/format are the implementer's call; this 
                   "tunnelName": "kubecoder-a3efb1" },   // <=20 chars (VS Code limit) — controller generates a short unique name (kubecoder-<6hex>)
   "sshd": { "port": 44522,                                    // the IN-POD listener; the env Service maps 22 onto it
             "authorizedKeys": ["ssh-ed25519 AAAA… jdoe@workstation"] },   // verbatim OpenSSH public-key lines from `controllerConfig.sshd`, the whole user-auth story (pubkey only, no PAM, no passwords). Deployment-wide, so identical on every env; a change takes effect on the next roll, like the rest of this file. Omit the whole object → capability disabled (→ 409 capability-unavailable on both sshd routes, `state: disabled` on /status).
+  "httpsPorts": [                           // the ports whose HTTPS the worker ends: the manifest's `sslOffload` ports, where the deployment has no HTTPS proxy. `port` is the program's own number, and the one the env is reached at; `podPort` is the worker's, where the env's Service leads. The controller hands `podPort` out from 44560 to 44599, in the manifest's order, and refuses a manifest with more such ports than that. default [] — no port asks for HTTPS, or an HTTPS proxy ends it → capability disabled (→ 409 capability-unavailable on the certificate's route, `state: disabled` on /status)
+    { "port": 5001, "podPort": 44560 }
+  ],
   "preamble": { "instructions": "The web app serves on :5000." },   // env-level free text the worker surfaces through `kc env describe`, NOT the rendered CLAUDE.md — that template carries no instruction slot (D147). Static text — no templating. default "" (nothing surfaced)
   "instructionSections": [                  // per-service/per-tool instruction blocks (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a controller-chosen deterministic order. `kc env describe` renders `name` as a heading, `instructions` as the body. default [] (omitted when empty)
     { "name": "postgres", "instructions": "Postgres listens on :5432; connect with psql." }
   ],
   "ports": [                                // the env's application ports as the POD was composed with them (the manifest's `ports`), each with the URL its type derives on `host` — an `sslOffload` http port's is always https: the edge host with NO `:port` where the deployment has an HTTPS proxy (D086), else `host` with the port's number — and an L4 port has none. The `Port` shape surface ① projects, from the same derivation. default []
-    { "name": "web", "port": 5000, "type": "http", "url": "http://acme-widgets-a3efb1.envs.example.com:5000" }
+    { "name": "web", "port": 5000, "type": "http", "url": "http://acme-widgets-a3efb1.envs.example.com:5000" },
+    { "name": "camera", "port": 5001, "type": "http", "url": "https://acme-widgets-a3efb1.envs.example.com:5001" }
   ],
   "services": [                             // the service sidecars the pod carries, in manifest order: the catalog service's own name (the key `instructionSections` uses), the ports it publishes, typed from the catalog entry, and `memoryLimit`, the limit its container was composed with — the catalog container's, or the manifest selector's `resources` override (a Kubernetes quantity; REQUIRED on every entry). A service exposing nothing carries []. default []
     { "name": "minio", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://acme-widgets-a3efb1.envs.example.com:9000" } ], "memoryLimit": "512Mi" }

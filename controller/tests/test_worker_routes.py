@@ -32,6 +32,7 @@ _WORKER_STATUS_BODY = {
     "codeTunnel": {"state": "inactive"},
     "sshd": {"state": "disabled"},
     "editor": {"state": "starting"},
+    "https": {"state": "disabled"},
     "setupFinal": False,
     "activity": {"inUse": False},
 }

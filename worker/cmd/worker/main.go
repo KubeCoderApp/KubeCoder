@@ -335,6 +335,11 @@ func run() error {
 	editor := capability.NewEditor(cfg)
 	editor.SetStatusSignal(sig)
 	rt.Editor = editor
+	// The HTTPS of the ports that ask for it, where the deployment has no HTTPS proxy. Hoisted into a
+	// local for sshd's reason.
+	https := capability.NewHttps(cfg)
+	https.SetStatusSignal(sig)
+	rt.Https = https
 	// The localhost turn-boundary route fires the same closure for the interactive kind, whose turn
 	// boundaries originate in Claude itself and reach the worker as a hook POST.
 	rt.StatusSignal = sig
@@ -406,6 +411,10 @@ func run() error {
 	// The editor's supervisor starts here, after the store prune above, so no release is pruned from
 	// under it; like sshd's it is no setup step — an env is Ready whether or not its editor answers.
 	go editor.Run(bgCtx)
+
+	// The HTTPS ports wait for the controller's certificate and serve for the pod's life. They are no
+	// setup step either — an env is Ready whether or not it has a certificate.
+	go https.Run(bgCtx)
 
 	// The extension installer (slice 170): a Remote-SSH client downloads its OWN VS Code server under
 	// ~/.vscode-server, and the editor its release into the CLI data dir's serve-web/, so the worker

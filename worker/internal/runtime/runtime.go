@@ -48,6 +48,17 @@ type Editor interface {
 	Token() (string, bool)
 }
 
+// Https is the surface of the worker's HTTPS for the environment's ports: the read-only status and
+// the controller's certificate push. Like sshd it has no start/stop pair.
+type Https interface {
+	// Enabled reports whether the environment has a port whose HTTPS the worker ends.
+	Enabled() bool
+	Status() contracts.HttpsStatus
+	// SetCertificate takes the pushed certificate and its key. An error is the all-or-nothing
+	// rejection the route maps to 500: the previous certificate is still in place.
+	SetCertificate(contracts.HttpsCertificate) error
+}
+
 // Notifier is the notification-hub surface: the single seam shared by the MCP tool handlers
 // (producers, via Forward) and the SSE notification endpoint (the subscriber registry, via
 // Subscribe/Unsubscribe). Forward is best-effort — no buffering, no replay. Exposed as an
@@ -335,6 +346,11 @@ type Runtime struct {
 	// construction, like Sshd — main.go injects the concrete *capability.Editor, whose SetStatusSignal
 	// and supervisor the interface deliberately does not expose.
 	Editor Editor
+	// Https is the HTTPS of the environment's ports, which the /status projection and the
+	// certificate's route read. A PUBLIC field set after construction, like Sshd — main.go injects
+	// the concrete *capability.Https, whose SetStatusSignal and listeners the interface deliberately
+	// does not expose.
+	Https Https
 	// StatusSignal is the shared, payload-less status-changed freshness poke (D126) — the same closure
 	// main.go injects into every /status producer, held here so the localhost turn-boundary route can
 	// fire it for a change no producer of its own owns: Claude itself resolving a turn, which moves

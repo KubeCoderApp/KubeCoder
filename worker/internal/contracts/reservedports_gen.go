@@ -9,3 +9,10 @@ const (
 	ReservedPortFirst = 44500
 	ReservedPortLast  = 44599
 )
+
+// HttpsPortFirst and HttpsPortLast bound the ones that the controller hands out, one to
+// each port whose HTTPS the worker ends. No other listener of KubeCoder's takes one.
+const (
+	HttpsPortFirst = 44560
+	HttpsPortLast  = 44599
+)

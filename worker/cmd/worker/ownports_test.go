@@ -22,7 +22,9 @@ import (
 // on a number the worker listens on collides with it. The manifest model refuses a repository that
 // declares a number from contracts.ReservedPortFirst to contracts.ReservedPortLast (D134), and the
 // test here holds the worker's own numbers to that range. It reads them out of the module's source,
-// so that a listener added later is held to it as well.
+// so that a listener added later is held to it as well. The end of the range is for the HTTPS of a
+// repository's ports: the controller hands those numbers out, and no listener of the worker's own
+// takes one.
 
 // localAddress is an address of the pod's own with its port written out, a URL or a bare one.
 var localAddress = regexp.MustCompile(`^(?:https?://)?(?:127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1?\])?:(\d+)`)
@@ -115,6 +117,10 @@ func TestWorkersOwnPortsAreOnesARepositoryCannotDeclare(t *testing.T) {
 		if port < contracts.ReservedPortFirst || port > contracts.ReservedPortLast {
 			t.Errorf("port %d (%s) is outside %d-%d, so a repository can declare it: take a number in that range",
 				port, strings.Join(places, ", "), contracts.ReservedPortFirst, contracts.ReservedPortLast)
+		}
+		if port >= contracts.HttpsPortFirst && port <= contracts.HttpsPortLast {
+			t.Errorf("port %d (%s) is one that the controller hands out for the HTTPS of a repository's port: take a number below %d",
+				port, strings.Join(places, ", "), contracts.HttpsPortFirst)
 		}
 	}
 }
