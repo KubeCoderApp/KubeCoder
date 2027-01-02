@@ -221,7 +221,8 @@ The card is the environment's home screen:
   Each line is led by its own mark — ❌ for an error, ⚠️ for a warning — and a **running** environment
   carrying a warning swaps the green tick at the top of the card for that same ⚠️, so the header
   cannot read healthy while the body says otherwise;
-- on a running environment, the exposed **port links** (tap to open); and, where this KubeCoder
+- on a running environment, the exposed **port links** (tap to open; an `https` one with a number in it
+  may take [KubeCoder's root certificate](../behavior/https.md) on your phone); and, where this KubeCoder
   serves the file share at all, a `Files (SMB):` line carrying the environment's address, as
   `\\<env-id>.envs.example.com\work`, for [mounting its `/work` from your desktop](files.md);
 - when a build failed, which setup step failed and the tail of its output, and (where KubeCoder

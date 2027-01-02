@@ -133,6 +133,7 @@ nav:
       - Timers — scheduled prompts: behavior/timers.md
       - The VS Code tunnel: behavior/tunnel.md
       - Connecting over SSH: behavior/ssh.md
+      - HTTPS on a port: behavior/https.md
       - The web editor: behavior/web-editor.md
       - When the node is rebooted: behavior/node-reboot.md
       - Running a command in a tool container: behavior/cexec.md

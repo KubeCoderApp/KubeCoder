@@ -31,7 +31,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   project-command proxies, the editor-token route, the client-credential and enrollment routes, the
   two timer families and
   a timer's run log, the prompt-run route, the env file routes, the usage route, KubeCoder's own
-  address, `kill`, `restart`, `manifest-check`, `rename` and `repos/cleanup`.
+  address and its root certificate, `kill`, `restart`, `manifest-check`, `rename` and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
   named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
   a handler, the default-deny self-action guard, why the open surface is wider than the routes this
@@ -67,7 +67,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (the usage poll first, then the watch,
   tunnel reaper, stuck-env then the departure detector's arming and the stop of every env on a timer overflow lease, notifications,
-  the SSH host-identity loop, then the upgrade roll
+  the SSH host-identity and HTTPS certificate loops, then the upgrade roll
   spawned behind the socket bind, and the timer loop behind the roll, its boot pass over both kinds
   of lost run), the three kinds of
   concurrency, the bring-up executor and `BRINGUP_WORKERS`, the shutdown mark armed at the signal,
@@ -198,13 +198,20 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [state/storage-and-metadata.md](state/storage-and-metadata.md) — the on-disk layout: the pool
   nested per project (D122), the env folder's `home/` / `sidecars/` / `work/` tiers (D096),
   `ensure_env` and the per-tier chown policy, enumeration under the nested layout, and the small
-  deployment-wide files beside it — the repo MRU, the notification cursors, the minted client
-  credentials and the timers.
+  deployment-wide files beside it — KubeCoder's CA, the repo MRU, the notification cursors, the minted
+  client credentials and the timers.
 - [state/ssh-host-identity.md](state/ssh-host-identity.md) — the controller-owned SSH host key and
   its step-ca certificate (D218): a key per env with a `stepCa` and one shared by all without
   (D324), where they live and why a key raises where the certificate re-signs, the `step` call with
   the root the deployment must name and the password that leaves with its scratch dir, the pod-start
   poke and the renewal tick that share one path, and what each failure costs.
+- [state/certificate-authority.md](state/certificate-authority.md) — KubeCoder as its own CA where the
+  deployment has no HTTPS proxy (D326): the root that people install and the second certificate that signs
+  in its place, the limit both carry, why the root's key is gone once it has signed, one root for each DNS
+  suffix, where they are kept, and why a read that fails makes no new one.
+- [state/https-certificates.md](state/https-certificates.md) — the certificate that this CA makes for each
+  env with a port that asks for HTTPS: for the one host the env is reached at, seven days long, its key kept
+  nowhere, the waiting worker and the 60 s tick that share one path, and what a failure costs.
 - [state/shared-home-provisioning.md](state/shared-home-provisioning.md) — what the controller
   creates and owns in `<zfs>/system/home`: the reconciling top-directory chown, the per-env overlay
   mountpoints pre-created there, the empty-root-owned stub sweep, and why a mountpoint that cannot
@@ -305,8 +312,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   out-of-bounds suffix, a malformed annotation key or a template that does not render, why both
   Service kinds are re-stamped by **merge** on every reconcile (D246), and why the read model's
   `dnsName` is derived and never read back off a live object.
-- [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
-  front Services (D086): the port's `https` link with an edge and without one, the marker label, and
+- [kubernetes/https-offload.md](kubernetes/https-offload.md) — HTTPS for a port that asks for it
+  (`sslOffload`, D086): the one condition that says who ends it, an HTTPS proxy or the env's worker, and
+  what each way makes of the link, the env Service's target and plain HTTP; the worker's numbers and the
+  limit of 40; the front Services, their marker label, and
   why they are reconciled as a set, by bring-up alone.
 
 ## Surfaces (`surfaces/`)

@@ -184,7 +184,7 @@ ports:
   - name: web
     port: 3000
     type: http
-    sslOffload: true        # https://web.<env-id>.envs.example.com, TLS terminated at the edge
+    sslOffload: true        # its link is https; your code goes on speaking plain HTTP
   - name: api
     port: 8080
     type: http              # http://<env-id>.envs.example.com:8080
@@ -476,10 +476,10 @@ catalog` shows `mounts /work read-write` under such a service. No other service 
 A service you named **correctly** can refuse it too, for a reason that is not in this file at all —
 see [a key the catalog is missing](#a-key-the-catalog-is-missing).
 
-Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the
-same service — is rejected when the file is parsed. Each `expose` port number must be between **1
-and 65535**. **Takes effect on the next restart** — adding or removing a service, and changing its
-`expose` or `resources`.
+Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the same
+service — is rejected when the file is parsed. Each `expose` port number must be between **1 and
+65535**, and none of [KubeCoder's own](#ports), 44500 to 44599. **Takes effect on the next restart** —
+adding or removing a service, and changing its `expose` or `resources`.
 
 ### `tools`
 
@@ -901,32 +901,38 @@ via `services[].expose`). Each entry:
 
 | Key | Meaning |
 | --- | --- |
-| `name` | the port's name. **Required**; a DNS label (lowercase letters, digits and `-`, ≤63 chars), unique among ports. With `sslOffload`, and where your KubeCoder has DNS and an HTTPS proxy, the port's own hostname starts with it |
+| `name` | the port's name. **Required**; a DNS label (lowercase letters, digits and `-`, ≤63 chars), unique among ports. With `sslOffload`, and where your KubeCoder has an HTTPS proxy, the port's own name starts with it |
 | `port` | the port number your code listens on. **Required** |
 | `type` | `http` (default) \| `https` \| `tcp` \| `udp` \| `tcp/udp` |
-| `sslOffload` | `true` = terminate TLS at the edge. Only valid on a `http` port. Default `false` |
+| `sslOffload` | `true` = the port has HTTPS, and KubeCoder passes plain HTTP on to your code. Only valid on a `http` port. Default `false` |
 
 How the port is reached:
 
 - plain `http` → `http://<env-id>.envs.example.com:<port>`
 - `https` (your app serves its own TLS) → `https://<env-id>.envs.example.com:<port>`
-- `http` + `sslOffload: true` → **`https://<name>.<env-id>.envs.example.com`**: the platform
-  terminates TLS and forwards plain HTTP to your app, which needs no certificate. Where the link has
-  the port's number in it, your KubeCoder has no HTTPS proxy for such a port, and the link doesn't open
+- `http` + `sslOffload: true` → **`https://<name>.<env-id>.envs.example.com`**, or
+  **`https://<env-id>.envs.example.com:<port>`** where your KubeCoder has no HTTPS proxy. Your app goes on
+  speaking plain HTTP and needs no certificate
 - `tcp` / `udp` / `tcp/udp` → reachable on `<env-id>.envs.example.com:<port>`, but not a URL
 
-The port **number** must be between **1 and 65535**. And no two ports may resolve to the **same
-Service port** — the same number *and* an overlapping transport. `tcp/udp` counts as both TCP and
+**Where the `https` link has the port's number in it, install KubeCoder's root certificate** on each
+machine that opens it. That is once per machine, for all your environments:
+[HTTPS on a port](../behavior/https.md#installing-the-root-certificate) has the steps for each system.
+Plain `http` on such a port leads on to `https`, so a device or a script without the root can't use it.
+Give that one a second port, without `sslOffload`. An environment has room for 40 such ports.
+
+The port **number** must be between **1 and 65535**, and none from **44500 to 44599**: those are
+KubeCoder's own in every environment. Your code can't listen on one of them either, also when the port
+isn't declared here, which KubeCoder can't see and so doesn't refuse. And no two ports may resolve to the
+**same Service port** — the same number *and* an overlapping transport. `tcp/udp` counts as both TCP and
 UDP on its number, so `tcp/udp: 8080` clashes with `tcp: 8080` or with `udp: 8080`; a plain
-`tcp: 8080` and `udp: 8080` on the same number is fine. Either problem is rejected when the file is
-parsed.
+`tcp: 8080` and `udp: 8080` on the same number is fine. Each of these problems is rejected when the file
+is parsed.
 
 #### When a `ports:` edit takes effect
 
 On the next restart, like [`tools`](#tools): a port added, removed, renamed or renumbered, an
-existing port's `type`, and `sslOffload` toggled on one. The last of those is a change to the HTTPS
-front door rather than to the pod, but the front doors are reconciled by the same rebuild, so it
-lands with everything else.
+existing port's `type`, and `sslOffload` toggled on one.
 
 ### `homeOverlays`
 
@@ -1067,8 +1073,9 @@ The file is rejected in two places. Start here:
   Capitalisation is part of the name, so `Lib` and `lib` are two directories.
 - No two `services:` entries may name the **same** service (two bare names, or a bare name and a
   `use:` selector for it).
-- A `ports:` `port`, and every `expose:` number, must be **1–65535**; and no two ports may resolve to
-  the same Service port (same number + overlapping transport, counting `tcp/udp` as both).
+- A `ports:` `port`, and every `expose:` number, must be **1–65535** and none of KubeCoder's own,
+  **44500–44599**; and no two ports may resolve to the same Service port (same number + overlapping
+  transport, counting `tcp/udp` as both).
 - A `secrets:` **key** must be a valid environment-variable name (a letter or `_`, then letters,
   digits and `_`).
 - A `secretFiles:` entry must not appear twice, and must not also be a **value** in `secrets:` — a
@@ -1100,6 +1107,7 @@ rejected here:
   named correctly can be rejected here too, over [a key the catalog is
   missing](#a-key-the-catalog-is-missing) that the service itself needs. Both have their own
   sections, below.
+- **More than 40 `sslOffload` ports**, where your KubeCoder has no HTTPS proxy.
 - A [**kubeconfig grant**](#the-kubeconfig-grants) your deployment does not declare. The admissible
   grant names live in the deployment's controller config, not in your repository, so this one cannot
   be checked any earlier either. The refusal lists the names the deployment *does* declare, and rides

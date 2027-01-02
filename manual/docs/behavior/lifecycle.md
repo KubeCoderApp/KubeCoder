@@ -171,15 +171,16 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   copies left behind, the bot also sends an alert about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
   has gone bad since the pod was built, ownership that could not be applied, an outdated worker, a
-  setup command that failed, a tool container that restarted, a web editor that is not answering, an
-  image builder or fleet reach the deployment does not have, no IP address from the load balancer.
+  setup command that failed, a tool container that restarted, a web editor that is not answering, a
+  port whose HTTPS is missing, an image builder or fleet reach the deployment does not have, no IP
+  address from the load balancer.
   Warnings show on a running environment, which is the point of having them: the status alone would
   not.
 
   "Running" is not the same as "doing what you asked for", and the warning is the only thing that
   says so.
 
-Nine warnings ask something specific of you:
+Twelve warnings ask something specific of you:
 
 - **the environment's manifest is invalid** — the environment was built from a `config.yaml`
   KubeCoder accepted, and the copy on disk has gone bad since, so it is reported with **no services
@@ -213,6 +214,20 @@ Nine warnings ask something specific of you:
   that is full, since every environment holds its address until you delete it, also while it is
   stopped. **Delete an environment you no longer need, or have whoever runs KubeCoder look at the load
   balancer.** The links appear and the warning goes by itself once the address is there.
+- **the environment's address can't have HTTPS** — one of its ports asks for
+  [HTTPS that KubeCoder does itself](https.md), and KubeCoder makes certificates for private addresses
+  alone. The port doesn't open, in plain HTTP neither. **Have whoever runs KubeCoder give the load
+  balancer a range in `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, or set a DNS suffix.** To open the
+  port in plain HTTP instead, take `sslOffload` off it in `.kubecoder/config.yaml` and restart the
+  environment.
+- **the environment has no HTTPS certificate** — it started more than two minutes ago, or its address has
+  just changed, and it has none yet. Its ports that ask for HTTPS don't open until it has, and KubeCoder
+  goes on trying. The warning goes by itself. **If it stays, it is one for whoever runs
+  KubeCoder**, whose log says what is wrong. Taking `sslOffload` off brings the port back in plain HTTP here
+  too.
+- **the environment's HTTPS certificate is about to end** — within a day, and KubeCoder replaces one two days
+  before its end, so it has been failing to. Everything works until then. **This one is for whoever runs
+  KubeCoder** too.
 - **a tool container restarted** — one of the environment's
   [tool containers](../reference/config-yaml.md#tools) went down and came back on its own. It comes
   back from its **image**, so anything a checkout's
@@ -287,8 +302,9 @@ They stay until you act on the environment: a Start or a Reset clears all of the
 Kill clears the errors among them, as [above](#kill).
 
 The rest are **read from the environment as it stands right now** — the leftover copies, the
-unreadable manifest, the outdated worker, the failed setup, the default-configuration error — and
-are worked out afresh on every read, so they stop being reported the moment they stop being true.
+unreadable manifest, the outdated worker, the failed setup, the missing HTTPS, the
+default-configuration error — and are worked out afresh on every read, so they stop being reported the
+moment they stop being true.
 Clean the copies up and that warning is gone from the next read; the manifest warning goes when the
 file parses again; the outdated-worker warning and the default-configuration error go when the pod
 is replaced, on the next Stop and Start, or a Reset — and the second of those comes straight back if

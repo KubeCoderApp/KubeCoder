@@ -68,9 +68,11 @@ the delay between an update of the Secret and admission unpredictable.
 So adding, seeding and rotating entries is the operator's, never the controller's. What the controller
 generates itself never goes near this plane: the per-env tokens and checksum key in the one Secret it
 creates per environment
-([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md)), and the
-minted surface-① client credentials, which live hashed on the share and in no Secret at all
-([client-credentials.md](../../controller/docs/architecture/client-credentials.md)).
+([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md)), and on the
+share, in no Secret at all, the minted surface-① client credentials, which are kept hashed
+([client-credentials.md](../../controller/docs/architecture/client-credentials.md)), the SSH host keys
+([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)) and the key of KubeCoder's own CA
+([certificate-authority.md](../../controller/docs/state/certificate-authority.md)).
 
 ## A changed value reaches a running environment at the controller's next start (D312)
 

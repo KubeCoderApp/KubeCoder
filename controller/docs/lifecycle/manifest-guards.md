@@ -32,7 +32,10 @@ toolchain's — whose derived volume name is invalid or collides
 ([home-and-overlays.md](../kubernetes/home-and-overlays.md));
 `validate_shared_repos` refuses a `shared: true` repo whose url won't parse or whose derived clone
 folder collides ([shared-repos.md](../state/shared-repos.md)); `validate_primary_repo_path` refuses
-any extra repo — shared or not — landing in the primary repo's own checkout directory (below).
+any extra repo — shared or not — landing in the primary repo's own checkout directory (below);
+`validate_https_ports` refuses more `sslOffload` ports than the worker has numbers to end their HTTPS
+on, 40, where the deployment has no HTTPS proxy
+([https-offload.md](../kubernetes/https-offload.md#the-workers-numbers)).
 `_reject_reserved_tool_names` and `_reject_colliding_service_ports` refuse inside composition on the
 same terms: a tool name shadowing a container the composer emits, and a Service port name the API
 server would reject as a duplicate.
@@ -49,13 +52,13 @@ a running environment to fix it *from*, which a dead env denies. What that floor
 mode then means to every reader downstream, is [recovery-mode.md](recovery-mode.md); what belongs
 here is which faults reach it, and from where.
 
-The fault class is **every** `ManifestInvalid` a bring-up can raise — the read, the four validators
+The fault class is **every** `ManifestInvalid` a bring-up can raise — the read, the five validators
 above, and `compose()`'s own refusals — **plus `CatalogUnavailable`**, which shares the outcome
 without sharing the blame: a catalog nobody can read leaves nothing to compose with, and the floor
 needs none of it.
 
 Two regions catch it, because those sites do not all fire at one point. One `try` wraps the catalog
-resolution, the manifest read, the `ref` redirect and the four validators, rebinding the manifest to
+resolution, the manifest read, the `ref` redirect and the five validators, rebinding the manifest to
 the floor and the catalog-name set to empty; `compose()` is caught separately, being reachable only
 with the clones already on disk. Both land on the same composition, so there is no third outcome for
 a refused file to fall to.
@@ -188,7 +191,7 @@ than reaching a pod that wedges `Pending` on `CreateContainerConfigError`
 call site rather than one. `_bring_up` reaches `compose()` only after `storage.ensure_env` has
 mkdir'd a `sidecars/<service>` dir per selected service and the extra repos have been cloned, so a
 refusal landing only there would provision storage for an env that then goes to the floor. It is
-therefore also the **first** of the four pre-provision validators — ahead of `validate_home_overlays`,
+therefore also the **first** of the five pre-provision validators — ahead of `validate_home_overlays`,
 so a manifest carrying both faults refuses on the catalog name — and being pure, the create path's
 second call costs nothing.
 

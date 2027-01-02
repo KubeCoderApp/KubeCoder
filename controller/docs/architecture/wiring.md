@@ -21,22 +21,25 @@ assumes is shared. The wiring is explicit about that in one place — the same `
 instance is handed to the notification manager that writes it and to the store that reads it, so the
 projection reads exactly what the SSE path wrote (D044). `OwnAddress` is shared the same way, between
 the watch that feeds it and every reader of a link to KubeCoder ([own-address.md](own-address.md)).
+So is the `CertificateAuthority`, between the route that gives out the root and the service that signs the
+environments' certificates, or two could each make a root
+([certificate-authority.md](../state/certificate-authority.md)). It is `None` where the deployment has an
+HTTPS proxy.
 
 `ControllerContext`'s fields fall into five groups, and it is worth recognising the group rather
 than memorising the roster:
 
 - **ambient inputs** — `settings`, `config`, and the `K8sClient`;
-- **state** — the metadata store, the live pod/Service cache, KubeCoder's own address, the
-  worker-status cache, the
-  `EnvironmentStore` projection over them, the two state-stream hubs and the notification cursor
-  store;
+- **state** — the metadata store, the live pod/Service cache, KubeCoder's own address, its certificate
+  authority, the worker-status cache, the `EnvironmentStore` projection over them, the two
+  state-stream hubs and the notification cursor store;
 - **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
   cleanup, capacity, timers, prompt runs;
-- **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
-  the SSH host-identity service and its loop, the prompt runner every run goes through, the timer
-  scheduler and its loop, the upgrade roll, the
-  pod-alive observer, the last-Ready watermark observer, the departure detector, the notification
-  manager and the usage poll;
+- **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations, the
+  SSH host-identity service and its loop, the HTTPS certificate service and its loop, the prompt
+  runner every run goes through, the timer scheduler and its loop, the upgrade roll, the pod-alive
+  observer, the last-Ready watermark observer, the departure detector, the notification manager and
+  the usage poll;
 - **the process's shutdown mark** — one `ShutdownMark` per context, armed from uvicorn's signal
   handler and read by the stuck-env pass ([startup-and-daemons.md](startup-and-daemons.md));
 - **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
@@ -53,39 +56,38 @@ and nothing calls back up.
 **API layer** — `app.py` (routes, status codes, the `Location` header), `auth.py` (the bearer
 dependency), `errors.py` (the problem+json handlers). Routes touch no cluster and no disk.
 
-**Service layer** — the lifecycle and projection logic. `environment_service.py` (create / stop /
-kill / start / delete / reset / restart), `env_gate.py` (the per-env lifecycle gate, D127),
+**Service layer** — the lifecycle and projection logic. `environment_service.py` (create / stop / kill
+/ start / delete / reset / restart), `env_gate.py` (the per-env lifecycle gate, D127),
 `rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`; the credential lifecycle
 `client_credentials.py` (the minted-credential store on the share) and `client_enrollment.py` (the
 parked enrollment requests, process state); the timers `timers.py` (`TimerService`) over
 `timer_store.py` (the timer store on the share); the prompt runs `standalone_runs.py`
 (`StandaloneRunService`) over `standalone_run_store.py` (their in-flight files on the share), and
-`prompt_run.py` (`PromptRunner`), the one run both they and the timers go through;
-the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the env files `file_service.py`
-(`FileService`) and the launch-cwd list `launch_cwds.py` (`LaunchCwdService`), both over
-`pod_paths.py` (an env's `/work` as its pod sees it, on the share); the state derivations `store.py` (the
-`Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
-`dead_weight.py`; the
-periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,
-`timer_scheduler.py` and `usage.py` (`UsagePoller`, the subscription's usage poll), beside `shutdown.py` — the one-way mark the first of them reads;
-and the outbound `webhooks.py` `WebhookSender`, which delivers a prompt run's outcome, and the
-`change_reconciler.py` `ChangeReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
-two hubs the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub`
-(`fleet_stream.py`), the latter over `NotificationCursorStore` (`notification_cursors.py`).
-`env_wait.py` (`EnvWaitService`) reads the first of those hubs from the other side: it holds a
-lifecycle route's response open, as a subscriber, until the env answers the caller's `wait`.
-`podcomposer.py` sits here too — it turns config plus manifest into the
-Kubernetes objects the environment service applies.
+`prompt_run.py` (`PromptRunner`), the one run both they and the timers go through; the worker proxies
+`sessions.py`, `projects.py`, `tunnel.py`; the env files `file_service.py` (`FileService`) and the
+launch-cwd list `launch_cwds.py` (`LaunchCwdService`), both over `pod_paths.py` (an env's `/work` as
+its pod sees it, on the share); the state derivations `store.py` (the `Environment` projection),
+`storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`, `dead_weight.py`; the periodic
+services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,
+`https_certificates.py`, `timer_scheduler.py` and `usage.py` (`UsagePoller`, the subscription's usage
+poll), beside `shutdown.py` — the one-way mark the first of them reads; and the outbound `webhooks.py`
+`WebhookSender`, which delivers a prompt run's outcome, and the `change_reconciler.py`
+`ChangeReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the two hubs
+the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub` (`fleet_stream.py`),
+the latter over `NotificationCursorStore` (`notification_cursors.py`). `env_wait.py`
+(`EnvWaitService`) reads the first of those hubs from the other side: it holds a lifecycle route's
+response open, as a subscriber, until the env answers the caller's `wait`. `podcomposer.py` sits here
+too — it turns config plus manifest into the Kubernetes objects the environment service applies.
 
 **Infrastructure layer** — `k8s.py` is the *only* module that touches the `kubernetes` client;
 `gitclient.py`, `worker_client.py`, `metadata.py`, `live.py` (the cache the watch feeds),
-`own_address.py` (`OwnAddress`, fed by it too), `watch.py`, `manifest_reader.py` and
-`image_digests.py` (the bring-up's registry digest lookup and its cache ConfigMap, D274). Beside
-them sit the pure derivations that carry no I/O and are shared across services: `status.py` (the op
-× pod truth table), `layout.py` (the single on-disk env-layout derivation, D122), `naming.py`
-(env-id generation and every derived object name), `path_glob.py` (the env file find's glob
-automaton), `constants.py` (the labels stamped on every per-env object, D046), and `quantity.py`
-(Kubernetes memory arithmetic).
+`own_address.py` (`OwnAddress`, fed by it too), `certificate_authority.py` (KubeCoder's CA on the
+share), `watch.py`, `manifest_reader.py` and `image_digests.py` (the bring-up's registry digest lookup
+and its cache ConfigMap, D274). Beside them sit the pure derivations that carry no I/O and are shared
+across services: `status.py` (the op × pod truth table), `layout.py` (the single on-disk env-layout
+derivation, D122), `naming.py` (env-id generation and every derived object name), `path_glob.py` (the
+env file find's glob automaton), `constants.py` (the labels stamped on every per-env object, D046),
+and `quantity.py` (Kubernetes memory arithmetic).
 
 That last group is where a reinvented helper is most likely to appear. A path under the ZFS root, an
 object name, a label selector or a memory comparison already has exactly one derivation — use it,

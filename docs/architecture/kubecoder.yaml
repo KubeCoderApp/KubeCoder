@@ -64,9 +64,10 @@ applicationComponents:
     label: KubeCoder Worker
     summary: >-
       In-pod agent (static Go binary), one per env pod, injected as a read-only
-      ImageVolume (D121) rather than chart-deployed. Clones repos, sets up and
-      resumes Claude, runs the capabilities the deployment composes (the sshd
-      transport, the code tunnel), and serves a per-env REST surface.
+      ImageVolume (D121) rather than chart-deployed. Sets up and resumes Claude,
+      runs the capabilities the deployment composes (the sshd transport, the
+      code tunnel, the HTTPS of a port that asks for it), and serves a per-env
+      REST surface.
     introduced: 2026-06-17
     lifecycle: active
     stereotype: SoftwareProduct

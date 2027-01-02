@@ -32,13 +32,13 @@ module rather than being filed under whichever surface came first.
 
 ## Surface ③ — worker REST
 
-- **`worker_api.py`** — `/readyz` and `/status`, plus the tunnel, sshd and web editor status blocks, the
-  env's use (`EnvActivity`) and the env's whole session set, which `/status` carries beside them as a
-  plain `list[SessionView]` rather than as a status block of its own. It also carries the editor
-  token's body, `EditorToken`, which the controller's own token route answers unchanged, and the one
-  **request body** on this surface,
-  `SshdHostIdentity`: the module is where the sshd shapes already live, and splitting one write body
-  out would put two halves of one capability in two files.
+- **`worker_api.py`** — `/readyz` and `/status`, plus the tunnel, sshd, web editor and HTTPS status
+  blocks, the env's use (`EnvActivity`) and the env's whole session set, which `/status` carries
+  beside them as a plain `list[SessionView]` rather than as a status block of its own. It also carries
+  the editor token's body, `EditorToken`, which the controller's own token route answers unchanged,
+  and the two **request bodies** of the controller's pushes, `SshdHostIdentity` and
+  `HttpsCertificate`: the module is where the shapes of their capabilities already live, and splitting
+  a write body out would put two halves of one capability in two files.
 - **`session.py`** — the session shapes, spanning surface ③, the surface-① proxy of it, and the
   worker-owned persisted registry (`runtime-state.json`). It carries both session kinds: the
   tmux-backed **interactive** sessions and the queue-less **headless** drive surface (create / send /
@@ -57,8 +57,8 @@ module rather than being filed under whichever surface came first.
 ## Non-HTTP contracts
 
 - **`worker_input.py`** — `WorkerEnvConfig` and its capability blocks (`WorkerCodeTunnel`,
-  `WorkerSshd`, …), the per-env ConfigMap the controller authors and the worker reads at startup.
-  The worker never fetches it (D003).
+  `WorkerSshd`, `WorkerHttpsPort`, …), the per-env ConfigMap the controller authors and the worker
+  reads at startup. The worker never fetches it (D003).
 - **`notifications.py`** — the worker→controller SSE forward. Modelled **flat**, with a closed `kind`
   discriminator field and a per-kind optional field rather than a discriminated union, because it must
   project cleanly to Go and keep the drift gate green.

@@ -93,6 +93,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
 | the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of four, below | `warning` | a worker-status entry, plus a grace for two of them |
 | the [web editor](../../../worker/docs/capabilities/editor.md) not answering — below | `warning` | a worker-status entry, plus the same grace |
+| the [HTTPS certificate](https-certificates.md) of an env whose worker ends its ports' HTTPS, one of three, below | `warning` | a worker-status entry, plus the same grace for one of them |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
 
 Two of the three `running`-gated entries are gated because their prose asserts it — an env still
@@ -208,15 +209,14 @@ lifecycle, and the environment runs its workload without it. Like the setup entr
 ride the worker-status entry and take no `running` gate — so none of their prose claims a status.
 
 The two pod-start states carry a **2-minute grace anchored on the pod's `started_at`**, which every
-healthy env passes through on the way up. It, the web editor's grace below and the certificate's 24h
-threshold are the only conditions on this channel that read the clock, and each conditions whether
-an entry derives rather than appearing *inside* one — the prose still carries no per-read-varying
-value, so the change gate
-(D166,
-[../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) stays quiet across repeat reads. A fault that
-appears hours later is reported on the first pass that sees it. A worker reporting `disabled` under
-an enabled deployment — a pod composed before the switch was turned on — is quiet on purpose: the
-next roll composes it, and nothing about it is degraded.
+healthy env passes through on the way up. It, the web editor's and the HTTPS certificate's grace
+below, and the 24h thresholds of the SSH and the HTTPS certificate are the only conditions on this
+channel that read the clock, and each conditions whether an entry derives rather than appearing
+*inside* one — the prose still carries no per-read-varying value, so the change gate (D166,
+[../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) stays quiet across repeat reads.
+A fault that appears hours later is reported on the first pass that sees it. A worker reporting
+`disabled` under an enabled deployment — a pod composed before the switch was turned on — is quiet on
+purpose: the next roll composes it, and nothing about it is degraded.
 
 **The web-editor entry follows the SSH transport's "not accepting connections" one** (`_editor_issue`).
 The worker runs the editor in every env, so there is no `disabled` and no deployment switch to
@@ -229,6 +229,24 @@ the editor, holds none — and goes on the first read after the editor answers. 
 editor gates no readiness and no lifecycle, and everything else in the env runs without it. Its
 prose names no product that frames the editor, and closes on the remedy — the environment's logs,
 then a restart.
+
+**The HTTPS entry is one of three, and at most one derives** (`_https_issue`). None does where the
+deployment has an HTTPS proxy, where the worker reports `disabled`, or for an env that is reached at
+nothing, which has the no-address entry already. In the order they are looked at:
+
+- **the env is reached at an address outside the private ranges**, for which the root may not sign
+  ([certificate-authority.md](certificate-authority.md)). It takes no grace, since waiting doesn't help, and
+  it names both ways to have HTTPS: a private range for the load balancer, and a DNS suffix.
+- **the worker holds no certificate for the host the env is reached at now** — none, one that has ended, or
+  one for another host, with which the link doesn't open either. It takes the 2-minute grace on the same
+  `started_at` anchor (`_HTTPS_GRACE`). So a changed address can show it until the next tick of the
+  certificate loop, a minute at most.
+- **the certificate ends within 24h.** Another one is due two days before the end and tried for every
+  minute, so a healthy env never gets here.
+
+Such a port gives out nothing of the program while it has no certificate, so the first two also name the way
+back to plain HTTP, `sslOffload` off the port and a restart. The last two point at the controller's log, which
+names the cause. The root is not compared here: it is on the share, and no read of a card goes there for it.
 
 **A restart with nothing left outstanding does not file here.** An entry on this channel stands until
 something clears it, so what earns one is a condition that still costs the operator something — not
@@ -248,8 +266,9 @@ exactly the standing cost an entry exists for.
 
 **Ordering: every error precedes every warning**, so the operator reads the fatal thing first. Within
 a severity the order is source order — stored entries in append order, then the live ones in the fixed
-order they derive (the SSH-transport entry sits after the setup failure and before dead weight) — so
-identical state re-reads identically and the card never reshuffles.
+order they derive (the SSH-transport, web-editor and HTTPS entries sit after the setup failure and
+before dead weight, in that order) — so identical state re-reads identically and the card never
+reshuffles.
 
 `cleanup_pending` is the separate field the wire model reserves for actionability, and the controller
 derives it from the **same** detection that produces the dead-weight warning, so flag and prose can

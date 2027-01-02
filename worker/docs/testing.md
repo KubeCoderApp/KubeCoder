@@ -26,7 +26,7 @@ full module, so there is no reason to run the plain form.
   `SettingsOpts`.
 - **`MakeRuntime(opts)`** and its variants → a wired `*runtime.Runtime` with the fake capabilities,
   used by anything needing the capabilities tied together.
-- Fakes for every injected seam: code-tunnel, sshd, the editor, sessions, drive, notifier,
+- Fakes for every injected seam: code-tunnel, sshd, the editor, the HTTPS ports, sessions, drive, notifier,
   open-signaler, cwds and projects.
 
 Prefer extending these factories over hand-constructing config inline. Pass real `t.TempDir()`
@@ -158,6 +158,9 @@ What stays faked is what sits *above* those binaries, or outside the pod:
   over a leftover socket file, the headers a page load answers with, the policy built from
   `X-Forwarded-Host` or `Host`, the WebSockets held open — and the reap is proved on a real `sh` in
   its own process group that leaves a background process behind, as `serve-web` leaves its server.
+- **the HTTPS ports** — the listeners, the TLS and the WebSockets are real, and what is stood in for is what
+  is at either end: the repository's program, by an HTTP server on loopback, and the controller's CA, by
+  one that each test makes with its keys as it runs.
 - **the headless engine's spawn seam**, for the interleavings a real process cannot be asked for — a
   cancel landing inside the spawn, an orphaned turn, a torn line. Those tests drive a fake process,
   and that fake **honours the turn context exactly as the real spawn does**: it installs the

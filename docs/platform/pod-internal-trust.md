@@ -86,20 +86,26 @@ reaches neither node disk nor a third-party image's mount namespace.
 Two things are shared pod-wide and deliberately so, and they are what make the withholding above
 **defense-in-depth rather than a hard wall**:
 
-- **One network namespace.** A `127.0.0.1` bind is therefore *pod*-scoped, not *container*-scoped:
-  the worker's unauthenticated session (`:44556`) and MCP (`:44557`) listeners are reachable from
+- **One network namespace.** A `127.0.0.1` bind is therefore *pod*-scoped, not *container*-scoped: the
+  worker's unauthenticated session (`:44556`) and MCP (`:44557`) listeners are reachable from
   **every** co-pod container. What the loopback bind buys is exclusion of **off-pod** callers — the
   same request against the pod IP is a 404 (D071/D074); what it does not buy is isolation of the dev
   container from its sidecars. The **sshd** listener on `44522` is the deliberate exception to the
   bind rule rather than to the trust rule: it binds the pod IP and the env Service publishes it on
   port 22, so it is reachable off-pod — and it authenticates its caller
-  ([ssh-transport.md](ssh-transport.md)). The web editor's gate on `44558` listens on the pod IP
-  too and checks a token ([below](#the-web-editor)). Neither surface hands back a projected secret — the session routes
-  return session and cwd data, the MCP tools answer with fixed status strings — but a co-pod
-  caller can drive session lifecycle, claim tmux clients as VS Code viewers (which decides whether
-  the phantom-attach reaper may detach them, and holds the environment in use for as long as it keeps
-  reporting), forge a turn-boundary poke that costs the controller a
-  `/status` pull, forge notification forwards, and queue a resume nudge onto a session's registry row
+  ([ssh-transport.md](ssh-transport.md)). The web editor's gate on `44558` listens on the pod IP too
+  and checks a token ([below](#the-web-editor)). So do the worker's HTTPS ports, and they check
+  nobody: each passes what comes in on to one port that the repository declares for it, in the place
+  of that port itself ([the https capability](../../worker/docs/capabilities/https.md)). They connect
+  over loopback, which would open the two loopback listeners to the network if a repository could
+  declare their numbers, and the manifest model refuses those
+  ([manifest-validation.md](../../packages/kubecoder-contracts/docs/manifest-validation.md#kubecoders-own-ports)).
+  Neither loopback surface hands back a projected secret — the session routes return session and cwd
+  data, the MCP tools answer with fixed status strings — but a co-pod caller can drive session
+  lifecycle, claim tmux clients as VS Code viewers (which decides whether the phantom-attach reaper
+  may detach them, and holds the environment in use for as long as it keeps reporting), forge a
+  turn-boundary poke that costs the controller a `/status` pull, forge notification forwards, and
+  queue a resume nudge onto a session's registry row
   ([localhost-subpath.md](../../worker/docs/api/localhost-subpath.md),
   [mcp-server.md](../../worker/docs/api/mcp-server.md)).
 

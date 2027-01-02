@@ -1,6 +1,6 @@
 # Startup, shutdown and the daemon loops
 
-The FastAPI lifespan brings eight subsystems up in a fixed order, then tears them down. The order is
+The FastAPI lifespan brings its subsystems up in a fixed order, then tears them down. The order is
 load-bearing — several steps read the live pod cache and would silently do nothing against a cold
 one — so this doc is its single home; the docs for the individual subsystems describe what each pass
 *does* and link here for where it sits. What gets *built* (and by whom) is
@@ -41,11 +41,12 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
 5. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
    running set is derivable, and this call actively dials every already-running env's worker SSE
    stream ([notifications.md](../surfaces/notifications.md)).
-6. **The SSH host-identity loop** starts after them, because its pass walks the worker-status cache
-   and only the subscribers fill it — a pass before them would find nothing. Starting it is
-   non-blocking (it creates a task), and pod-start pushes do not wait for it: the subscriber's
-   `/status` re-pull carries those
-   ([ssh-host-identity.md](../state/ssh-host-identity.md)).
+6. **The SSH host-identity loop and the HTTPS certificate loop** start after them, because the pass of
+   each walks the worker-status cache and only the subscribers fill it — a pass before them would find
+   nothing. Starting one is non-blocking (it creates a task), and pod-start pushes do not wait for it:
+   the subscriber's `/status` re-pull carries those
+   ([ssh-host-identity.md](../state/ssh-host-identity.md),
+   [https-certificates.md](../state/https-certificates.md)).
 7. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
    is O(fleet), and uvicorn creates the listening socket only after this half of the lifespan
    *returns* — so awaiting it here would hold `:8080` closed for the whole roll, with every probe
@@ -94,13 +95,13 @@ wrong one is how the event loop stalls:
 - **The notification subscribers are `asyncio` tasks** on the lifespan's loop, one per running
   environment. They are the exception because they consume `httpx` streams; the watch thread pokes
   them through `loop.call_soon_threadsafe` rather than touching a task directly. **The SSH
-  host-identity loop is a task for the sibling reason** — its pass ends in a call on the shared
-  async worker client — and hops its own blocking work (the share, the `step` subprocess) off the
-  loop from inside the pass. **The timer loop is a task for the same reason**: every timer run drives
-  headless sessions on that client, and each run is a task of its own, so a long turn never holds the
-  tick. A prompt run is a task on the same loop, and so is each of its webhook deliveries. **The
-usage poll is a task too**: its one call per poll is on an async `httpx` client, and it reads the
-credential file off the loop.
+  host-identity loop and the HTTPS certificate loop are tasks for the sibling reason** — the pass of
+  each ends in a call on the shared async worker client — and hop their own blocking work (the share,
+  the `step` subprocess, the making of a key) off the loop from inside the pass. **The timer loop is a
+  task for the same reason**: every timer run drives headless sessions on that client, and each run is
+  a task of its own, so a long turn never holds the tick. A prompt run is a task on the same loop, and
+  so is each of its webhook deliveries. **The usage poll is a task too**: its one call per poll is on
+  an async `httpx` client, and it reads the credential file off the loop.
 
 ## The bring-up executor
 
@@ -146,8 +147,9 @@ stuck-env and tunnel-reservation loops. The timer loop is stopped after them, ca
 and every run in flight, then the prompt runs, cancelling every run in flight and every webhook
 delivery still pending ([prompt-runs.md](../timers/prompt-runs.md)). Both go early because a run
 drives the worker clients the teardown closes, and a delivery the webhook client. The SSH
-host-identity loop is cancelled next, **ahead of the notification subscribers**, because an
-in-flight pass holds the worker client the teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
+host-identity loop is cancelled next and the HTTPS certificate loop after it, both **ahead of the
+notification subscribers**, because an in-flight pass holds the worker client the teardown goes on to
+close. The notification subscribers are then cancelled and joined under a bounded
 wait, and every worker-status entry left is evicted, which records the last activity of an env
 still in use ([notifications.md](../surfaces/notifications.md#the-environments-last-activity)).
 The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and

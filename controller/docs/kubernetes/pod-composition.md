@@ -30,9 +30,12 @@ where the deployment names one:
   refs, and the manifest's own secret refs ([pod-env.md](pod-env.md)); **`volumeMounts`** —
   [mounts.md](mounts.md).
 - **`ports`** — the control port (`CONTROL_PORT = 44555`, named `control`), then the in-pod sshd
-  listener (`44522`, named `ssh`) where the deployment enables the SSH transport, then one entry per
-  manifest app port. Both platform ports are deliberately high and reserved: every container shares
-  the pod's network namespace, so neither may collide with a catalog service's port or an app port.
+  listener (`44522`, named `ssh`) where the deployment enables the SSH transport, then the worker's
+  listener for each port whose HTTPS it ends, without a name
+  ([https-offload.md](https-offload.md#the-workers-numbers)), then one entry per manifest app port.
+  The platform ports are deliberately high, and every container shares the pod's network namespace, so a
+  manifest that declares a number from KubeCoder's range is refused
+  ([manifest-validation.md](../../../packages/kubecoder-contracts/docs/manifest-validation.md#kubecoders-own-ports)).
   44522 rather than the conventional 2222 for that reason — a project could legitimately expose
   2222 — and the env Service publishes 22 onto it, so nothing in the pod binds a privileged port and
   the pod-level `runAsUser` is untouched ([the sshd capability](../../../worker/docs/capabilities/sshd.md)).

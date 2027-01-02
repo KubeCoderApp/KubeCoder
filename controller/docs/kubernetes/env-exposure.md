@@ -4,7 +4,7 @@ An environment is reached at a DNS name where the deployment has DNS for it, and
 of its LoadBalancer Service where it has none. The name is the controller's to derive, and the
 annotations it stamps on the Services it creates are what publish it: the env-tier LoadBalancer
 Service carries what the deployment's DNS provider reads, and each offloaded port's front Service
-carries what its HTTPS edge reads. All the deployment supplies is the `exposure` block of the config
+carries what its HTTPS proxy reads. All the deployment supplies is the `exposure` block of the config
 file ([config-model.md](../config/config-model.md)) — a DNS suffix and two annotation maps, each of
 them optional (D245); everything else derives from the env-id. The front Services' own shape, their
 marker label and their set reconcile are [https-offload.md](https-offload.md), and the client that
@@ -20,7 +20,9 @@ nothing. Everything that shows a link, or the share, takes that answer:
   the `url` of each port there ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md));
 - the deep link `ssh/open` redirects to
   ([redirect-routes.md](../architecture/redirect-routes.md#sshopen--the-same-shape-over-the-ssh-transport-d089));
-- `host` and the ports in the pod's own file ([env-configmap.md](env-configmap.md)).
+- `host` and the ports in the pod's own file ([env-configmap.md](env-configmap.md));
+- the env's HTTPS certificate, which is for that one host
+  ([https-certificates.md](../state/https-certificates.md)).
 
 So a client never builds a link on `dnsName` or `loadBalancerIP`, which are on the wire beside it as
 facts of their own.
@@ -46,9 +48,13 @@ host without saying where the suffix came from:
 
 Between them they are the whole of the environment's name on the network: the host above, the
 `{host}` substituted into both annotation maps below, the `dnsName` on the read model, the link of an
-offloaded port that an edge serves ([https-offload.md](https-offload.md)), and the key id and dotted
+offloaded port that a proxy serves ([https-offload.md](https-offload.md)), and the key id and dotted
 principal of the env's SSH host certificate
 ([ssh-host-identity.md](../state/ssh-host-identity.md)).
+
+The suffix itself is also what KubeCoder's own root certificate is limited to, beside the private
+addresses. So another suffix takes another root, which people install again
+([certificate-authority.md](../state/certificate-authority.md#one-root-for-each-suffix-all-kept)).
 
 **What needs a name refuses the controller's start without a suffix**: an `sshd.stepCa` block, whose
 certificates hold the name, and a template of either annotation map that names `{host}`, in whatever
@@ -78,16 +84,17 @@ Both are `annotation-key: value-template` maps, and each is stamped on exactly o
 only on a front Service, which is the one Service whose annotations name a port at all.
 
 **Both default to empty**, and a map that is absent or empty stamps nothing of the controller's own
-on that kind. Nothing then publishes the environment's name or terminates TLS for an offloaded port,
-unless the deployment sees to it some other way: no default could do it, since every key belongs to
-the provider that reads it. With a DNS controller that reads `dns.example.com/hostname`, the env
-Service's map holds `dns.example.com/hostname: "{host}"`, and an edge that reads annotations gets
+on that kind. Nothing then publishes the environment's name, unless the deployment sees to it some
+other way, and no proxy serves an offloaded port: no default could do either, since every key belongs
+to the provider that reads it. With a DNS controller that reads `dns.example.com/hostname`, the env
+Service's map holds `dns.example.com/hostname: "{host}"`, and a proxy that reads annotations gets
 its server name and its `{port}` from the front Service's map the same way. A front map that holds
-anything is also what tells the controller that there is such an edge
-([https-offload.md](https-offload.md#the-link-is-https-with-an-edge-and-without-one)).
+anything, beside a suffix, is also what tells the controller that there is such a proxy. Without one
+KubeCoder makes the certificates itself and the env's worker ends the HTTPS
+([https-offload.md](https-offload.md#two-ways-and-one-condition-between-them)).
 
 **Which provider publishes an environment is the deployment's choice, not the controller's.**
-Pointing an install at external-dns, at a different edge, or at neither is a config change and never
+Pointing an install at external-dns, at a different proxy, or at neither is a config change and never
 a code change — which is the whole reason the vocabulary is a template map rather than three literal
 keys in the composer.
 

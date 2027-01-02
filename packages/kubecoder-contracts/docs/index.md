@@ -13,8 +13,8 @@ per doc — read the entry for the area you are changing.
   sets (D084), and the rule that the wire model leads while the projection adapts (D165).
 - [shared-rules.md](shared-rules.md) — a rule more than one layer must agree on is exported from
   this package rather than copied into each consumer: the two env-var-name predicates, the
-  home-overlay name predicate, the `PortType` → L4 mapping and the visible-name order environments
-  are listed and picked in.
+  home-overlay name predicate, the `PortType` → L4 mapping, KubeCoder's port ranges in the pod and the
+  visible-name order environments are listed and picked in.
 
 ## The surfaces
 
@@ -34,9 +34,9 @@ per doc — read the entry for the area you are changing.
 ## The repo-owned manifests
 
 - [manifest-validation.md](manifest-validation.md) — `.kubecoder/config.yaml` (`manifest.py`): the
-  parse-time rule set (D134), the fail-at-parse principle, why the landing-path rule and the
-  `homeOverlays` rule deliberately differ, and what needs sources outside the manifest and therefore
-  stays in the controller.
+  parse-time rule set (D134), the fail-at-parse principle, the port range that is KubeCoder's own, why the
+  landing-path rule and the `homeOverlays` rule deliberately differ, and what needs sources outside the
+  manifest and therefore stays in the controller.
 - [project-manifest.md](project-manifest.md) — `.kubecoder/project.yaml` (`project.py`, D148): the
   slice of it the project list reads, its two readers, and why it is kept outside the Go closure.
 

@@ -31,10 +31,9 @@ both the environment and KubeCoder itself have an address to put in a link, whic
 ## Port 22 on the env's own Service
 
 The env's existing LoadBalancer Service publishes **22/TCP**, named `ssh`, onto the in-pod listener
-at **44522** — the one Service port whose `targetPort` differs from its `port`. Nothing in the pod
-binds a privileged port, so the pod-level `runAsUser` is untouched. The address is the one host the
-env is reached at for everything else too: its DNS name, or its Service's IP address where the
-deployment configures no DNS suffix
+at **44522**. Nothing in the pod binds a privileged port, so the pod-level `runAsUser` is untouched.
+The address is the one host the env is reached at for everything else too: its DNS name, or its
+Service's IP address where the deployment configures no DNS suffix
 ([env-exposure.md](../../controller/docs/kubernetes/env-exposure.md)).
 
 The consequence [the samba share](samba-work-share.md) already has, now with a second producer:

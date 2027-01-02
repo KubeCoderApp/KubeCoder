@@ -27,7 +27,8 @@ Code extensions ([typescript-codegen.md](typescript-codegen.md)) — and its gat
    - `close_problem` sets `Problem.additionalProperties = false` so it round-trips as a closed Go
      struct — the `extra="allow"` exception does not cross to Go.
 3. The artifacts land in the committed Go package: `contracts.schema.json` (the generator's input),
-   `tooldefs.json` and its `tooldefs_gen.go` embed shim, fully-populated golden fixtures under
+   `tooldefs.json` and its `tooldefs_gen.go` embed shim, `reservedports_gen.go` with KubeCoder's two port
+   ranges ([shared-rules.md](shared-rules.md)), fully-populated golden fixtures under
    `testdata/`, and required-fields-only fixtures under `testdata/minimal/`. All fixtures are
    sorted-key and compact, so a diff is meaningful.
 
@@ -69,8 +70,8 @@ where it was made rather than on the push. The same suite mirrors the TypeScript
 ([typescript-codegen.md](typescript-codegen.md)); over this directory it covers two things:
 
 - **Byte-equality over everything `write_artifacts` emits** — the schema, `tooldefs.json` and its
-  embed shim, both fixture sets — in both directions, the surplus one being the deleted model's
-  leftover fixture.
+  embed shim, `reservedports_gen.go`, both fixture sets — in both directions, the surplus one being
+  the deleted model's leftover fixture.
 - **Field correspondence on `contracts_gen.go`**: every field of every object def in the freshly
   emitted schema has a matching Go struct tag and every struct tag answers to a schema field, struct
   names included. Enums project to string constants rather than structs, so they carry no fields and

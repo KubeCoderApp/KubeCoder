@@ -107,7 +107,8 @@ block, and the sample less its suffix alone is refused.
   label, both of which the reader falls back to the name for. The state dir is the worker's, so the
   helper creates it; its absence is the fresh-env case, which answers no sessions.
 - **`seed_worker_status(cache, env_id, *, tunnel_state=, tunnel_url=, sshd_state=, sshd_opens=,
-  sshd_certificate_not_after=, setup=, setup_final=, sessions=, in_use=, last_used_at=)`** is that
+  sshd_certificate_not_after=, editor_state=, editor_opens=, editor_port=, https_state=,
+  https_certificate=, setup=, setup_final=, sessions=, in_use=, last_used_at=)`** is that
   seam: it builds
   a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes worker-derived detail
   appear in the projection. `in_use` defaults to `False`, so a seeded env projects its recorded last

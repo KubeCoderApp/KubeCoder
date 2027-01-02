@@ -24,7 +24,7 @@ working in.
 - [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the two wire surfaces (① and ③)
   split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod
   channels that are additions to the worker surface rather than new ones, the web editor's gate
-  among them.
+  and the HTTPS ports among them.
 
 `architecture/kubecoder.yaml` is not a topic doc: it is the hand-authored architecture artifact
 (component identities, wire surfaces, dependency edges) that `Jenkinsfile.architecture` validates
@@ -49,12 +49,13 @@ the implementing phase's own branch
   and an environment's files under `/work`, both answered off the share, repo discovery,
   profiles and capacity, the named-client credential lifecycle, the per-project timers with their
   record and reasons and a run's log, prompt runs and the webhook their outcome is delivered to, the
-  catalog, KubeCoder's own address, the logs redirect, and the status-code summary.
-- [api/worker-api.md](api/worker-api.md) — surface ③, the worker REST API: reachability and
-  auth, health and status, the code-tunnel, sshd and web editor capabilities (the editor's gate, its
-  token and the route that reads it), sessions and headless sessions,
-  the unauthenticated localhost sub-path, projects, the notifications stream, the in-pod MCP
-  server, env name, the status-code summary, and the mounted worker input contract.
+  catalog, KubeCoder's own address and its root certificate, the logs redirect, and the status-code
+  summary.
+- [api/worker-api.md](api/worker-api.md) — surface ③, the worker REST API: reachability and auth,
+  health and status, the code-tunnel, sshd, web editor and https capabilities (the editor's gate, its
+  token and the route that reads it; the certificate's route and what an HTTPS port answers), sessions
+  and headless sessions, the unauthenticated localhost sub-path, projects, the notifications stream,
+  the in-pod MCP server, env name, the status-code summary, and the mounted worker input contract.
 
 ## Cross-cutting conventions (`conventions/`)
 
@@ -132,9 +133,10 @@ Code and product conventions:
   in the shared `~/.claude` tier (D162); KubeCoder ships no delivery seam, and that is the design.
 - [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — who inside an env pod is trusted
   with what (D136): why no container holds a Kubernetes credential, the shared network + PID
-  namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, who
-  reaches the web editor with and without its token (D310), the three accepted residuals, and where a sandboxed headless session's box sits against them, with its
-  known ways out.
+  namespaces that make a loopback bind co-pod-reachable, a mounted exec socket as a grant, who reaches
+  the web editor with and without its token (D310), why the HTTPS ports open no listener of
+  KubeCoder's own, the three accepted residuals, and where a sandboxed headless session's box sits
+  against them, with its known ways out.
 - [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba
   sidecar exposing `/work` only over SMB (D139), its capability bit on the env snapshot (D170), the
   root + shared-PID exposure the LAN-narrow mitigates, and what the chart leans on in its image,

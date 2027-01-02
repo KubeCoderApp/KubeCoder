@@ -18,11 +18,13 @@ manager sits in the lifespan is
   source — the data is always the pull — because the worker's daemon state is private and reachable
   only through its own endpoints (D099).
 
-The refreshed status has **one more consumer**, after the reconcile and on its own hop off the loop:
-a worker reporting `awaiting-identity` is handed its SSH host identity there and then, so a pod that
+The refreshed status has **two more consumers**, after the reconcile and each on its own hop off the
+loop. A worker reporting `awaiting-identity` is handed its SSH host identity there and then, so a pod that
 came up without a key is reachable within a poke rather than within the renewal loop's tick
-([ssh-host-identity.md](../state/ssh-host-identity.md)). It reads the entry the refresh just seeded
-and acts on nothing else, so a poke about a session or a setup step costs no CA call. A pulled
+([ssh-host-identity.md](../state/ssh-host-identity.md)), and one reporting `awaiting-certificate` its
+HTTPS certificate in the same way ([https-certificates.md](../state/https-certificates.md)). Each reads
+the entry the refresh just seeded and acts on nothing else, so a poke about a session or a setup step
+costs no CA call. A pulled
 session set lands in the cache and nowhere else, and what a stopped env reports instead is the
 worker's own registry ([status-derivation.md](../state/status-derivation.md)). The one thing this
 path writes to disk is the env's last activity ([below](#the-environments-last-activity)).
@@ -45,8 +47,8 @@ stays fresh during normal operation rather than just the setup line.
 
 The cache entry's presence *is* the projection's rule for worker-derived detail
 ([status-derivation.md](../state/status-derivation.md)), so every **write** and every **eviction**
-happens here. Reads are unrestricted — the projection is one, and so is the host-identity pass,
-which walks the entry set precisely because it is the running-and-reachable set:
+happens here. Reads are unrestricted — the projection is one, and so are the host-identity pass and the
+HTTPS certificate pass, which walk the entry set precisely because it is the running-and-reachable set:
 
 - **Seeded on connect** — the subscriber pulls `/status` immediately after the stream establishes,
   so a setup that completed before the subscriber attached, or a short setup whose pokes were all

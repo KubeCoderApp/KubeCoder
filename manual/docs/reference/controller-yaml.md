@@ -930,7 +930,9 @@ exposure:
   limits: at most 63 characters in any one dot-separated label, and 253 in all. Default: empty. No
   environment has a name then, and its links go to its IP address. Two settings need the name and
   **refuse startup** without a suffix: an annotation that names `{host}`, and
-  [`sshd.stepCa`](#sshd).
+  [`sshd.stepCa`](#sshd). Where KubeCoder does the HTTPS of ports itself, each suffix has a root certificate
+  of its own, and so has having none: set or change it, and each machine needs
+  [the new root](../behavior/https.md#when-you-need-another-root).
 - **`serviceAnnotations`** — the annotations stamped on the one LoadBalancer Service each
   environment gets. This is what publishes the environment's DNS name, so the keys are your DNS
   provider's, not KubeCoder's: with external-dns, for one, they are external-dns's own. Each value
@@ -944,7 +946,9 @@ exposure:
   says; the map is the vocabulary your edge reads. **It is also how KubeCoder knows that you have such
   an edge.** With a suffix and anything in this map, the port's link is `https` on its own name, without
   a number. Otherwise the link is `https` on the environment's address with the port's number, and
-  doesn't open.
+  KubeCoder does the HTTPS itself: whoever opens the port installs
+  [KubeCoder's root certificate](../behavior/https.md) once per machine. Without a suffix that takes
+  addresses from the load balancer in `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`.
 
 Every template is **rendered at start-up** with the placeholders its own map offers, and one that
 does not render **refuses startup** rather than stamping a broken annotation on every environment —

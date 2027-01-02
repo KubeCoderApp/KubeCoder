@@ -26,6 +26,7 @@ folders and env-**shared** `repos/<repo-slug>/` clones.
 <zfs>/<slug>/repos/<repo-slug>/...         # one shared clone per shared-repo URL (D122)
 <zfs>/system/home                          # the one shared home, mounted on every env pod
 <zfs>/system/ssh_host_key                  # without one: the SSH host key every env shows (0600)
+<zfs>/system/ca/<suffix>.pem               # without an HTTPS proxy: KubeCoder's CA for that DNS suffix, `invalid.pem` for none (0600)
 <zfs>/system/recents.json                  # the repo MRU
 <zfs>/system/notification-cursors.json     # each named client's fleet-stream notification position
 <zfs>/system/client-credentials.json       # the minted surface-① client credentials, hashed

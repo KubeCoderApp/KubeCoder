@@ -41,8 +41,8 @@ The chart refuses to render while one of these is missing, and names all that ar
   share of every environment. The chart always sets the deployment's half of the
   [image builder](../platform/image-builder.md) and of [fleet reach](../platform/fleet-admin.md) too, so
   there a repository's own key is the whole switch.
-- **Off until a value switches it on:** DNS, HTTPS, SSH host certificates, OIDC for the MCP adapter, and
-  the sandbox profile. The chart's `values-full.yaml` is the example with all five on. SSH host
+- **Off until a value switches it on:** DNS, an HTTPS proxy, SSH host certificates, OIDC for the MCP
+  adapter, and the sandbox profile. The chart's `values-full.yaml` is the example with all five on. SSH host
   certificates, and an annotation that names `{host}`, need the DNS suffix, and the chart refuses to
   render them without it, as the controller refuses to start. The VS Code tunnel
   is off as well and not in that file: its sidecar's image holds the VS Code CLI and isn't published, so
@@ -66,10 +66,12 @@ KubeCoder's links to itself with that of its own Service
 ([own-address.md](../../controller/docs/architecture/own-address.md)), and an environment's with that of
 the environment ([env-exposure.md](../../controller/docs/kubernetes/env-exposure.md)).
 
-> **Gap 4** — HTTPS that KubeCoder serves itself on a port that asks for it, with a certificate from its
-> own CA. Until then the link of such a port opens only where the deployment has DNS and an HTTPS proxy of
-> its own. **Gap 5** — the default has no DNS for environments; full gets it from `k8s_gateway`, which
-> isn't built.
+**A port that asks for HTTPS has it without a proxy.** KubeCoder is its own CA there: the env's worker ends
+the HTTPS, and the installer puts KubeCoder's root on each machine that opens such a port
+([certificate-authority.md](../../controller/docs/state/certificate-authority.md)). Without DNS that takes
+addresses in a private range. KubeCoder itself and the MCP adapter stay on plain HTTP.
+
+> **Gap 5** — the default has no DNS for environments; full gets it from `k8s_gateway`, which isn't built.
 
 > **Gap 9** — the dev container's advisory path shells `sudo /usr/bin/apt-get`, so the requirement on the
 > dev image is apt specifically rather than a configurable run-command. **Gap 15** — generic (non-GitHub)

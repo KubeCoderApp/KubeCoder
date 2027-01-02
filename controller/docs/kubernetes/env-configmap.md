@@ -38,6 +38,11 @@ and nothing here re-spells it. What composition resolves rather than copies:
   in this file ([ssh-transport.md](../../../docs/platform/ssh-transport.md)). The host key is not
   here: it is a secret, and this ConfigMap is not the place for one — the controller pushes it over
   surface ③ ([ssh-host-identity.md](../state/ssh-host-identity.md)).
+- **`httpsPorts`** — one `{port, podPort}` entry per `sslOffload` port where the deployment has no HTTPS
+  proxy, and empty otherwise: the program's number, and the worker's own one that the env Service leads it
+  to ([https-offload.md](https-offload.md#the-workers-numbers)). It is a list and no nullable block, and
+  empty is its signal for "capability not composed". The certificate is not here, for the host key's
+  reason ([https-certificates.md](../state/https-certificates.md)).
 - **`host`** and **`dnsName`** — what the env is reached at, and its DNS name, each `null` where there is
   none ([env-exposure.md](env-exposure.md)). Both are env-wide rather than leaves of the `sshd` block,
   because a pod without sshd has them too, and `host` is the authority every URL in this file is built

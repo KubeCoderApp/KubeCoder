@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 65 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 66 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the three open redirects have their own doc,
@@ -171,7 +171,7 @@ file is present and unreadable, ahead of any `404`.
 | --- | --- | --- | --- |
 | `POST /prompt-runs` | run one prompt now, as a timer's run, with no timer; its outcome goes to the optional `webhookUrl` alone ([prompt-runs.md](../timers/prompt-runs.md)) | operator | `202` `PromptRunAccepted`, `422` on a rule of the request |
 
-## Repos, profiles, capacity, usage, catalog, logs, own address
+## Repos, profiles, capacity, usage, catalog, logs, own address, root certificate
 
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |
@@ -183,6 +183,7 @@ file is present and unreadable, ahead of any `404`.
 | `GET /catalog` | the deploy-time services/toolchains/secret-names/profiles view `kc catalog` reads, the secrets every env already receives marked (D182) | open | `200`, always |
 | `GET /logs/{envId}` | redirect to the env's container logs in Headlamp (D171) | open | `307`, or a bare `404` |
 | `GET /address` | what KubeCoder is reached at, and the manual's address under it, both null while it has none ([own-address.md](own-address.md)) | open | `200` `ControllerAddress`, always |
+| `GET /ca.crt` | KubeCoder's root certificate as PEM, made when it is first asked for ([certificate-authority.md](../state/certificate-authority.md)) | open | `200`, a bare `404` where the deployment has an HTTPS proxy, or a bare `503` when it could not be made or read |
 
 Repo discovery's own rules are [repo-discovery.md](../config/repo-discovery.md); the catalog's
 sources and its degrade-to-empty rule are [catalogs.md](../config/catalogs.md) and
@@ -192,6 +193,6 @@ sources and its degrade-to-empty rule are [catalogs.md](../config/catalogs.md) a
 
 FastAPI serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc` on its own, and the
 app factory overrides none of them, so the LAN-exposed unauthenticated surface is larger than the
-nine *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
+ten *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
 `test_unauthenticated_surface_is_exactly_the_known_routes` pins both sets by probing every declared
 route without a token.

@@ -78,10 +78,12 @@ metadata route where an authorization server is configured
 The controller also drives the worker **declaratively**, through a per-env ConfigMap plus pod-spec env
 (catalog secrets projected by `secretKeyRef`, see [secrets.md](../conventions/secrets.md)) and a
 per-env Secret carrying both the surface-③ control token and the surface-① self-action token. That
-non-HTTP input contract is documented alongside the worker API. The one thing it delivers *over* ③
-instead is the env's SSH host key and certificate: they are secrets that must not ride a ConfigMap
-and must be re-deliverable without a roll, so the controller PUTs them
-([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)).
+non-HTTP input contract is documented alongside the worker API. Two things it delivers *over* ③
+instead: the env's SSH host key and certificate
+([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)), and the certificate for its
+HTTPS ports with its key ([https-certificates.md](../../controller/docs/state/https-certificates.md)).
+They are secrets that must not ride a ConfigMap and must be re-deliverable without a roll, so the
+controller PUTs them.
 
 Three in-pod listeners are **additions to the worker surface**, not new top-level surfaces, and all
 are covered by the worker contract: the unauthenticated localhost sub-path on `127.0.0.1:44556` that
@@ -99,6 +101,11 @@ route of the worker's, the control token means nothing to it, and it passes a re
 env's editor token to VS Code's own web server unchanged. It listens on the pod IP, which only the
 cluster reaches, and its contract is a section of the worker's
 ([worker-api.md](../api/worker-api.md#the-editors-gate)).
+
+The **HTTPS ports** are the last of the worker's listeners, and serve no route of its own either. Where the
+deployment has no HTTPS proxy, the env Service leads each port that asks for HTTPS to one of them, and the
+worker passes what comes in on to the program. They answer whoever reaches the env from the network, with no
+token, as the program's own port does ([worker-api.md](../api/worker-api.md#the-envs-https-ports)).
 
 The MCP adapter's own north-facing tool surface is **not** one of the `docs/api/*.md` contracts. It
 is defined by the code — the tool signatures' type hints *are* its schema — and documented in

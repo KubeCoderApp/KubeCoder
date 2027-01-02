@@ -4,7 +4,8 @@ What the daemon does on boot, what runs in the background, and how it shuts down
 in-pod agent — one per env pod — that sets the environment up and serves surface ③ to the controller.
 Its job is narrow: wire GitHub auth, render Claude's config, launch or resume Claude in tmux, run
 the VS Code tunnel on request (D033), run the env's [web editor](capabilities/editor.md) in every
-pod, supervise the env's [sshd](capabilities/sshd.md) where the deployment composes it, and keep the
+pod, supervise the env's [sshd](capabilities/sshd.md) where the deployment composes it, end the
+[HTTPS of its ports](capabilities/https.md) where the deployment has no HTTPS proxy, and keep the
 shipped VS Code extension installed in whatever Remote server or editor release turns up
 ([vscode-extension.md](vscode-extension.md)). The controller clones the repos and delivers config
 declaratively, so the worker never clones (D045), and the **serve path originates no controller call**
@@ -34,24 +35,24 @@ declaratively, so the worker never clones (D045), and the **serve path originate
    failed sweep warns and never gates startup.
 7. The session manager, the headless engine, the code-tunnel capability and the launch-cwd
    discoverer are constructed and tied together by `runtime.New`, with the drive coordinator, the
-   project service and the sshd and editor capabilities injected after. The manager's title memo is seeded from
-   the registry's own rows the moment it exists, before anything can pull `/status`
+   project service and the sshd, editor and https capabilities injected after. The manager's title memo is
+   seeded from the registry's own rows the moment it exists, before anything can pull `/status`
    ([sessions/session-title.md](sessions/session-title.md)).
 8. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
    ([api/notifications.md](api/notifications.md)).
-9. One shared payload-less `status-changed` closure is built and injected into the seven `/status`
+9. One shared payload-less `status-changed` closure is built and injected into the eight `/status`
    producers that already exist — the session registry writer, the tunnel status setters, the sshd
-   status setter, the editor's status setter, the advisory setup-status holder, the headless engine
-   and the environment-use monitor ([env-use.md](env-use.md)), which is built over the viewer claim table, the sshd
-   capability and both session kinds, and takes sshd's login signal. It is also stored on the
-   runtime itself as `Runtime.StatusSignal`, so the localhost turn-boundary route can fire it on the
-   boundaries where its own fold wrote nothing and the registry writer therefore did not
-   ([api/notifications.md](api/notifications.md)); like `Drive`,
-   `Projects` and `Sshd` that is a public field set after construction, defaulted to a no-op by
-   `runtime.New` so no route can call nil. The sshd and editor capabilities are constructed here too
-   and injected onto the runtime as public fields, so `runtime.New`'s signature stays stable.
+   status setter, the editor's status setter, the https capability, the advisory setup-status holder,
+   the headless engine and the environment-use monitor ([env-use.md](env-use.md)), which is built over
+   the viewer claim table, the sshd capability and both session kinds, and takes sshd's login signal.
+   It is also stored on the runtime itself as `Runtime.StatusSignal`, so the localhost turn-boundary
+   route can fire it on the boundaries where its own fold wrote nothing and the registry writer
+   therefore did not ([api/notifications.md](api/notifications.md)); like `Drive`, `Projects` and
+   `Sshd` that is a public field set after construction, defaulted to a no-op by `runtime.New` so no
+   route can call nil. The sshd, editor and https capabilities are constructed here too and injected
+   onto the runtime as public fields, so `runtime.New`'s signature stays stable.
 10. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
-    ([setup/state-machine.md](setup/state-machine.md)). The machine is the **eighth** `/status`
+    ([setup/state-machine.md](setup/state-machine.md)). The machine is the **ninth** `/status`
     producer, so the same closure is injected here rather than in step 9: `runtime.New` leaves it nil
     until the step list is known, and it must be wired before setup runs or the first transitions poke
     nothing.
@@ -61,7 +62,7 @@ bad tool definition kills the process at startup rather than surfacing as a brok
 
 ## The background goroutines
 
-Nine things run off the request path:
+Ten things run off the request path:
 
 - **The gating setup run** — drives `/readyz` to ready
   ([setup/state-machine.md](setup/state-machine.md)). It takes no context; it is bounded by its own
@@ -79,13 +80,17 @@ Nine things run off the request path:
   returns at once where the capability is not composed.
 - **The editor's supervisor** ([capabilities/editor.md](capabilities/editor.md)) — it keeps
   `code serve-web` running behind its gate in every environment, restarting it on sshd's backoff.
+- **The HTTPS ports** ([capabilities/https.md](capabilities/https.md)) — a listener for each port whose
+  HTTPS the worker ends, and the watch on the certificate's end. It returns at once where there is no such
+  port.
 - **The VS Code extension installer** ([vscode-extension.md](vscode-extension.md)) — a 30s poll of
   the home tier's Remote server root and the editor's release folder that ends as soon as it has
   installed through one server — one attempt per pod, not a standing loop. It returns at once where
   the image ships no vsix.
 
-None of the last three is a setup step and none gates `/readyz`: an env is Ready whether or not its
-sshd is up or its editor answers, and whether or not a window ever connects. The last eight share
+None of the last four is a setup step and none gates `/readyz`: an env is Ready whether or not its
+sshd is up, its editor answers or its HTTPS ports have a certificate, and whether or not a window ever
+connects. The last nine share
 the one background context cancelled on shutdown.
 
 ## The three listeners
@@ -97,9 +102,11 @@ the one background context cancelled on shutdown.
 | 44557 | `127.0.0.1` | the loopback MCP server ([api/mcp-server.md](api/mcp-server.md)) |
 
 The control port defaults to 44555 but the controller injects the real one (D004); the other two are
-fixed adjacent high ports, chosen so they never collide with a catalog or app port in the shared pod
-network namespace. Each address comes from a named const in the package that owns it, so the listener
-and its client cannot drift.
+fixed adjacent high ports, in the range that no manifest may declare a port from, since the pod is one
+network namespace
+([manifest-validation.md](../../packages/kubecoder-contracts/docs/manifest-validation.md#kubecoders-own-ports)).
+Each address comes from a named const in the package that owns it, so the listener and its client cannot
+drift.
 
 The loopback bind on the latter two excludes **off-pod** callers — they carry no bearer token and are
 unreachable on the pod IP — but deliberately trusts every co-pod container
@@ -113,7 +120,9 @@ The web editor's gate, on the next adjacent port, `44558`, bound on `0.0.0.0` be
 environment's editor token, is **not** a fourth: it belongs to the editor's supervisor, which binds
 it for each run of the editor and closes it when the editor exits, and a bind failure there fails
 that run and is retried on the editor's backoff, never fatal to the daemon
-([capabilities/editor.md](capabilities/editor.md#the-gate)).
+([capabilities/editor.md](capabilities/editor.md#the-gate)). Neither are the HTTPS ports, out of 44560 to
+44599 and bound on `0.0.0.0` too: a number that can't be listened on costs that port alone and is tried
+again ([capabilities/https.md](capabilities/https.md#one-number-for-both)).
 
 ## Graceful shutdown — SIGTERM, not preStop
 

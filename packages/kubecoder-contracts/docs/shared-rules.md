@@ -5,8 +5,9 @@ rule that a **consuming app must also apply, to its own surface**, is different:
 public name from `__init__.py` like any model, so the system holds one definition instead of a copy
 per consumer. A second hardcoded list in a consumer is a drift bug that has not fired yet.
 
-Five names are exported under this rule today. The controller imports all five, the bot imports
-`visible_name_key`, and nothing in the mcp-server or the worker needs any of them.
+Seven names are exported under this rule today. The controller imports all seven, the bot imports
+`visible_name_key`, and nothing in the mcp-server needs any of them. The worker needs the two port ranges
+alone, and reads them from a generated file.
 
 ## `is_platform_env_name` — which env-var names an author may not declare
 
@@ -53,6 +54,16 @@ it (D134).
 **The order is load-bearing.** `tcp/udp` yields TCP before UDP because the composer emits the
 `<base>-tcp` servicePort before `<base>-udp`; a consumer relying on positional order would break if
 this were a set.
+
+## `RESERVED_PORTS` and `HTTPS_PORTS` — KubeCoder's numbers in the pod
+
+`manifest.py`. The first is the range that the manifest's port rule refuses, the second the part of it that
+the controller's composer hands out
+([manifest-validation.md](manifest-validation.md#kubecoders-own-ports)). A range is a rule's and no model's
+field, so the schema can't carry it to Go: the emitter writes both as constants,
+`worker/internal/contracts/reservedports_gen.go` ([go-codegen.md](go-codegen.md)). One test of the controller's
+and one of the worker's hold each side's own listeners to the two. That test is the only place where the
+controller uses the first.
 
 ## `visible_name_key` — the order environments are listed and picked in
 

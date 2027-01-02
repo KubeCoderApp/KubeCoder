@@ -40,9 +40,10 @@ the uv workspace, and runs under `go test` — see
   deliberate removals (`GithubLevel.ro`, `PortType.other`).
 - **Every manifest invariant** in [manifest-validation.md](manifest-validation.md) — the git-clone
   path derivation and its underivable-url error, the traversal and absolute-path refusals, each
-  uniqueness family, the port range and L4-collision rules, the `shmSize` and `activationWrapper`
-  grammars, `homeOverlays`, the capability grants' boolean-value refusal, and the `env`/`secrets` name
-  rules including a test tying the validator to the exported predicate so the two cannot drift apart.
+  uniqueness family, the port range, KubeCoder's own ports and the L4-collision rules, the `shmSize`
+  and `activationWrapper` grammars, `homeOverlays`, the capability grants' boolean-value refusal, and
+  the `env`/`secrets` name rules including a test tying the validator to the exported predicate so the
+  two cannot drift apart.
 - **The session surfaces**, both kinds: the unified list and its required `SessionMode`, the flat
   `StatusSnapshot`, the headless request bodies, and the SSE `LogEvent` / `MessageEvent` /
   `ResultEvent` payloads.

@@ -43,7 +43,7 @@ no caller to answer to, and a dropped one self-heals, because the controller pul
 as the stream establishes (D126).
 
 It is **fired from inside the producers' state-writers** (D126), so a `/status`-visible change and its
-signal are one operation and cannot drift apart. Eight producers, seventeen sites:
+signal are one operation and cannot drift apart. Nine producers, twenty sites:
 
 - the **session registry writer** — the single write funnel, firing only after a successful persist,
   under the manager lock;
@@ -54,9 +54,11 @@ signal are one operation and cannot drift apart. Eight producers, seventeen site
   ([../capabilities/sshd.md](../capabilities/sshd.md));
 - the **editor's status setter** — the web editor's sole status writer, on the same footing
   ([../capabilities/editor.md](../capabilities/editor.md));
+- the **https capability's** two — a certificate that was taken, and the held one's end
+  ([../capabilities/https.md](../capabilities/https.md));
 - the **advisory setup-status holder's** replace, under its own mutex, after the store;
-- the **gating setup state machine's** three writers — the per-step status write, the failure, and the
-  completion that flips the phase to `ready`;
+- the **gating setup state machine's** four writers — the per-step status write, a step's end, the
+  failure, and the completion that flips the phase to `ready`;
 - the **headless engine's** six — `Create`, `Send` and `Interrupt` (each only when it moves the
   session's status: a refused send and an interrupt with no busy turn poke nothing), `End` (a no-op
   `End` for an unknown name pokes nothing), `finishTurn`, and **once per `ReapIdle` sweep that

@@ -28,7 +28,7 @@ aggregate.
 | tool `shmSize` is a positive Kubernetes quantity | `ManifestTool` | malformed, or zero/negative |
 | tool `activationWrapper` is a non-empty argv | `ManifestTool` | set but empty, or a blank `argv[0]` |
 | `sslOffload` only on a `type: http` port | `ManifestPort` | requested on any other type |
-| port number is 1–65535 — `ports[].port` and every `expose` entry | `ManifestPort` / `ServiceSelector` / `ToolchainSelector` | a number outside the range |
+| port number is 1–65535, and none of [KubeCoder's own](#kubecoders-own-ports) — `ports[].port` and every `expose` entry | `ManifestPort` / `ServiceSelector` / `ToolchainSelector` | a number outside the one range or inside the other |
 | port number + L4-protocol uniqueness across `manifest.ports` | `Manifest` | two ports derive the same k8s Service port |
 | tool / service / port name uniqueness | `Manifest` | a name repeats within its namespace |
 | tool name does not collide with a service name | `Manifest` | tools and services share a pod-container namespace |
@@ -44,6 +44,25 @@ those are pod container names and a port name is a servicePort name and public s
 
 `secrets` keys carry the name-*shape* rule but deliberately **not** the platform-owned rule — a secret
 key is author-chosen, not platform-owned.
+
+## KubeCoder's own ports
+
+Every container of an env's pod shares one network namespace, so a repository's program on a number that
+KubeCoder listens on collides with it, or has its port lead to KubeCoder's listener. So **44500 to 44599 is
+KubeCoder's**, and a manifest that declares one of them is refused (`RESERVED_PORTS`, D134). It is a range and
+not the numbers in use, so the next listener is covered by taking a number in it.
+
+- **44560 to 44599** (`HTTPS_PORTS`) is for the repository's own ports: the controller hands one to each
+  `sslOffload` port whose HTTPS the worker ends
+  ([https-offload.md](../../../controller/docs/kubernetes/https-offload.md#the-workers-numbers)).
+- **Below that** are KubeCoder's own listeners: sshd on 44522, and the worker's on 44555 to 44558. A test on
+  each side holds them there, the worker's reading its own source and the controller's composing a pod that
+  declares nothing.
+- **The file share's 445 is outside**, and a file may declare it. Two entries of one number on the env Service
+  then reach the API server, as those of a repository's own 22 do beside SSH's.
+
+The model sees only what a file declares. A program that binds one of these numbers without a declaration
+still collides, and the manual's `ports:` reference is what tells its author.
 
 ## The landing-path rule is multi-segment; `homeOverlays` is single-component
 

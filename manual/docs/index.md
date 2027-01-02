@@ -55,6 +55,7 @@ The navigation on the left is the complete list of what exists today. It is orga
   [what happens when your `config.yaml` is refused](behavior/recovery-mode.md), how sessions live and
   die, [what a timer does to your environments](behavior/timers.md), how the tunnel comes and goes,
   [how you reach an environment over SSH](behavior/ssh.md),
+  [what a port with HTTPS takes](behavior/https.md),
   [what a node reboot does to your environments](behavior/node-reboot.md), and
   [how a command reaches a tool container](behavior/cexec.md).
 - **Using KubeCoder** — driving environments from Telegram or from
