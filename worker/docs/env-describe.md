@@ -187,7 +187,7 @@ word is the whole answer
 ([fleet-admin.md](../../docs/platform/fleet-admin.md)). `capacity-exempt`, on the line after it, is
 a bare `enabled`/`disabled` too. The two worker-derived capabilities —
 code-tunnel and sshd — share one projection, a
-lifecycle state plus the controller's https link where the snapshot carries one, so they render
+lifecycle state plus the controller's link where the snapshot carries one, so they render
 identically and `(none)` means the controller sent no such block at all. For sshd that is distinct
 from `disabled`, which is a pod carrying no daemon. The deployment-wide `enabled` flag is
 deliberately not decoded: the state already answers the in-pod reader's question, and showing both
