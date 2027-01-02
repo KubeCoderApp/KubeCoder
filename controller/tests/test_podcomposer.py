@@ -466,7 +466,8 @@ def test_description_is_not_projected_into_the_pod() -> None:
         "tools": [{"use": "esp-idf"}],
     }
     composed = _compose_manifest(manifest_dict, config_dict=config_dict)
-    serialized = json.dumps(dataclasses.asdict(composed), default=str)
+    objects = {**dataclasses.asdict(composed), "config_map": composed.config_map(None)}
+    serialized = json.dumps(objects)
     assert blurb not in serialized
     # And specifically nowhere in the instructionSections it DOES project (they carry instructions).
     env = json.loads(composed.config_map(None)["data"]["env.json"])
