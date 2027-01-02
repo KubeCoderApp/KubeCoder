@@ -1342,7 +1342,7 @@ def assert_sshd_config(config: ControllerConfig, environ: Mapping[str, str]) -> 
         if not environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV):
             problems.append(
                 f"sshd.stepCa requires {STEP_CA_PROVISIONER_PASSWORD_ENV} in the controller's "
-                "environment (the provisioner password is ESO-backed, never a config key)"
+                "environment (the provisioner password comes from a Secret, never a config key)"
             )
         root = environ.get(STEP_CA_ROOT_ENV, "").strip()
         if not root:

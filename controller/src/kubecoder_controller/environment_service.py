@@ -454,8 +454,8 @@ class EnvironmentService:
             ) from exc
         except CatalogUnavailable as exc:
             # 503, NOT 422: an unreadable catalog Secret (or one missing a controller-enumerated
-            # key) is an UPSTREAM DEPENDENCY failure — ESO has not materialised it — not
-            # unprocessable input, and it hits every env's next restart alike.
+            # key) is an UPSTREAM DEPENDENCY failure, not unprocessable input, and it hits every
+            # env's next restart alike.
             raise ProblemException(
                 503,
                 ProblemType.secret_catalog_unavailable,
@@ -669,8 +669,8 @@ class EnvironmentService:
                 # separate question, decided by validate_catalog_names below. The key set is this
                 # attempt's ONLY resolution: it decides the service subfolders below AND is handed
                 # to compose(), which does not read the catalog itself — a second read could answer
-                # differently across the slow region between them (ESO rewrites the Secret
-                # asynchronously) and leave a composed sidecar whose data directory was never
+                # differently across the slow region between them (the Secret can be rewritten
+                # at any moment) and leave a composed sidecar whose data directory was never
                 # provisioned.
                 refusal: str | None = None
                 catalog_names: frozenset[str] = frozenset()

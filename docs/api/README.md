@@ -47,9 +47,9 @@ and review agents — verify against code and tests anyway; narrative depth has 
                                             │ operator connects in (ssh, or the tunnel → tmux)
 ```
 
-- **bot** — a menu adapter; touches no Kubernetes and no OpenBao
-  (D040). Surface ① is its whole world: the calls it makes and the fleet stream it subscribes to run
-  over that one surface, and its only inbound HTTP is its health probes.
+- **bot** — a menu adapter; touches no Kubernetes (D040). Surface ① is its whole world: the calls it
+  makes and the fleet stream it subscribes to run over that one surface, and its only inbound HTTP is
+  its health probes.
 - **controller** — owns all orchestration: serves ①, drives the worker over ③, clones the
   repos (D045), and mounts the ZFS share every env pod shares as one durable home `/home/<user>`
   (D061). Env/pod state comes from its **k8s watch** plus ③ — never a worker callback.
@@ -78,7 +78,7 @@ clients** share one either, each holding its own opaque credential. Hop ①'s ot
 
 | Hop | Token | Source |
 |---|---|---|
-| named client → controller (①) | that client's own **opaque** credential | one ESO leaf via the chart for the static clients; minted by the controller and held hashed on its share for the rest ([`controller-api.md`](controller-api.md)) |
+| named client → controller (①) | that client's own **opaque** credential | one Secret each, which the chart names, for the static clients; minted by the controller and held hashed on its share for the rest ([`controller-api.md`](controller-api.md)) |
 | in-pod client → controller (①) | **per-env** self-action token | controller-generated per env, in the env Secret (D102) |
 | controller → worker (③) | **per-env** control token | controller-generated per env, in the env Secret (D004) |
 | operator → bot | n/a | Telegram user-id allowlist (D040) |
@@ -87,9 +87,9 @@ clients** share one either, each holding its own opaque credential. Hop ①'s ot
 (`type: unauthenticated`) — a token minted for another hop is simply unrecognized here, so it is a
 `401`, never a `403`. `403` (`type: forbidden`) is reserved for a bearer the surface **does**
 recognize being used outside what it authorizes (surface ①'s per-env self-action principal — see
-[`controller-api.md`](controller-api.md)). The controller has **no** OpenBao
-identity of its own — the secret *catalog* is materialised by ESO and projected
-into env pods by reference (D031).
+[`controller-api.md`](controller-api.md)). The controller has **no**
+identity of its own in a secret store — the secret *catalog* is a Secret that the deployment fills,
+projected into env pods by reference (D031).
 
 ### Errors — RFC 9457 problem+json
 Every non-2xx a surface **raises** carries `Content-Type: application/problem+json`:
@@ -152,6 +152,6 @@ unauthenticated, used by Kubernetes probes.
 ## The internal input contract (controller → worker, non-HTTP)
 Beyond surface ③, the controller drives the worker declaratively through a per-env
 **ConfigMap** + pod-spec **env** (with secret env vars projected by `secretKeyRef`
-from the ESO catalog Secret, D031) and a per-env **Secret** holding the control token, the
+from the catalog Secret, D031) and a per-env **Secret** holding the control token, the
 self-action token and the controller's own checksum key, which no container receives. That contract
 is documented with the worker API in [`worker-api.md`](worker-api.md#worker-input-contract-mounted).

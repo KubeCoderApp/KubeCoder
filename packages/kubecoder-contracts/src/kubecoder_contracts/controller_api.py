@@ -112,7 +112,7 @@ class PendingClientEnrollment(CamelModel):
 
 class ClientSource(StrEnum):
     """Where a named client's credential comes from, which is what says whether it can be revoked
-    over this API. A `static` client is chart-provisioned — an OpenBao leaf arriving as
+    over this API. A `static` client is chart-provisioned — a Secret arriving as
     `KUBECODER_CLIENT_TOKEN_<NAME>` — and is revoked by dropping that chart entry and redeploying;
     a `minted` one is a record in the controller's durable store and is revoked by
     `DELETE /clients/{name}`.

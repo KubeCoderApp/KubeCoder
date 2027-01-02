@@ -41,7 +41,7 @@ per-client state the controller keys by that name survives the replacement. A co
 
 Named clients come in **two halves**, disjoint and both resolved on every request
 ([Clients](#clients--the-named-client-credential-lifecycle) is the routes). A **static** client is
-chart-provisioned — one ESO leaf per client, arriving as `KUBECODER_CLIENT_TOKEN_<NAME>` — and is
+chart-provisioned — one Secret per client, arriving as `KUBECODER_CLIENT_TOKEN_<NAME>` — and is
 revoked by dropping that entry from the stage values and redeploying, after which the controller no
 longer holds it. A **minted** client is a record in the controller's durable store, created by
 `POST /clients` or by an approved enrollment and revoked by `DELETE /clients/{name}`; that
@@ -733,7 +733,7 @@ gone:
   D060's default: that default onboards a repo that never had a manifest, and composing a *running*
   env from it would strip the repos, services and tools it is running with.
 - `503 secret-catalog-unavailable` → the **secret catalog** the controller admits manifest secret
-  names against is unusable: the ESO-materialised catalog Secret could not be read at all (absent,
+  names against is unusable: the catalog Secret could not be read at all (absent,
   or the API read failed), or it read fine but omits a key **the deployment declares for itself** —
   exactly the catalog keys its `controllerConfig.kubeconfigs` entries name
   (D085) and the values of its deployment-wide `controllerConfig.secrets` map, the latter required
@@ -2244,7 +2244,7 @@ rendered from. A denial keeps the request until its TTL, so the poll is told `de
 ### `GET /catalog` — the deploy-time catalog (services / toolchains / secret names / deployment-wide secrets / profiles)
 The names an operator needs to author `.kubecoder/config.yaml`, which live only in the deployment's
 chart values and in no repo. "Catalog" is overloaded here: this is the **services/toolchains**
-catalog the controller config declares, distinct from the ESO **secret catalog** whose *key names*
+catalog the controller config declares, distinct from the **secret catalog** whose *key names*
 this route also lists.
 
 ```jsonc
@@ -2263,7 +2263,7 @@ this route also lists.
       "memoryLimit": "2Gi",                                // the sidecar's resources.limits.memory; always present
       "homeOverlays": [ ".espressif" ] }                   // env-wide persistent home paths it provides (D115)
   ],
-  "secrets": [ "github-rw", "jenkins-token", "openai-api-key" ],  // LIVE ESO catalog Secret keys — names only (D031)
+  "secrets": [ "github-rw", "jenkins-token", "openai-api-key" ],  // LIVE catalog Secret keys — names only (D031)
   "deploymentSecrets": {                                   // catalog key → every variable EVERY env's dev container receives it as
     "jenkins-token": [ "JENKINS_API_TOKEN", "JENKINS_TOKEN" ] },
   "profiles": [ "claude-dev" ]                             // profile names, config order
@@ -2287,7 +2287,7 @@ ports, each entry's memory ceiling, whether a service mounts `/work`, and a tool
   catalog what selecting it supplies. **Nothing else** (no image, container env / dev credentials,
   or persistence subfolder). `description` is the one-line catalog blurb (D183), **distinct** from
   the `instructions` blurb `kc env describe` surfaces (D147).
-- **Secrets are names only, read live** — the sorted **keys** of the ESO-materialised catalog
+- **Secrets are names only, read live** — the sorted **keys** of the catalog
   Secret at request time (keys-only per D031), **not** a config field. Unreadable or incomplete ⇒
   the list is **empty and the response is still `200`**: `/catalog` never returns an error status.
   So the pure-infallible-config-read property holds for services/toolchains/profiles but **not** for
@@ -2369,5 +2369,5 @@ delivered the value.
 | `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename or a named create to a name already in use is the distinct `name-conflict` slug; a headless send the session refuses — a plain one while a turn is in flight, an opted-in one while that turn is ending or being interrupted — is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`, and so are a boxed headless create on a pod composed without the sandbox profile, relayed with the worker's title, and an editor-token read while the editor holds no token; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full; a timer create, delete or run now while the timer store's file is present and this process read no timer list from it; a timer run now while its run is in flight; on the file routes, the distinct `not-a-file` (a directory or a non-regular file where a file is read, written or deleted) and `not-a-directory` (a listing of a non-directory, or a write through a component that is not a directory) slugs, and `conflict` for an env whose manifest is present but invalid, a link loop, a path the pod changed during the call, a write whose expected hash does not match, a write that would create a declared repo's checkout before it is cloned, or a write or delete while a bring-up or teardown of the env is outstanding or the env is being deleted |
 | `413` | `file-too-large` — a file read or a written body over 16 MiB |
 | `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, the editor token, sessions incl. headless, the project run): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
-| `503` | an upstream dependency the controller needs is not usable: on `restart` and the manifest check, the ESO-materialised secret catalog cannot be read (or omits a catalog key the deployment declares for itself: a `controllerConfig.kubeconfigs` entry's, or a value of the deployment-wide `controllerConfig.secrets` map) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}`, its `/state` stream, its `/image-drift` and the file routes answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
+| `503` | an upstream dependency the controller needs is not usable: on `restart` and the manifest check, the secret catalog cannot be read (or omits a catalog key the deployment declares for itself: a `controllerConfig.kubeconfigs` entry's, or a value of the deployment-wide `controllerConfig.secrets` map) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}`, its `/state` stream, its `/image-drift` and the file routes answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
 | `500` | `internal` — including any worker-origin failure the session, project, code-tunnel and editor-token families do not map to a code above, and a malformed `.kubecoder/project.yaml` in a repo the project list walks |

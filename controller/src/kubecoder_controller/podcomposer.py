@@ -758,7 +758,7 @@ class SecretCatalog:
                 f"the catalog Secret {self._secret_name!r} is missing "
                 f"{', '.join(sorted(missing))}, which this deployment declares for itself and "
                 "requires as a whole — not per environment. "
-                "Has ESO synced the catalog?"
+                "Add the key to that Secret, or check that whatever fills the Secret has synced it."
             )
         return names
 

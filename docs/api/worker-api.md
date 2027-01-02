@@ -1011,7 +1011,7 @@ None of the three rotates per bring-up: each is re-read from the Secret and mint
 is **absent** — the Secret, or that key of it. A read that fails, or a stored token that does not
 decode, mints nothing and fails the bring-up: a pod still up holds the tokens it started with, and a
 fresh one would answer every later call with a `401`. The secret **catalog** values are **not** here
-— they are projected as env vars by the controller (next section), referencing the shared ESO catalog
+— they are projected as env vars by the controller (next section), referencing the shared catalog
 Secret (D031).
 
 **Kubeconfig files** (D085): the controller additionally **file**-projects catalog keys as files
@@ -1110,10 +1110,10 @@ env.json `kubeconfigs` entries above are what the worker lists in CLAUDE.md.
   atomic IO are the worker's own; this contract owns only the shape it serializes.
 - **Secret env vars named by the manifest**: the manifest's `secrets:` maps
   `ENV_VAR_NAME → catalog-name` (e.g. `OPENAI_API_KEY → openai-api-key`); the controller injects each
-  as that env var via `secretKeyRef` against the ESO catalog Secret
+  as that env var via `secretKeyRef` against the catalog Secret
   (D031) — the app sees exactly the names it expects, with no glue layer.
 - **Secret files named by the manifest**: each catalog key the manifest lists under `secretFiles:`
-  is the file `/run/secrets/<key>` — one read-only Secret volume over the ESO catalog Secret, in
+  is the file `/run/secrets/<key>` — one read-only Secret volume over the catalog Secret, in
   memory, mounted whole (no `subPath`, so a rotated key reaches the running pod) on the dev
   container and every tool/toolchain sidecar and on no other container; root-owned, mode `0440`,
   its group the env uid's through the pod's `fsGroup`. A listed key is no variable of the

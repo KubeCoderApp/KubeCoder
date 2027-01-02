@@ -423,12 +423,13 @@ def test_an_unreadable_catalog_enters_recovery_with_a_live_pod(tmp_path: Path) -
     # The first of the two "no pod at all" holes this slice closes (slice 151, R3). An unreadable
     # catalog Secret used to leave a dead environment with a recorded error and nothing to connect
     # to; it now lands the floor pod and the env declares `recovery`, so the operator can reach the
-    # environment while ESO catches up. The refusal still names the CATALOG, not the manifest —
-    # their config.yaml is fine, and prose saying otherwise sends them to fix the wrong thing.
+    # environment while the Secret is put right. The refusal still names the CATALOG, not the
+    # manifest — their config.yaml is fine, and prose saying otherwise sends them to fix the wrong
+    # thing.
     manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}}
     core = FakeCoreV1()
     h = _harness(tmp_path, git=WritingGit(manifest), core=core)
-    core.secrets.pop(CATALOG_SECRET_NAME)  # ESO has not materialised the catalog
+    core.secrets.pop(CATALOG_SECRET_NAME)  # the catalog Secret is not there
 
     env = h.service.create(REPO)
 
@@ -771,8 +772,9 @@ def test_the_attempt_resolves_the_catalog_once_and_decides_on_that_answer(
 ) -> None:
     # Why the attempt resolves the catalog ONCE and hands the set to both the validator and compose.
     # The validator runs before the slow clone/chown region and compose after it, so two reads of a
-    # Secret ESO rewrites asynchronously could straddle one attempt — admitting a name on the first
-    # read and refusing it on the second, with the env's storage already provisioned in between.
+    # Secret that can be rewritten at any moment could straddle one attempt — admitting a name on
+    # the first read and refusing it on the second, with the env's storage already provisioned in
+    # between.
     class _CatalogGainingAKey(FakeCoreV1):
         """The catalog Secret gains ``late-key`` immediately after its first read."""
 

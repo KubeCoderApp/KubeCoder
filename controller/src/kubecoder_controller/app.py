@@ -1172,8 +1172,9 @@ def create_app(context: ControllerContext) -> FastAPI:
     # --- catalog (read-only, UNAUTHENTICATED) ------------------------------------------
     # The in-pod-facing config.yaml-authoring view (D182). No auth dependency: 200 with no bearer
     # AND with an invalid one. Services/toolchains/profiles are a pure read of the mounted config
-    # (D058), emitted in config-file order; the secret NAMES are a live keys-only read of the ESO
-    # Secret (D031), and the deployment-wide secrets are the config's ``secrets`` map inverted.
+    # (D058), emitted in config-file order; the secret NAMES are a live keys-only read of the
+    # catalog Secret (D031), and the deployment-wide secrets are the config's ``secrets`` map
+    # inverted.
 
     def _catalog_secrets() -> tuple[list[str], dict[str, list[str]]]:
         # Blocking cluster read (SecretCatalog.names() → get_secret), so the route runs it off the

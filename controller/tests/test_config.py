@@ -1643,9 +1643,9 @@ def test_step_ca_without_the_password_env_refuses_start(tmp_path: Path) -> None:
 
 
 def test_empty_step_ca_password_counts_as_absent(tmp_path: Path) -> None:
-    # An ESO leaf that materialised empty reaches the controller as "" rather than as a missing
+    # A Secret's key that is empty reaches the controller as "" rather than as a missing
     # variable — and `step` can authenticate with that no better than with nothing. Refused the same
-    # way, so the empty leaf surfaces at deploy instead of at first signing attempt.
+    # way, so the empty key surfaces at deploy instead of at first signing attempt.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
     env = _step_ca_env(tmp_path, **{STEP_CA_PROVISIONER_PASSWORD_ENV: ""})

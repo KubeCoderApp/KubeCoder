@@ -91,6 +91,12 @@ SAMPLE_REQUIRED_KEYS = required_catalog_keys(ControllerConfig.model_validate(SAM
 # slug "pvginkel-designassistant" + hash "abc123", so every per-env hostPath resolves under it.
 ENV_REL = "pvginkel-designassistant/envs/abc123"
 
+# What a catalog Secret without a key of the deployment's own ends its refusal in. It names no
+# program, since what fills the Secret is the deployment's.
+CATALOG_KEY_REMEDY = (
+    "Add the key to that Secret, or check that whatever fills the Secret has synced it."
+)
+
 # A minimal valid tool declaration (the slice-016 contract applies command=["cat"]/tty=True and
 # enforces resources.limits.memory).
 _TOOL = {
@@ -4713,8 +4719,8 @@ def test_a_service_whose_catalog_entry_declares_a_missing_key_refuses() -> None:
     # a key the live catalog does not hold. Slice 135 dropped the service whole for it; 153 refuses,
     # because a sidecar started without one of its declared secrets is healthy-looking and broken on
     # every request, and an env missing a service it asked for is not a normal-mode env.
-    # An unseeded key is the expected landing state for a chart entry whose catalog property OpenBao
-    # does not carry yet. (Dropping a key from the fake catalog cannot model it: every other
+    # An unseeded key is the expected landing state for a chart entry whose catalog property the
+    # Secret does not carry yet. (Dropping a key from the fake catalog cannot model it: every other
     # SAMPLE_CATALOG_KEYS member is a key the deployment declares, whose absence is fatal instead.)
     with pytest.raises(ManifestInvalid) as exc:
         _compose_secret_service(
@@ -4751,8 +4757,8 @@ def _assert_bare_fact(message: str) -> None:
     NEGATIVE by construction, because that is the half a positive check cannot see. No ESO
     vocabulary and no hourly-refresh or force-a-sync hint: the add race is not special-cased (R5),
     and a message teaching the dev to wait for it would be that carve-out in prose.
-    `CatalogUnavailable` keeps its own "Has ESO synced the catalog?" — that is the 503 path, where
-    ESO genuinely is the diagnosis.
+    `CatalogUnavailable` does ask whether the key has synced — that is the 503 path, where the
+    Secret genuinely is the diagnosis.
     """
     assert "ESO" not in message
     assert "sync" not in message.lower()
@@ -4845,7 +4851,7 @@ def test_validate_catalog_names_is_pure() -> None:
 #     Two failure branches that must never collapse into one:
 #       (a) the catalog could not be read AT ALL      -> CatalogUnavailable, the seam refuses
 #       (b) the catalog read fine, a manifest name is absent -> ManifestInvalid, exactly as before
-#     Collapsing (a) into an empty admissible set would turn one ESO hiccup into a fleet-wide
+#     Collapsing (a) into an empty admissible set would turn one missing Secret into a fleet-wide
 #     admission outage — every running env's next restart rejecting every `secrets:` entry.
 #     ``_compose_manifest`` resolves the names the way the bring-up and restart seams do (one
 #     ``catalog_names()`` per attempt, handed to compose), so (a) surfaces out of the helper.
@@ -4945,7 +4951,7 @@ def test_readable_catalog_missing_a_manifest_name_is_a_manifest_fault_not_a_cata
     # collapse: both halves refuse now, but they refuse as different classes. An UNREADABLE catalog
     # is CatalogUnavailable — a 503 that hits every env's next restart alike and blames nothing the
     # operator wrote — while a readable catalog missing a name they asked for is ManifestInvalid, a
-    # 422 naming their own file. Collapsing the two would turn one ESO hiccup into a fleet-wide
+    # 422 naming their own file. Collapsing the two would turn one missing Secret into a fleet-wide
     # admission outage titled as the operator's mistake.
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest({**SAMPLE_MANIFEST, "secrets": {"NOPE": "never-declared"}})
@@ -4957,15 +4963,15 @@ def test_readable_catalog_missing_a_manifest_name_is_a_manifest_fault_not_a_cata
 @pytest.mark.parametrize("missing", sorted(SAMPLE_REQUIRED_KEYS))
 def test_every_key_the_deployment_declares_is_required(missing: str) -> None:
     # CT-09 / qa_log A4: the keys the deployment's own ``kubeconfigs`` declare are the minimal set
-    # it needs from ESO — a DEPLOYMENT invariant. Parametrized over all of them rather than testing
-    # one, because "no per-key special-casing" is precisely the ruling and a single-key test cannot
-    # pin it.
+    # it needs of the catalog Secret — a DEPLOYMENT invariant. Parametrized over all of them rather
+    # than testing one, because "no per-key special-casing" is precisely the ruling and a single-key
+    # test cannot pin it.
     keys = [k for k in SAMPLE_CATALOG_KEYS if k != missing]
     with pytest.raises(CatalogUnavailable) as exc:
         _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(keys))
     assert missing in str(exc.value)
     assert CATALOG_SECRET_NAME in str(exc.value)
-    assert "Has ESO synced the catalog?" in str(exc.value)
+    assert str(exc.value).endswith(CATALOG_KEY_REMEDY)
 
 
 def test_missing_prd_write_key_is_fatal_even_when_this_env_never_projects_it() -> None:
@@ -5012,20 +5018,20 @@ def test_a_github_rw_manifest_against_a_catalog_without_the_key_is_refused_per_e
 def test_empty_catalog_is_read_ok_with_no_keys_not_unreadable() -> None:
     # The branch that decides whether the two failure modes stayed split. A Secret that READS FINE
     # but carries no keys is NOT "unreadable": it fails the enumerated-key check, and its message
-    # names the missing keys and asks about ESO. Conflating it with the unreadable branch (or the
+    # names the missing keys and says to add them. Conflating it with the unreadable branch (or the
     # reverse) re-collapses exactly the distinction CT-07 exists for.
     with pytest.raises(CatalogUnavailable) as exc:
         _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(()))
     message = str(exc.value)
     assert "does not exist" not in message  # NOT the unreadable branch
-    assert "Has ESO synced the catalog?" in message
+    assert message.endswith(CATALOG_KEY_REMEDY)
     for key in SAMPLE_REQUIRED_KEYS:
         assert key in message
 
 
 def test_deployment_invariant_wins_over_an_unknown_manifest_name() -> None:
     # Both faults at once. Whichever check runs first, the operator must NOT be sent to fix a
-    # config file when ESO is the problem — so the outcome is the deployment fault, and the
+    # config file when the Secret is the problem — so the outcome is the deployment fault, and the
     # manifest's own typo is not what surfaces.
     keys = [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig"]
     with pytest.raises(CatalogUnavailable) as exc:
@@ -5667,7 +5673,7 @@ def test_the_recovery_pod_is_the_floor_and_nothing_else() -> None:
     # dev's own credentials, and the mounted grant returns with the normal env.
     assert "GH_TOKEN" not in env
     # …and no kubeconfig either: every one of them is a non-optional Secret volume selecting a key
-    # out of the ESO catalog Secret, and the worker is told the same (D085), so the floor advertises
+    # out of the catalog Secret, and the worker is told the same (D085), so the floor advertises
     # no cluster access it does not carry.
     assert "kubeconfig" not in vols
     assert [m for m in mounts if m.startswith("kubeconfig")] == []
@@ -5714,7 +5720,7 @@ def test_the_recovery_pod_names_no_catalog_key_and_is_the_same_pod_without_one()
     # Equality alone cannot see that, though: two identically UNSTARTABLE pods are equal too. What
     # decides it is that neither names the catalog Secret at all — its volumes are non-optional, so
     # a floor referencing it would be created and then held in ContainerCreating by the kubelet
-    # exactly when ESO has not materialised the Secret, which is the fault that sent the env here.
+    # exactly when the Secret is not there, which is the fault that sent the env here.
     readable = _compose_recovery()
     unreadable = _compose_recovery(catalog=fake_secret_catalog(None))
 

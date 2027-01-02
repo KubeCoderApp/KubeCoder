@@ -3,11 +3,11 @@
 The bot holds **no** business config: it is a pure adapter (D017/D040). Everything it
 needs is operational and secret-backed:
 
-- ``KUBECODER_BOT_TOKEN`` — the Telegram bot token (ESO leaf ``kubecoder-bot-token``).
+- ``KUBECODER_BOT_TOKEN`` — the Telegram bot token (Secret ``kubecoder-bot-token``).
 - ``KUBECODER_CONTROLLER_URL`` — base URL of the controller REST API (surface ①), e.g.
   ``http://kubecoder-controller:8080``.
 - ``KUBECODER_CLIENT_TOKEN`` — the surface ① bearer the bot calls the controller with
-  (ESO leaf ``kubecoder-client-token-bot``): the bot's **own** credential, which the controller
+  (Secret ``kubecoder-client-token-bot``): the bot's **own** credential, which the controller
   resolves to the named ``bot`` client. It is opaque — the bot presents it and never reads it.
 - ``KUBECODER_ALLOWED_CHAT_IDS`` — CSV of the UI chats' ids (R5/Q013; multiple ids supported).
   Empty ⇒ the bot answers nobody (safe default).
@@ -23,7 +23,7 @@ Both chat-id lists parse strictly: an entry that is not an integer refuses start
 since a list that skipped it would read as shorter — or empty — than the one configured. Group ids
 are negative.
 
-Tokens never live in code or config files — only as ESO-materialised env vars (R5).
+Tokens never live in code or config files — only as env vars from a Secret (R5).
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """The durable store of **minted** client credentials on the ZFS share (slice 187).
 
 Surface ①'s named clients come in two halves. The **static** half is chart-provisioned — the bot
-and the MCP adapter, each an OpenBao leaf arriving as ``KUBECODER_CLIENT_TOKEN_<NAME>`` and held in
+and the MCP adapter, each a Secret arriving as ``KUBECODER_CLIENT_TOKEN_<NAME>`` and held in
 :class:`~kubecoder_controller.auth.ClientRegistry` — and is revoked by dropping its chart entry and
 redeploying. The **minted** half is this store: a credential the controller generated itself, for a
 machine that enrolled or that an operator minted for. Both halves resolve; neither subsumes the

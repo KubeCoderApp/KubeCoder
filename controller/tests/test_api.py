@@ -673,10 +673,10 @@ def test_catalog_never_shows_a_service_its_declared_secrets(
     assert "GITHUB_TOKEN" not in services_json and "github-rw" not in services_json
 
 
-def test_catalog_secrets_are_live_eso_catalog_keys(
+def test_catalog_secrets_are_live_catalog_secret_keys(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # `secrets` are the live ESO catalog Secret's data KEYS (SecretCatalog.names(), keys-only per
+    # `secrets` are the live catalog Secret's data KEYS (SecretCatalog.names(), keys-only per
     # D031) — make_context seeds SAMPLE_CATALOG_KEYS — served sorted for a stable payload.
     client, _ = _catalog_client(config, settings, metadata_store)
     body = client.get("/catalog").json()
@@ -687,12 +687,12 @@ def test_catalog_secrets_are_live_eso_catalog_keys(
 def test_catalog_secrets_empty_and_200_on_catalog_unavailable(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Ruling A: when the ESO catalog Secret is unreadable (SecretCatalog.names() raises
+    # Ruling A: when the catalog Secret is unreadable (SecretCatalog.names() raises
     # CatalogUnavailable) the `secrets` list is empty and the response is STILL 200 — /catalog never
     # returns an error status. The pure-config sections are unaffected.
     core = FakeCoreV1()
     client, _ = _catalog_client(_catalog_config(), settings, metadata_store, core=core)
-    core.secrets.pop(CATALOG_SECRET_NAME, None)  # the ESO Secret has not materialised
+    core.secrets.pop(CATALOG_SECRET_NAME, None)  # the Secret is not there
     resp = client.get("/catalog")
     assert resp.status_code == 200
     body = resp.json()
@@ -2671,7 +2671,7 @@ def test_restart_unreadable_catalog_is_503_through_the_route(
     # a plain 500. Assert the STATUS AND THE TYPE — a test asserting only "not 2xx" passes on
     # exactly that 500.
     client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
-    core.secrets.pop(CATALOG_SECRET_NAME)  # ESO has not materialised it / it was deleted
+    core.secrets.pop(CATALOG_SECRET_NAME)  # not made yet, or deleted
 
     resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
 
@@ -2855,7 +2855,7 @@ def test_the_read_path_never_resolves_the_catalog(
     # bring-up/restart cost by construction (only PodComposer.catalog_names() resolves it, and only
     # the bring-up and restart seams call it); an environment's PROJECTION is assembled by
     # store.EnvironmentBuilder from stored metadata plus the live cache, which holds no k8s client.
-    # That property is what keeps one ESO hiccup from blanking every env card at once, and it is
+    # That property is what keeps one missing Secret from blanking every env card at once, and it is
     # convention rather than mechanism, so pin it.
     #
     # Driven by DELETING the Secret rather than by counting reads: a read-path resolution would
@@ -2865,7 +2865,7 @@ def test_the_read_path_never_resolves_the_catalog(
     )
     core = FakeCoreV1()
     context = make_context(config, settings, metadata_store, core_v1=core)
-    core.secrets.pop(CATALOG_SECRET_NAME)  # ESO has not materialised it / it was deleted
+    core.secrets.pop(CATALOG_SECRET_NAME)  # not made yet, or deleted
     client = TestClient(create_app(context))
 
     listed = client.get("/environments", headers=AUTH)

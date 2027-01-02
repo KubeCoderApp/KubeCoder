@@ -1030,7 +1030,7 @@ def test_registry_holds_digests_and_names_never_a_readable_credential() -> None:
 
 
 def test_registry_skips_a_client_whose_credential_is_empty() -> None:
-    # An ESO key that materialised empty must not register a client whose credential is the empty
+    # A Secret's key that is empty must not register a client whose credential is the empty
     # string — that would admit an empty bearer as a named principal.
     from kubecoder_controller.auth import ClientRegistry
 

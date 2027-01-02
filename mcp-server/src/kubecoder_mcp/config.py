@@ -6,7 +6,7 @@ Everything below is provided by the chart's deployment tail (the same shape the 
 
 - ``KUBECODER_CONTROLLER_URL`` — base URL of the controller REST API (surface ①), e.g.
   ``http://kubecoder-controller:8080``.
-- ``KUBECODER_CLIENT_TOKEN`` — the adapter's **own** surface ① credential (ESO leaf
+- ``KUBECODER_CLIENT_TOKEN`` — the adapter's **own** surface ① credential (Secret
   ``kubecoder-client-token-mcp``), which the controller resolves to the named ``mcp`` client —
   unrestricted over all envs, and via sessions push-to-origin. Required: the adapter is useless
   without it (``main`` fails fast when it is unset).
@@ -42,7 +42,7 @@ token: a value with whitespace between tokens is a startup failure too, because 
 tests exact membership of that string against a claim split on whitespace, so a multi-token value
 is a required scope no JWT can carry.
 
-Tokens never live in code or config files — only as ESO-materialised env vars.
+Tokens never live in code or config files — only as env vars from a Secret.
 """
 
 from __future__ import annotations
