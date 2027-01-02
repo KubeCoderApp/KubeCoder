@@ -43,6 +43,15 @@ indexes and item 3 come last, in the reconcile over the whole tree before the ga
      KubeCoder is built, configured or deployed, or what a live check has to do, falsifies them from
      here, in a repository its diff may not touch. What is true of one deployment goes on those
      pages and never on this repo's. `.kubecoder/config.yaml` lists the repository.
+   - **HelmCharts' README and pages** are part of it too. `KubeCoderApp/HelmCharts` holds the chart
+     that anyone else installs KubeCoder from. Its pages are its `README.md`, what other pages it gets,
+     and the comments in the chart's values files, which explain each setting. A slice that changed
+     what the chart installs or what a setting does falsifies them from here. **The repository is
+     public, and what is pushed there can't be taken back**: nothing in it, a commit message included,
+     names a deployment or a private repository.
+   - **HelmCharts' install steps are not.** `install/README.md` there is the text that the trial on the
+     test VM runs ([slice-test-plan.md](slice-test-plan.md) §3), so a phase writes it. A claim on it
+     that the diff falsified is a finding for your verdict, not silent repair work.
 3. **Decisions.** A decision the slice established (a new invariant, a changed convention) lands
    in the owning topic doc with a `DNNN` anchor and one line in the spec repo's `decisions.md`
    index, per the documentation model. **Allocate the id here, by reading `decisions.md` at
@@ -75,6 +84,9 @@ Run what the changes touch:
 - The affected components' gates where doc-comment surfaces or doc-adjacent code changed.
 - No gate reads the deploy repository's pages. Resolve each link on a page you changed there by hand,
   and after renaming or removing a page here, those that point at it from there.
+- After an edit in HelmCharts, `kc project test` from its root, and the scan that stands before its
+  push, by the command in [slice-test-plan.md](slice-test-plan.md) §2 step 4. A hit in a commit of
+  yours you take out by amending that commit, since a later one that undoes it leaves it a hit.
 
 Mechanical suite breakage goes to the `dev:test-fixer` sub-agent; anything non-mechanical is a
 `question`/`blocked` hand-back, never a workaround.
@@ -82,11 +94,11 @@ Mechanical suite breakage goes to the `dev:test-fixer` sub-agent; anything non-m
 ## 4. Landing it — the driver's job, not yours
 
 The phase lands in **one pass**: write everything, gate, commit on the dispatch's doc branch
-(specs-repo edits staged **by name**; an edit in the deploy repository on the `main` it has checked
-out, its commit named in your verdict) — late finds are more commits on the branch before your
-hand-back, never a reason to land twice. **Never push — any repo, any branch.** After your
-hand-back the driver fast-forwards `main` to the branch, locally, and gates what the run committed
-since its full test run, the docs among it. The docs go out with the rest of the slice, in the push
-that the test phase makes ([slice-test-plan.md](slice-test-plan.md)): they have no push and no dev
-roll of their own. The manual image (`kubecoder-manual`) reaches dev's `/help/` with that
+(specs-repo edits staged **by name**; an edit in the deploy repository or in HelmCharts on the `main`
+it has checked out, its commit named in your verdict) — late finds are more commits on the branch
+before your hand-back, never a reason to land twice. **Never push — any repo, any branch.** After
+your hand-back the driver fast-forwards `main` to the branch, locally, and gates what the run
+committed since its full test run, the docs among it. The docs go out with the rest of the slice, in
+the push that the test phase makes ([slice-test-plan.md](slice-test-plan.md)): they have no push and
+no dev roll of their own. The manual image (`kubecoder-manual`) reaches dev's `/help/` with that
 roll, and prd's only through `KubeCoder/Promote-PRD`.

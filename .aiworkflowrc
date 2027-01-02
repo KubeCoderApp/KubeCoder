@@ -15,3 +15,25 @@ plan = "docs/operations/slice-doc-plan.md"
 # spec repo, the shared mount every contending repo can see.
 [devlock]
 lease = "scripts/.devlock.lock"
+# The driver takes a moved origin in before it tests and before it pushes, which [delivery] asks for.
+take_origin = true
+
+# The scan before a push. HelmCharts is public, and what is pushed there can't be taken back, so a push
+# of it is read for secrets and for the names of the homelab. A push of this repository or of
+# KubeCoderDeploy is read for a change of the scan alone.
+#
+# Each line is the one in the text of KubeCoderDeploy's scripts/scan-push.py, which says what it does. A
+# commit that changes one of them is a hit itself, which only the operator clears.
+#
+# With no `push` and no `follow` here, the acceptance session makes the slice's pushes, by
+# docs/operations/slice-test-plan.md, and runs the same scan before each.
+[delivery]
+before = ['D="$DEV_PROJECT_ROOT/../KubeCoderDeploy" P=scripts/scan-push.py; git -C "$D" cat-file -e "origin/main:$P" 2>/dev/null && C=origin/main || C=$(git -C "$D" log --reverse --diff-filter=A --format=%H -- "$P" | head -n 1); S=$(git -C "$D" show "${C:?no scan}:$P") && timeout 7200 python3 -I -c "$S" --from "$D" "$C"']
+
+[[delivery.repos]]
+path = "../KubeCoderDeploy"
+before = ['D="$DEV_PROJECT_ROOT/../KubeCoderDeploy" P=scripts/scan-push.py; git -C "$D" cat-file -e "origin/main:$P" 2>/dev/null && C=origin/main || C=$(git -C "$D" log --reverse --diff-filter=A --format=%H -- "$P" | head -n 1); S=$(git -C "$D" show "${C:?no scan}:$P") && timeout 7200 python3 -I -c "$S" --from "$D" "$C"']
+
+[[delivery.repos]]
+path = "../HelmCharts"
+before = ['D="$DEV_PROJECT_ROOT/../KubeCoderDeploy" P=scripts/scan-push.py; git -C "$D" cat-file -e "origin/main:$P" 2>/dev/null && C=origin/main || C=$(git -C "$D" log --reverse --diff-filter=A --format=%H -- "$P" | head -n 1); S=$(git -C "$D" show "${C:?no scan}:$P") && timeout 7200 python3 -I -c "$S" --from "$D" "$C"']

@@ -19,12 +19,16 @@ local-home — is composed by digest at the next environment start on both stage
 env started after the build runs it. §2 step 4 is where that lands, and it is where to think about
 it. The environments' Samba is none of these: this repo builds it, and it moves with the app.
 
-**Two repositories beside this one have a part in it**, both checked out with it because
+**Three repositories beside this one have a part in it**, all checked out with it because
 `.kubecoder/config.yaml` lists them under `repos:`:
 
-- **The deploy repository** holds the chart and each stage's configuration. Its `docs/` has the pages
-  on the running instances, and what this plan names there is a path in that repository.
+- **The deploy repository** holds the chart that dev and prd run and each stage's configuration. Its
+  `docs/` has the pages on the running instances, and what this plan names there is a path in that
+  repository.
 - **The image repository** builds the dev image and the toolchain images.
+- **HelmCharts**, `KubeCoderApp/HelmCharts`, holds the chart that anyone else installs KubeCoder from,
+  and its install page. Neither stage runs that chart. **The repository is public, and what is pushed
+  there can't be taken back**, so a scan stands before each push (§2 step 4).
 
 ## 1. Coordination — the driver-held devlock, no permission gate
 
@@ -43,7 +47,7 @@ secrets, and standalone `terraform` runs — operator territory, per the deploy 
 the slice. A push of the deploy repository is *inside* the pre-authorization and reaches dev alone.
 A push of the image repository is inside it too, even though what it builds reaches prd — the plan
 requires that push — so prd exposure there is a question of what the image changes (§2 step 4), never
-a permission one.
+a permission one. A push of HelmCharts is inside it once the scan has passed it, and never before.
 
 ## 2. Fetch, rebase, push, wait for CI
 
@@ -92,6 +96,32 @@ a permission one.
    Once dev syncs, look at dev's controller pod: a half-landed pair crashloops it with a green build
    over it (the deploy repository's `docs/operations/deploy-hazards.md`).
 
+   **HelmCharts goes last** where the plan has no order of its own: once the build is green and dev runs
+   it (step 5), since its push is the one that can't be taken back.
+
+   **Scan right before each push of HelmCharts, of the deploy repository and of this repository**, after
+   the last fetch. It reads every commit of the range, among them those that you or a rebase made, which
+   no scan of the driver's has read. In HelmCharts it looks for secrets and for names that must not be
+   public, and in the other two for a change of the scan itself. The deploy repository's
+   `scripts/scan-push.py` says how it works. From the root of the repository to be pushed, with both
+   paths absolute:
+
+   ```bash
+   export DEV_PROJECT_ROOT=<this repository's checkout>
+   scan=$(python3 -c 'import os, tomllib; print(tomllib.load(open(os.environ["DEV_PROJECT_ROOT"] + "/.aiworkflowrc", "rb"))["delivery"]["before"][0])')
+   sh -c "$scan --answers <slice_dir>/asks origin/main..main"
+   ```
+
+   - **Exit `0`** lets that push go out.
+   - **Exit `1` is a hit.** Push nothing there, nor in any repository after it in the order, and hand
+     back `action`. Its `summary` has each `HIT` line, which says where the hit is and not what it is,
+     and that the run is to be resumed. The resumed driver runs the same scan and puts the hit to the
+     operator as a question with `Accept it`. Their answer stands in the slice's `asks/`, where
+     `--answers` has your next scan read it. Only the operator clears a hit, also one that looks like
+     nothing.
+   - **Any other exit** means that no scan was made. Push nothing there or after it either, and hand
+     back `blocked`.
+
    **The image repository's push is the one that reaches prd**, per the preamble: prd's running envs
    keep the image they started with, but every prd env started after the build runs the new one.
    Take that exposure knowingly rather than by surprise: once the build lands, a broken image is a
@@ -118,6 +148,12 @@ verification item the sandbox suites could not prove (live-deploy residuals in
 `verification.json`, plus "the original symptom no longer reproduces" for a fix slice). The
 access spine — port-forward, bearer token, env-pod naming — is the deploy repository's
 `docs/operations/live-verification.md`; read it rather than re-deriving access.
+
+**A slice that changes HelmCharts' chart or its install steps, or what that chart installs by
+default, is also tried on the test VM**, beside its checks on dev, which runs the deploy repository's
+chart and shows nothing of this one. The deploy repository's `docs/operations/k3s-trial.md` is the
+procedure. The trial installs HelmCharts' `main` as origin has it, with the images of this slice's
+build, so it comes after the last push.
 
 **Check off `verification.json` as you go**: per item, a verdict with the evidence that earned it.
 
