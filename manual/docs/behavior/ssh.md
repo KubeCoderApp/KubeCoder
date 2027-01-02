@@ -30,6 +30,10 @@ That is the environment's own hostname — the same one its [file share](../usin
 The user is always `ubuntu`: the environment's own user, the one the agent runs as. An environment
 id ends in a short random suffix, so copy it off the card rather than typing it out.
 
+The name works where your deployment has DNS for its environments. Where it has none, use the IP address
+of the environment's Service, which has the environment's id for a name: `kubectl get services` in
+KubeCoder's namespace lists it.
+
 ## Setting your workstation up, once
 
 **Your key.** Login is by public key, and the accepted keys are the *deployment's*: they are listed

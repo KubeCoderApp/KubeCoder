@@ -17,7 +17,8 @@ The switch has a deployment half and an environment half, and either alone compo
   ([issues-channel.md](../../controller/docs/state/issues-channel.md)) — the repo's file is right,
   so the entry does not send anyone to it.
 - **`.kubecoder/config.yaml`'s `imageBuilder: true`** — the repo's opt-in. Present ⇒ this
-  environment *does* build.
+  environment *does* build. The chart refuses to leave the block above out, so under it this is the
+  whole switch.
 
 That is the one difference from samba, whose chart block is the whole switch
 ([samba-work-share.md](samba-work-share.md)). It is per-environment because the builder is a **root**

@@ -49,9 +49,13 @@ client's does. There is no session affinity to arrange, and no server-side notif
 - **From inside the cluster** — `http://kubecoder-mcp:8080/mcp` from KubeCoder's own namespace, or
   `http://kubecoder-mcp.<namespace>.svc.cluster.local:8080/mcp` from another, `<namespace>` being
   KubeCoder's.
+- **From your network** — at `http://<address>/mcp`, where your deployment gives the adapter an IP
+  address. KubeCoder's own chart does so by default: it is the address of the Service
+  `kubecoder-mcp-external`, which `kubectl get services` lists.
 - **From outside** — at `https://<hostname>/mcp`, if your deployment publishes a public hostname for
-  the adapter. Without one it is in-cluster only, and it is never reachable at
-  `kubecoder.example.com`.
+  the adapter.
+
+Without either it is in-cluster only, and it is never reachable at `kubecoder.example.com`.
 
 Five more paths answer at that same address, and none of them takes a credential: `/` is a one-line
 page reading *KubeCoder MCP connector*, so opening the adapter's hostname in a browser shows what you

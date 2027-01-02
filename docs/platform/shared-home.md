@@ -10,21 +10,21 @@ The home lives at `<zfs>/system/home` and every env pod `hostPath`-mounts it at 
 
 ## Who reaches the share, and how much of it (D034)
 
-The controller mounts the **whole** share, through the chart's PVC at `/zfs`, and owns the tree — it
-is the only component that sees the share root
+The controller mounts the **whole** share, at `/zfs`, and owns the tree — it is the only component
+that sees the share root
 ([storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md), which is also where
 the per-project `<slug>/envs/<hash>` nesting of D122 is described).
 
-KubeCoder runs no other pod on that claim. What a deployment adds of its own, such as a backup job
-for `~/.claude`, sees what the deployment mounts into it.
+KubeCoder runs no other pod on the whole share. What a deployment adds of its own, such as a backup
+job for `~/.claude`, sees what the deployment mounts into it.
 
 An env pod gets no PVC and no share root. It `hostPath`-mounts exactly what it is handed: the shared
 home, its own env folder's subdirectories, and — when its project declares a shared repo — that
 project's clone. Everything sensitive that is *not* the home therefore stays off the low-trust env
 pod by construction rather than by a check.
 
-What bounds the share's size is a **quota on the filesystem** that the deployment sets (D052). The
-PV's `size` is Kubernetes capacity accounting only.
+What bounds the share's size is a **quota on the filesystem** that the deployment sets (D052). Where
+the share is behind a PersistentVolume, its `size` is Kubernetes capacity accounting only.
 
 ## What sharing one home means
 
@@ -49,6 +49,10 @@ These consequences are load-bearing:
   the reuse can revoke the family and sign everybody out. Sign in with a fresh `/login` inside an
   environment; never copy the file to or from one. The controller reads it for the subscription's
   usage and never refreshes it ([usage.md](../../controller/docs/surfaces/usage.md)).
+- **The Claude account's connectors come along into every environment.** A session anywhere runs as
+  that one account and fetches the claude.ai connectors enabled on it, so whatever is connected there is
+  a tool in every agent's hands. `disableClaudeAiConnectors: true` in the shared `.claude/settings.json`
+  turns that off for the whole deployment at once, and changes nothing on claude.ai.
 - **Two VS Code files live here on purpose, not by fall-through.** The tunnel login
   (`.vscode-cli-shared/token.json`) and the Machine-level editor settings
   (`.vscode-server-shared/Machine-settings.json`) are each one fleet-wide file that a per-pod symlink

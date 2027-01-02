@@ -1,6 +1,10 @@
 # The dev and production instances
 
-KubeCoder runs as **two separate instances**, each a full KubeCoder of its own:
+This page is for a deployment that runs KubeCoder **twice**, to try a change out before it is used for
+real. A KubeCoder that was installed once, by the steps of its own chart, is a single instance, and
+nothing here applies to it.
+
+The **two separate instances** are each a full KubeCoder of its own:
 
 | Instance | What it is for |
 | --- | --- |

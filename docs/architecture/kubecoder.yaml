@@ -25,7 +25,7 @@ applicationComponents:
   - id: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
     label: KubeCoder Controller
     summary: >-
-      FastAPI control plane — the brain. Owns all Kubernetes orchestration, ESO
+      FastAPI control plane — the brain. Owns all Kubernetes orchestration,
       secret projection, the admission gate and env lifecycle; reconciles env
       state from cluster objects labelled homelab.local/env-id (no database).
     introduced: 2026-06-17

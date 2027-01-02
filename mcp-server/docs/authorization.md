@@ -36,8 +36,8 @@ Two principals are admitted, and neither is a phase of the other:
 - **The static shared token** read from `KUBECODER_MCP_AUTH_TOKEN`
   ([configuration](configuration.md)) — a single string with no rotation, no per-client identity and
   no audit trail. It is permanent rather than interim: an unattended in-cluster consumer cannot
-  drive an interactive browser flow, so no OAuth shape serves it. The deployed chart always provides
-  it, from an ESO-backed Secret carrying its own leaf — so on a running KubeCoder the gate is always
+  drive an interactive browser flow, so no OAuth shape serves it. The chart always provides
+  it, from a Secret of its own — so on a running KubeCoder the gate is always
   on, and there is no NetworkPolicy doing the job instead. It is also what a `fleetAdmin`
   environment is handed, by reference to that same Secret: the gate admits a **token**, not an
   environment, so such an environment's reach is fleet-wide and indistinguishable from any other

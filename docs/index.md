@@ -91,10 +91,10 @@ Code and product conventions:
   cost instead.
 - [conventions/no-database.md](conventions/no-database.md) — env state is the labelled Kubernetes
   objects plus a per-env `metadata.json` on ZFS (D019/D046); how each component rebuilds its view.
-- [conventions/secrets.md](conventions/secrets.md) — ESO materialises every secret from OpenBao and
-  pods take it **by reference** (D031); the one secret-catalog declaration, the `clientName:` leaf
-  that is a surface-① client credential, how a rotated value reaches a running environment (D312), and
-  who declares a key deciding how it fails (D176).
+- [conventions/secrets.md](conventions/secrets.md) — KubeCoder reads its Secrets by name, its chart makes
+  none of them, and pods take a value **by reference** (D031); the catalog beside the control plane's own
+  and what may never stand in it, how a rotated value reaches a running environment (D312), and who
+  declares a key deciding how it fails (D176).
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars carry the
   single `KUBECODER_` prefix (D106); the seven exempt upstream names, why catalog secrets are not
   among them, the three points that refuse a reserved name, and what sits outside the rule rather
@@ -114,15 +114,16 @@ Code and product conventions:
 ## Platform & deployment (`platform/`)
 
 - [platform/node-placement.md](platform/node-placement.md) — a node dedicated to KubeCoder by a
-  taint (D044), who tolerates what, and why placement anchors on the share's PV rather than a
-  `nodeSelector` (D039/D050). The taint contract every controller and env pod must honour.
+  taint (D044), who tolerates what, how the controller comes to the node that holds the share
+  (D039/D050), and the controller's own node as the environments' where no label is configured (D318).
+  The taint contract every controller and env pod must honour.
 - [platform/controller-ingress.md](platform/controller-ingress.md) — the pod's one nginx front door on
   8090 (D159): the five locations, the `/help` and `/desktop` prefixes preserved rather than
   stripped, the timeout ladder that keeps long `kc project` commands and held `wait` calls alive,
   and the routing rules.
-- [platform/controller-pod-containers.md](platform/controller-pod-containers.md) — the four
-  containers in the controller pod, which three sit on the Service path, the loopback-only
-  tunnel-reclaim actuator, and the pod's own volume set (the `/zfs` share, the config ConfigMap, the
+- [platform/controller-pod-containers.md](platform/controller-pod-containers.md) — the three
+  containers on the controller pod's Service path, the loopback-only tunnel-reclaim actuator beside
+  them where the VS Code tunnel is on, and the pod's own volume set (the `/zfs` share, the config ConfigMap, the
   CA root a configured `stepCa` requires, the memory-backed `/run/kubecoder` scratch).
 - [platform/shared-home.md](platform/shared-home.md) — one durable home for every env pod (D061),
   the per-project layout of the share (D122), the three home tiers with what falls through to
@@ -157,8 +158,8 @@ Code and product conventions:
   nests inside an ImageVolume only where the mountpoint already exists.
 - [platform/dependencies.md](platform/dependencies.md) — the runtime dependency inventory scored
   against a single-node k3s deployment: the Required / Optional / Pluggable categories, then the
-  cluster, storage, exposure, secrets and external-service tables, the undecided DNS question, and
-  what is explicitly not a dependency.
+  cluster, storage, exposure, secrets and external-service tables, what can resolve an environment's
+  name, and what is explicitly not a dependency.
 - [platform/storage-requirements.md](platform/storage-requirements.md) — the G1–G11 filesystem
   guarantees the share and the shared home rely on, what the product never uses (locks, xattrs,
   hardlinks, free-space checks), the single-node coupling, and the three hazards on the
@@ -174,19 +175,20 @@ Code and product conventions:
 - [operations/ci-gates.md](operations/ci-gates.md) — the gates `Build-Main` runs before it builds
   any image, plus those that ride inside the image builds.
 - [operations/slice-test-plan.md](operations/slice-test-plan.md) — the run loop's test phase: the
-  driver-held devlock (D179), the push-and-validate steps on dev, and the generation bar findings
-  route through.
+  driver-held devlock (D179), the scan right before a push, the push-and-validate steps on dev, the
+  trial of the public chart on a test VM, and the generation bar findings route through.
 - [operations/slice-doc-plan.md](operations/slice-doc-plan.md) — the run loop's doc phase: one
-  diff-based writer over the whole slice, the doc surfaces, the deploy repository's pages among
-  them, the gates, and how the docs go out with the slice's own push.
+  diff-based writer over the whole slice, the doc surfaces, the deploy repository's and HelmCharts'
+  pages among them, the gates, and how the docs go out with the slice's own push.
 - [operations/pipeline-dependencies.md](operations/pipeline-dependencies.md) — what building,
   deploying and testing need, kept apart from runtime: the Jenkins chain and its out-of-repo shared
-  library, what the deploy repository has to hold, the pinned toolchains, what each of the six test
-  suites needs (no cluster, no network), and the one non-isolated step.
-- [operations/k3s-deployment.md](operations/k3s-deployment.md) — the setup guide for a fresh
-  single-node k3s VM, written as the target shape with every not-yet-built piece marked inline as a
-  gap; its optional-pieces step carries the sandbox AppArmor profile's text, how a node loads it,
-  and what env pods need for a sandboxed headless session's box.
+  library, what the deploy repository has to hold, the scan before a push, the pinned toolchains, what
+  each of the six test suites needs (no cluster, no network), and the one non-isolated step.
+- [operations/k3s-deployment.md](operations/k3s-deployment.md) — the design of the install that
+  KubeCoder's own chart makes: the install page that is also the test's script (D321), what is always
+  on, off or required with every setting left alone (D320), what k3s brings, and each piece not built
+  yet marked inline as a gap; and the sandbox AppArmor profile's text, how a node loads it, and what
+  env pods need for a sandboxed headless session's box.
 
 ## Maintaining this index
 

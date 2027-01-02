@@ -60,7 +60,7 @@ The at-cap `admission-blocked` passes no `detail` at all, so its whole substance
 (<running>/<cap>).`, the wording the bot's card already uses — `(9/8, 1 on a timer overflow slot)`,
 or `N on timer overflow slots`, while its `overflowEnvironments` is above 0, then `, +N exempt`
 while its `exemptEnvironments` is: `(5/5, +2 exempt)`, `(9/8, 1 on a timer overflow slot, +2
-exempt)`. The other `admission-blocked` — a node carrying no cap entry — does pass a detail and only
+exempt)`. The other `admission-blocked` — a node with no cap at all — does pass a detail and only
 `node`, and renders through that detail. A request model's `validation-error` carries the generic
 title *request validation failed* and no detail, so its `errors` list is rendered one `<field>:
 <msg>` line per failing field, the field named from its `loc` past the request part (`body`,

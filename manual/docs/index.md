@@ -24,8 +24,8 @@ into a sidecar container.
 **Your editor.** [SSH](behavior/ssh.md) or [the VS Code tunnel](behavior/tunnel.md) attaches your
 local editor to the running pod, so the code you are looking at is the code the agent is changing.
 SSH also gives you a plain shell and a file transfer; the tunnel reaches an environment from
-anywhere. Each is a switch your deployment turns on, so which of the two you get — one, both or
-neither — is your KubeCoder's own decision.
+anywhere. Which of the two you get is your KubeCoder's own decision: one installed with KubeCoder's
+chart always has SSH, and the tunnel is a switch that whoever deployed it turns on.
 
 **[The desktop VS Code extension.](using/vscode-desktop.md)** A KubeCoder panel in your own VS Code,
 holding the whole fleet with the same verbs the bot offers — including in a window attached to no
@@ -61,7 +61,10 @@ The navigation on the left is the complete list of what exists today. It is orga
   [a panel in your own VS Code](using/vscode-desktop.md), reaching their files from your desktop,
   completing `kc` in a pod shell, automation,
   [setting up an OAuth sign-in for the MCP adapter](using/mcp-oauth.md), and
-  [the two instances KubeCoder runs as](using/instances.md).
+  [what a second instance of KubeCoder is for](using/instances.md), where your deployment has one.
+
+Installing KubeCoder isn't in here. Its Helm chart and the steps for a clean machine are in the public
+repository [KubeCoderApp/HelmCharts](https://github.com/KubeCoderApp/HelmCharts).
 
 ## For agents
 

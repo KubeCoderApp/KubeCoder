@@ -109,15 +109,16 @@ changing. Plan-writers assemble a slice's required reading from here.
   the successor to summed memory D013), the one predicate for which envs occupy a slot — a counting
   status **or** a pod (D209) — the capacity-exempt env that holds none and whose create is still
   counted (D290), a scheduled timer run's overflow allowance above the cap (D283), the
-  fail-closed refusal on a node with no cap entry (D140), refusals as a synchronous 409 (D023),
-  `/capacity` as a measured-usage + committed-limits view carrying the gate's own count-against-cap,
-  overflow and exempt figures (D190) — and why its node needs no resolution of its
-  own — and the placement failure that surfaces as a 500.
+  target node and the two failures to find it that surface as a 500, the default cap of a node nobody
+  named (D319), the fail-closed refusal on a node with no cap at all (D140), refusals as a synchronous
+  409 (D023), and `/capacity` as a measured-usage + committed-limits view carrying the gate's own
+  count-against-cap, overflow and exempt figures (D190) — and why its node needs no resolution of its
+  own.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about
   a repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up
   into recovery mode and where they are caught, why an extra repo may not land on the primary
   checkout (D197), the one validator over the eight names a manifest draws from what the deployment
-  offers and the transition a dangling one refuses (D208) — the uncarved-out ESO add race included —
+  offers and the transition a dangling one refuses (D208) — the uncarved-out add race included —
   why a decision sits ahead of the dereference it governs, the catalog keys the deployment declares
   for itself, and the one catalog resolution a bring-up or restart makes.
 - [lifecycle/recovery-mode.md](lifecycle/recovery-mode.md) — what a refused configuration costs
@@ -282,7 +283,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   neither of them declares, tool-container parity (D117),
   the samba sidecar, and the image-builder sidecar (D199) — its two-key gate, its two-mount set and
   the `workingDir` pin that survives `--cleanup`.
-- [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
+- [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — catalog secrets
   projected by reference, never minted (D031/D018), the one read of the per-env control Secret under
   its two postures (only an absence mints; an unreadable Secret fails the bring-up), the manifest's
   `secretFiles` keys as whole-mounted `0440` files at `/run/secrets` on the dev container and every
@@ -404,7 +405,7 @@ or describes the system as a whole:
   off` lets the tunnel `vscode://` 307 through untouched, and whose timeout ladder outlasts both a
   long `kc project` command and a held `wait`.
 - [node-placement.md](../../docs/platform/node-placement.md) — the taint, the toleration and the
-  ZFS PV storage anchor the composed pod stamps (D044).
+  labels the composed pod is stamped with (D044), or the controller's own node without any (D318).
 - [shared-home.md](../../docs/platform/shared-home.md) and
   [samba-work-share.md](../../docs/platform/samba-work-share.md) — the shared-home and work-share
   features end to end; this scope owns only their controller-side composition.

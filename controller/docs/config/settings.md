@@ -3,8 +3,8 @@
 `Settings` (`config.py`) — the per-deployment values the controller reads from its **pod
 environment** rather than from the config file ([config-model.md](config-model.md)). The split is
 deliberate: versioned, controller-owned definitions belong in the file, while secret-backed and
-per-deployment bits belong in env vars, where ESO and the Downward API can supply them without the
-ConfigMap being re-rendered around them.
+per-deployment bits belong in env vars, where a Secret and the Downward API can supply them without
+the ConfigMap being re-rendered around them.
 
 `load_settings` reads the whole set once into a frozen dataclass at process start — before the
 config file is parsed, since it supplies that file's path. Every name takes the `KUBECODER_` prefix
@@ -14,10 +14,10 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 | --- | --- |
 | `KUBECODER_CONFIG` | Path to the config file. Default `/etc/kubecoder/controller.yaml`. |
 | `KUBECODER_NAMESPACE` | The namespace whose `homelab.local/env-id`-labelled objects the controller reconciles. Default `kubecoder-prd`. |
-| `KUBECODER_NODE_NAME` | Downward API `spec.nodeName` — the node whose environment cap applies ([admission.md](../lifecycle/admission.md)). |
+| `KUBECODER_NODE_NAME` | Downward API `spec.nodeName` — the node `/capacity` reports on ([admission.md](../lifecycle/admission.md)), and the one every environment runs on where `placement` has no labels ([node-placement.md](../../../docs/platform/node-placement.md#without-labels-the-controllers-own-node-d318)). |
 | `KUBECODER_CLIENT_TOKEN_<NAME>` | One per **chart-provisioned** surface-① named client: the value is that client's credential, the normalised suffix its name. The other half of the set is minted rather than delivered ([client-credentials.md](../architecture/client-credentials.md)). |
 | `KUBECODER_GITHUB_TOKEN` | The controller's read-only GitHub token, for enumeration ([repo-discovery.md](repo-discovery.md)) and cloning. |
-| `KUBECODER_CATALOG_SECRET` | Name of the ESO-materialised secret catalog. Default `kubecoder-secret-catalog` ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). |
+| `KUBECODER_CATALOG_SECRET` | Name of the catalog Secret. Default `kubecoder-secret-catalog` ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). |
 | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` | The step-ca provisioner password `step` reads when the controller signs an env's SSH host key ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
 | `KUBECODER_STEP_CA_ROOT` | Path to the root certificate `step` is handed as `--root` when it signs an env's SSH host key — a file the deployment mounts into the controller pod, never one the image carries. A configured `sshd.stepCa` requires it, naming a readable file (below) ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
 | `KUBECODER_MCP_URL` | The in-cluster endpoint of KubeCoder's own north MCP adapter — the deployment half of the `fleetAdmin` capability (below) ([fleet-admin.md](../../../docs/platform/fleet-admin.md)). |
@@ -63,7 +63,7 @@ never on the controller's, which is the environment this scan reads. The registe
 **Two of them can refuse startup, and it is a *pairing* that does so, not the variable.**
 `load_config` takes the same environment mapping and `assert_sshd_config` refuses a config whose
 `sshd.stepCa` block has no `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` beside it — an empty string
-counts as absent, which is how an ESO leaf that materialised empty arrives
+counts as absent, which is how an empty Secret key arrives
 ([config-model.md](config-model.md)). `KUBECODER_STEP_CA_ROOT` is refused the same way and one step
 further: blank counts as absent, and a non-blank value must name a file the controller can read.
 Both are inputs to the same signing call, so a `stepCa` missing either would sign nothing and every
@@ -74,13 +74,13 @@ a deployment that signs nothing, which is a supported mode and boots.
 
 `deployment_id` is *this* deployment's identity, resolved once by `_resolve_deployment_id` at
 settings load and carried as a per-process constant that nothing re-reads. The chart stamps the
-controller pod template with a `deployment` annotation, the checksum of `controllerConfig`, and
+controller pod template with a `deployment` annotation, the checksum of the rendered config file, and
 hands it back to the container by Downward API
 (`fieldRef: metadata.annotations['deployment']`) — a pod-environment value like
 `KUBECODER_NAMESPACE`, not a config-file key.
 
 The value is **opaque — compared, never parsed.** Two processes of the same pod (a crash-restarted
-container) see the same id, and so do two renders of one `controllerConfig`. What consumes it — the
+container) see the same id, and so do two renders that come to the same file. What consumes it — the
 stamp on every composed env pod and the boot-time compare that rolls stale envs — is
 [upgrade-roll.md](../lifecycle/upgrade-roll.md).
 

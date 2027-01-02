@@ -1,7 +1,7 @@
 # The named-client credential lifecycle (D227)
 
 Surface ①'s named clients come in **two halves**, and both resolve on every request. The **static**
-half is chart-provisioned — an OpenBao leaf per client arriving as `KUBECODER_CLIENT_TOKEN_<NAME>`
+half is chart-provisioned — a Secret per client arriving as `KUBECODER_CLIENT_TOKEN_<NAME>`
 and held in `ClientRegistry` ([settings.md](../config/settings.md),
 [secrets.md](../../../docs/conventions/secrets.md)). The **minted** half is a durable store the
 controller writes itself, `ClientCredentialStore` (`client_credentials.py`): a credential it
@@ -12,8 +12,9 @@ the routes, payloads and status codes are the contract's (`../../../docs/api/con
 §Clients). This doc is the mechanism behind them.
 
 The difference that matters is **revocation**. Dropping a minted record takes effect on the next
-request, touches nothing else, and needs no roll; revoking a static client means deleting its chart
-entry and redeploying, which cuts every other client off for the length of that roll. That is what
+request, touches nothing else, and needs no roll; revoking a static client means changing what the
+controller's Deployment is given and restarting it ([auth.md](auth.md)), which cuts every other client
+off for the length of that roll. That is what
 makes a per-machine credential worth minting rather than provisioning: a stolen laptop's credential
 can be killed from the bot, behind one confirm, without disturbing the bot's own.
 
@@ -22,7 +23,7 @@ can be killed from the bot, behind one confirm, without disturbing the bot's own
 `<zfs>/system/client-credentials.json`, beside the notification cursors and the repo MRU — the
 share's idiom for durable state too small for a database (D046/D061,
 [storage-and-metadata.md](../state/storage-and-metadata.md)). A one-way hash is neither a database
-row nor a provisioned secret, so it collides with neither the no-database rule nor the ESO rule.
+row nor a provisioned secret, so it collides with neither the no-database rule nor the secrets rule.
 
 ```jsonc
 { "clients": [ { "name": "macbook", "digest": "<hex sha-256 of the credential>" } ] }

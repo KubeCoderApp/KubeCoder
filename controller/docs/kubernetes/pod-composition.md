@@ -109,10 +109,11 @@ such key.
 
 `_affinity` renders `placement.nodeAffinity` into a required node-affinity term set and
 `_tolerations` renders `placement.tolerations` verbatim, both straight from `controllerConfig`, so
-repointing the labels repoints placement with no code change. The design those values encode — the
-storage anchor and the toleration a dedicated node requires — is
-[node-placement.md](../../../docs/platform/node-placement.md) (D050). Env pods mount hostPath
-subdirectories rather than a PVC, so the stamp is the *only* thing that places them.
+repointing the labels repoints placement with no code change. Without labels the term matches the
+controller's own node by its name instead (D318), and a composer that was not given that name raises
+`500 internal`. The design those values encode — where the share is, and the toleration a dedicated
+node requires — is [node-placement.md](../../../docs/platform/node-placement.md) (D050). Env pods
+mount hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that places them.
 
 ## Pod-level fields
 

@@ -58,11 +58,11 @@ Naming the clients buys **identity, not scoping**. Every named client authorizes
 route; per-client least privilege is a separate change with its own driver.
 
 Which clients exist is never a list here. The **static** half is a fact about the deployed chart —
-one ESO leaf per client, declared in that stage's values
-([secrets.md](../../../docs/conventions/secrets.md)) — and revoking one is deleting that entry and
-redeploying: the leaf, the Secret it owns and the controller's variable go together, so the
-redeployed controller no longer holds the credential. It is not surgical, because that redeploy rolls
-the controller and cuts every other client off for the length of the roll. The **minted** half is a
+one variable per client on the controller's Deployment, each from a Secret of its own
+([secrets.md](../../../docs/conventions/secrets.md)). Such a credential is revoked by putting another
+value in its Secret, or by taking the variable away, and then restarting the controller, which reads
+them only as it starts. It is not surgical, because that roll cuts every other client off for its
+length. The **minted** half is a
 record in the controller's own store, revoked by one route call and effective on the next request —
 [client-credentials.md](client-credentials.md) carries both, and
 [client-enrollment.md](client-enrollment.md) carries how a machine holding no credential obtains its

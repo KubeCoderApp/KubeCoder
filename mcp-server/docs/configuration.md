@@ -45,7 +45,7 @@ Four behaviours are worth knowing:
   than the rule above. An empty string from a chart value that resolved to nothing is treated as
   absent; a non-numeric one still raises.
 
-Secrets arrive only as env vars projected from ESO-backed Secrets. No token is ever read from a
+Secrets arrive only as env vars projected from Kubernetes Secrets. No token is ever read from a
 file, baked into an image, or defaulted in code.
 
 At startup the adapter logs its resolved configuration — controller URL, bind address, which of the

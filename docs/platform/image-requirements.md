@@ -32,7 +32,7 @@ The one image the agent itself runs in. Each requirement is unconditional unless
 | Toolchain sidecar whose catalog entry declares an `activationWrapper` | an executable at that `argv[0]`, which `exec "$@"`s the command it is prepended to. One that does not resolve is a **hard error** — the command never runs, and `skipParityChecks` does not mute it | `worker/internal/cexec/cexec.go`'s `interpretPreflight`, [cexec-tool-activation.md](../../worker/docs/cexec-tool-activation.md) |
 | `images.localHome` | `claude` reachable at `bin/claude` from the image root, which mounts at `$HOME/.local` (D075) | [home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md) |
 | `kaniko.image` | `/kaniko/executor` | [image-builder.md](image-builder.md) |
-| The tunnel-reclaim sidecar | reads the shared tunnel login through the controller's PVC | [controller-pod-containers.md](controller-pod-containers.md) |
+| The tunnel-reclaim sidecar | reads the shared tunnel login through the controller pod's mount of the share | [controller-pod-containers.md](controller-pod-containers.md) |
 
 **Any ImageVolume must be laid out so the image root is exactly what the mount path should contain**
 — a cluster may silently ignore `subPath` on one ([cluster-quirks.md](cluster-quirks.md)), so

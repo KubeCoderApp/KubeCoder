@@ -19,7 +19,7 @@ page that cites it says why the design is as it is.
 Three ship as chart Deployments:
 
 - **controller** — headless HTTP control plane; the brain. All k8s orchestration,
-  ESO secret projection, the admission gate, env lifecycle. Env state lives in **k8s
+  secret projection, the admission gate, env lifecycle. Env state lives in **k8s
   objects labelled `homelab.local/env-id` — there is no database.**
 - **bot** — a BotFather-style Telegram menu; a pure adapter that reconciles from the
   controller.
@@ -69,12 +69,16 @@ ingress, tunnel-reclaim, and the Samba server of an environment's `/work` share.
 desktop extension gets none of its own, riding into the manual image, which publishes it.
 The tenth is no component at all: the stand-in `claude` the worker's suite drives, built
 for CI environments to mount. The environment-side images — the dev container and the
-toolchain sidecars — are the operator's own. The chart that deploys the components, with
-each stage's config, lives in the **deploy repository**.
+toolchain sidecars — are the operator's own.
+
+KubeCoder is installed with its own Helm chart, in the public repository
+[KubeCoderApp/HelmCharts](https://github.com/KubeCoderApp/HelmCharts), which also has the
+steps from a clean Linux machine to the first environment. What that install is, and why, is
+in [`docs/operations/k3s-deployment.md`](docs/operations/k3s-deployment.md).
 
 A deployment can dedicate a node to KubeCoder with a taint, and then **every controller
-and env pod must opt in** — the contract each one honours (the taint's toleration and the
-storage-anchored placement) is in
+and env pod must opt in** — the contract each one honours (the taint's toleration, and a
+placement that follows the storage) is in
 [`docs/platform/node-placement.md`](docs/platform/node-placement.md).
 
 ## Where to look

@@ -363,7 +363,7 @@ that one to whoever runs KubeCoder.
 #### `capabilities.capacityExempt`
 
 `true` | `false`, default `false`. It takes this project's environments out of the node's
-environment cap, [`nodes.<node>.maxEnvironments`](controller-yaml.md#nodes): an exempt environment
+[environment cap](controller-yaml.md#nodes): an exempt environment
 holds no slot, and starting, restarting or resetting it is never refused because the node is full —
 nor is a restart [KubeCoder gives it
 itself](../behavior/restart.md#when-kubecoder-restarts-it-for-you). It is for an environment that
@@ -375,7 +375,7 @@ uses almost no memory and must always be startable.
 - **It covers the count, nothing else.** A node with no limit configured at all refuses an exempt
   environment as it refuses every other.
 - **Exempt environments have no limit of their own.** They are left out of the count entirely, so
-  whoever sets `maxEnvironments` sizes it for the rest. The capacity views and the at-capacity
+  whoever sets the cap sizes it for the rest. The capacity views and the at-capacity
   refusal name them beside the count: `Running environments: 5 / 5 (+2 exempt)`. Their memory is
   still memory the node carries, and the committed-memory figure includes it.
 - **A scheduled [timer](../behavior/timers.md#starting-a-stopped-one) run needs no slot to start
@@ -1016,9 +1016,9 @@ Where those names *come from* depends on which of the four catalogs you are afte
 
 - **Profiles, services and toolchains** come from the **controller config** — the chart's
   controller-config values for your deployment, delivered at deploy time.
-- **Secret catalog keys** do not. They are the keys of the deployment's catalog Secret, which
-  External Secrets Operator materialises from the operator's own secret store — so a key becomes
-  usable as soon as it is materialised, with no controller config change and no redeploy.
+- **Secret catalog keys** do not. They are the keys of the deployment's catalog Secret, which the
+  operator fills — so a key becomes usable as soon as that Secret holds it, with no controller config
+  change and no redeploy.
 
 Either way the operator who deployed KubeCoder owns those, and that is who to ask to *add* a name. The
 examples on this page use `<placeholder>` names for exactly that reason: substitute your deployment's.

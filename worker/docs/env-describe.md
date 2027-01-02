@@ -86,7 +86,7 @@ Both are rendered **generically**: nothing selects an entry by title and nothing
 (D165).
 
 Dev credentials appear **only** where the operator-authored blurb already carries them. There is no
-structured credentials field, and nothing is sourced from ESO or Secrets.
+structured credentials field, and nothing is sourced from a Secret.
 
 ## The declared repos: `config.yaml` as it stands now
 

@@ -21,7 +21,7 @@ the filesystem underneath them.
 | G6 | `lstat` distinguishes a symlink from a directory, and `st_uid` is readable | `storage.py`'s `StorageManager._reown_stub_mountpoints`; `pod_paths.py`'s `PodView.resolve` (the symlink half) | Rules out any FS that flattens symlinks or synthesises ownership |
 | G7 | Symlinks can be created, read back and replaced | `worker/internal/setup/vscodesettings.go`'s `LinkSharedMachineSettings`, `capability/codetunnel.go`'s `CodeTunnel.linkSharedAuth`, `RetainServer` | — |
 | G8 | Mode bits are honoured at create time | `ssh_identity.py`'s `_write_private` (`0o600` via `os.open`), `worker/internal/setup/github.go`'s `WireGithubAuth` | An FS that ignores modes leaks the SSH host key and the git credential file |
-| G9 | **One coherent filesystem instance** is seen by the controller and every env pod | `dead_weight.py`'s `DeadWeightDetector._detect`; the tunnel-reclaim sidecar reads `system/home/.vscode-cli-shared/token.json` through the PVC while env pods write it through hostPath ([controller-pod-containers.md](controller-pod-containers.md)) | The hard one — it forbids a per-pod copy, a sync layer or a union mount |
+| G9 | **One coherent filesystem instance** is seen by the controller and every env pod | `dead_weight.py`'s `DeadWeightDetector._detect`; the tunnel-reclaim sidecar reads `system/home/.vscode-cli-shared/token.json` through the controller pod's mount while env pods write it through hostPath ([controller-pod-containers.md](controller-pod-containers.md)) | The hard one — it forbids a per-pod copy, a sync layer or a union mount |
 | G10 | A recursive walk with a per-inode `chown` is affordable once per bring-up | `storage.py`'s `StorageManager.chown_shared_repo`, `_chown_state_tree`, `chown_env_work` (`rglob("*")` over a shared clone, `state/` and `work/`) | Performance only; a high-latency FS makes env start slow, not wrong |
 | G11 | `rmtree` is bounded by a `resolve()`-based escape guard | `storage.py`'s `StorageManager._bounded_rmtree` | Requires `realpath` to be truthful |
 
@@ -68,23 +68,22 @@ than against a precedent that does not exist.
 
 ## The single-node coupling
 
-Three separate things pin the deployment to one node. Two are storage; the third follows from them.
+Three separate things hold the deployment to one node. Two are storage; the third follows from them.
 
-- **The controller mounts an RWO local PersistentVolume** whose `kubernetes.io/hostname` affinity is
-  the placement decision — no `nodeSelector` is written anywhere
-  ([node-placement.md](node-placement.md), D039/D050).
-- **Env pods carry a `placement.nodeAffinity` stamp** from `controllerConfig`, because a hostPath
-  pins nothing on its own. It is not optional even on a single node: with an empty `nodeAffinity`
-  the label match yields no node and `CapacityService.target_node()` raises rather than defaulting
-  to the only one (`capacity.py`'s `CapacityService.target_node`).
-- **Admission is capped per node** by `nodes.<node>.maxEnvironments` (D140, `config.py`'s `NodeConfig.max_environments`, `ControllerConfig.nodes`), and
-  the node it counts against is resolved from those same placement labels. A node with no entry
-  refuses every create and start.
+- **The controller runs on the node that holds the share**, which it mounts as a local volume or as
+  the directory itself ([node-placement.md](node-placement.md#the-controller-goes-where-the-share-is-d039),
+  D039/D050).
+- **Env pods are bound to one node**, because a hostPath pins nothing on its own: to the one with the
+  labels of `placement.nodeAffinity`, or to the controller's own where that is empty
+  ([node-placement.md](node-placement.md#without-labels-the-controllers-own-node-d318)).
+- **Admission is capped per node**, and it counts against that same node
+  ([admission.md](../../controller/docs/lifecycle/admission.md)).
 
 ## How it is mounted today
 
-The **controller** mounts the whole share through an RWO PVC that pre-binds the deployment's PV by
-`volumeName`, at `/zfs` (the chart's `zfs-share` volume mount). **Env pods get no PVC**: each mounts
+The **controller** mounts the whole share at `/zfs`: the directory itself by default, as a
+`DirectoryOrCreate` hostPath, or the claim that the chart's `controller.storageClaim` names, whose
+volume has to be that same directory on that same node. **Env pods get no PVC**: each mounts
 hostPath subtrees of the same directory tree, all `DirectoryOrCreate`, with **no `subPath` on any
 hostPath volume and no `mountPropagation` anywhere** — the inventory is
 [mounts.md](../../controller/docs/kubernetes/mounts.md). The controller runs as root and is the only
@@ -101,8 +100,8 @@ never recurse into the operator-seeded content the home holds (`storage.py`'s `S
 Replacing the env pods' hostPath mounts with PVCs is what would let a non-local storage class back
 the share, and it is a real change rather than a values edit: it touches the storage config
 (`config.py`'s `StorageConfig`), the layout derivation (`layout.py`), the composer's volume and mount builders
-(`podcomposer.py`'s `PodComposer._volumes` and its `_*_mounts` builders — `_home_stack_mounts`, `_shared_repo_mounts`, `_shared_runtime_mounts`, `_sshd_mount`, `_image_builder_socket_mount`, `_host_path`), the env store, and the chart's storage block
-and PVC template. Three hazards are structural, not incidental:
+(`podcomposer.py`'s `PodComposer._volumes` and its `_*_mounts` builders — `_home_stack_mounts`, `_shared_repo_mounts`, `_shared_runtime_mounts`, `_sshd_mount`, `_image_builder_socket_mount`, `_host_path`), the env store, and the chart's storage
+volume. Three hazards are structural, not incidental:
 
 - **It needs RWX plus a per-pod `subPath`.** One RWO claim cannot serve the controller and several
   env pods, and without a `subPath` every env pod would mount the **share root** — which is exactly

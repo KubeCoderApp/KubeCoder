@@ -24,7 +24,9 @@ Two ways to tell, neither of which involves guessing:
 
 That is the environment's own hostname — the same one its [port links](telegram.md#the-environment-list-and-the-card)
 use — and the share is always named `work`. Copy the line off the card rather than typing it: an
-environment id ends in a short random suffix, and the card has the exact one.
+environment id ends in a short random suffix, and the card has the exact one. Where your deployment has
+no DNS for its environments, use the IP address of the environment's Service in place of the name:
+`kubectl get services` in KubeCoder's namespace lists it under the environment's id.
 
 On Windows, paste it into Explorer's address bar or map it as a network drive. On macOS, use
 **Go → Connect to Server** with `smb://<env-id>.envs.example.com/work`. On Linux,

@@ -154,15 +154,15 @@ env in `normal` mode is composed from exactly its configuration, with no partial
 state between the environment the operator declared and the floor. The composer has nothing to say
 about a name it could not resolve because it no longer resolves around one.
 
-**The add race is not carved out**, and that is this posture's one real cost. The catalog Secret is
-materialised by ESO on a refresh interval ([secrets.md](../../../docs/conventions/secrets.md)), so a
-configuration naming a key seeded moments ago refuses until that refresh lands, which is up to the
-whole interval away. The controller reads no ExternalSecret status and so cannot tell
-*not synced yet* from *removed*; buying that distinction would cost RBAC on the `external-secrets.io`
-group and still not separate removed-from-never-existed. The window is bounded by what ESO
-guarantees: a failed reconcile never deletes or blanks already-synced data, so a key a working env
-references cannot vanish through lag or outage — only a deliberate removal takes it away, which is a
-refusal the operator meant to cause.
+**The add race is not carved out**, and that is this posture's one real cost. Where a secret operator
+writes the catalog Secret on a refresh interval
+([secrets.md](../../../docs/conventions/secrets.md)), a configuration naming a key seeded moments ago
+refuses until that refresh lands, which is up to the whole interval away. The controller reads no
+status of such an operator and so cannot tell *not synced yet* from *removed*; buying that distinction
+would cost RBAC on that operator's objects and still not separate removed-from-never-existed. With
+External Secrets the window is bounded: a failed reconcile never deletes or blanks already-synced
+data, so a key a working env references cannot vanish through lag or outage — only a deliberate removal
+takes it away, which is a refusal the operator meant to cause.
 
 ## A decision sits ahead of the dereference it governs
 
@@ -244,11 +244,11 @@ catalog itself.
 
 **One read rather than two is a correctness property, not a saving.** The create path's two consumers
 of the set straddle the slow clone/chown region — the pre-provision `validate_catalog_names` at the
-top, `compose()`'s re-run of it at the bottom — and ESO rewrites the Secret asynchronously. Two reads
+top, `compose()`'s re-run of it at the bottom — and the Secret may be rewritten at any moment. Two reads
 could answer differently across that gap, and then the first call admits a manifest the second
 refuses, after `storage.ensure_env` has already provisioned for it: precisely the orphan-directory
 split above.
 
 The read is per attempt, not per projection: caching the set would put a staleness window between an
-ESO update and what the controller admits, and passing it as a parameter is what keeps the validator
+update of the Secret and what the controller admits, and passing it as a parameter is what keeps the validator
 pure.

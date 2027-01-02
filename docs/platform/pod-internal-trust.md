@@ -61,7 +61,7 @@ reaches neither node disk nor a third-party image's mount namespace.
   A **catalog service
   sidecar** holds a different set: whatever its own catalog entry declares under `secrets:` (D196,
   [catalogs.md](../../controller/docs/config/catalogs.md)), projected by `secretKeyRef` from the same
-  ESO catalog. That declaration is the operator's, in the chart, and is **not** gated on the
+  catalog Secret. That declaration is the operator's, in the chart, and is **not** gated on the
   selecting environment's `capabilities` — so a service entry naming `github-rw` hands its sidecar a
   GitHub write token in an environment whose own `capabilities.github` is `none`. What bounds it is
   the operator's curation of the catalog, and the fact that a service sidecar holds no token and no

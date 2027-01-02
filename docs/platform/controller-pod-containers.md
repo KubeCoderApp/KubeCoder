@@ -1,8 +1,9 @@
 # The controller pod's containers
 
-The controller pod runs **four** containers. Three sit on the Service path behind the `ingress` front
-door ([controller-ingress.md](controller-ingress.md)); the fourth rides alongside them off that path
-entirely, reachable only over pod loopback.
+Three containers of the controller pod sit on the Service path behind the `ingress` front door
+([controller-ingress.md](controller-ingress.md)). A fourth rides alongside them off that path entirely,
+reachable only over pod loopback. The chart adds it only where `controllerConfig.codeTunnel` switches
+the VS Code tunnel on, since nothing holds a reservation to release without one.
 
 | Container | Image | Port | What it is |
 | --- | --- | --- | --- |
@@ -11,9 +12,9 @@ entirely, reachable only over pod loopback.
 | `manual` | `kubecoder-manual` | 8081 | static nginx over the built [operator manual](../conventions/operator-manual.md), plus the desktop extension's published VSIX and version manifest on a path of their own ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)) |
 | `tunnel-reclaim` | `kubecoder-tunnel-reclaim` | 8092, loopback | the dev-tunnel reclaim actuator |
 
-This repository builds all four, and all four must be in the registry **before** the chart rolls.
-They share one pod, so a missing sidecar image is not a missing feature — it is a control-plane
-outage.
+This repository builds all four, and every one the pod runs must be in the registry **before** the
+chart rolls. They share one pod, so a missing sidecar image is not a missing feature — it is a
+control-plane outage.
 
 ## A sidecar that isn't running takes the control plane out of the Service
 
@@ -54,44 +55,46 @@ reaper POSTs an env's `code_tunnel.json` to `http://127.0.0.1:8092/unregister` o
 the sidecar runs `code tunnel unregister` to release that tunnel reservation. The ledger, the cap and the confirmation gating are the controller's
 [tunnel reservations](../../controller/docs/lifecycle/tunnel-reservations.md).
 
-Its only mount is the shared account `token.json`, read-only
+Its only mount is the shared account login, read-only
 ([the pod's volume set](#the-pods-volume-set)). That is the entire login it needs — every per-env
 `code_tunnel.json` arrives in the POST body — so it takes no per-env mounts and holds no write access
-to `/zfs`.
+to `/zfs`. The chart mounts the directory and not the `token.json` in it: on a fresh install that file
+comes with the first tunnel login, and the kubelet would put a directory of its name in the way.
 
 ## The pod's volume set
 
-The chart declares four volumes and five mounts, every one of them on `kubecoder-controller` or
-`tunnel-reclaim`: `ingress` and `manual` serve from their own images and declare none.
+Every mount the chart declares is on `kubecoder-controller` or `tunnel-reclaim`: `ingress` and `manual`
+serve from their own images and have none.
 
 | Mount | Volume | Container | What it is |
 | --- | --- | --- | --- |
-| `/zfs` | `zfs-share`, the PVC of the environments' share | `kubecoder-controller` | the env-storage share, read-write |
-| `/vscode-cli-shared/token.json` | `zfs-share`, `subPath` `system/home/.vscode-cli-shared/token.json` | `tunnel-reclaim` | the shared VS Code account login, read-only |
-| `/etc/kubecoder` | `config`, ConfigMap `kubecoder-controller-config` | `kubecoder-controller` | the rendered `controller.yaml` `KUBECODER_CONFIG` names, read-only |
-| the directory of `KUBECODER_STEP_CA_ROOT` | `ca`, ConfigMap `kubecoder-controller-ca` | `kubecoder-controller` | the step-ca root certificate that variable names, read-only — a configured `sshd.stepCa` refuses startup unless the controller can read a file there |
-| `/run/kubecoder` | `run-kubecoder`, `emptyDir` with `medium: Memory` and `sizeLimit: 10Mi` | `kubecoder-controller` | writable scratch for secret material handed to a subprocess as a file |
+| `/zfs` | the directory of the environments' share, or a claim on it | `kubecoder-controller` | the env-storage share, read-write |
+| `/vscode-cli-shared` | the same, `subPath` `system/home/.vscode-cli-shared` | `tunnel-reclaim` | the shared VS Code account login, read-only |
+| `/etc/kubecoder` | ConfigMap `kubecoder-controller-config` | `kubecoder-controller` | the rendered `controller.yaml` `KUBECODER_CONFIG` names, read-only |
+| the directory of `KUBECODER_STEP_CA_ROOT` | ConfigMap `kubecoder-step-ca-root` | `kubecoder-controller` | the step-ca root certificate that variable names, read-only — there only with a configured `sshd.stepCa`, which refuses startup unless the controller can read a file there |
+| `/run/kubecoder` | `emptyDir` with `medium: Memory` and `sizeLimit: 10Mi` | `kubecoder-controller` | writable scratch for secret material handed to a subprocess as a file |
 
-A fifth volume is not the chart's: the pod runs under `serviceAccountName: kubecoder-controller`
+One more volume is not the chart's: the pod runs under `serviceAccountName: kubecoder-controller`
 and never sets `automountServiceAccountToken: false`, so the kubelet projects a `kube-api-access-*`
-volume into **all four** containers at `/var/run/secrets/kubernetes.io/serviceaccount`. That token
+volume into **every** container at `/var/run/secrets/kubernetes.io/serviceaccount`. That token
 is what the controller's Kubernetes client authenticates with
 ([imperative-client.md](../../controller/docs/kubernetes/imperative-client.md)), and it is reachable
-from the three containers that do not need it — the opposite of the env pod, where the automount is
+from the containers that do not need it — the opposite of the env pod, where the automount is
 off and no container holds a Kubernetes credential
 ([mounts.md](../../controller/docs/kubernetes/mounts.md), D136).
 
-What the share is and who else sees it is [shared-home.md](shared-home.md); mounting its PVC is also
-what anchors this pod to its node ([node-placement.md](node-placement.md)), and the tree inside it is
+What the share is and who else sees it is [shared-home.md](shared-home.md); what it means for the node
+this pod runs on is [node-placement.md](node-placement.md), and the tree inside it is
 [storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md).
 
-The chart renders `controllerConfig` verbatim into the `config` ConfigMap, and its checksum into the
-pod template's annotations. The controller reads the file once, at startup, so a changed value
-reaches it only in a new pod, and the annotation is what makes every change roll one. The fresh pod
-parses the whole config again against the image it runs
+The chart renders the controller's configuration file into that ConfigMap, and the file's checksum into
+the pod template's annotations. It is `controllerConfig` as it stands, with the references of the
+worker, vsix and Samba images filled in where they are left out, and `sshd.enabled` set. The controller
+reads the file once, at startup, so a changed value reaches it only in a new pod, and the annotation is
+what makes every change roll one. The fresh pod parses the whole config again against the image it runs
 ([config-model.md](../../controller/docs/config/config-model.md)).
 
-`run-kubecoder` exists for the one thing the controller cannot pass a subprocess in memory: the
+`/run/kubecoder` exists for the one thing the controller cannot pass a subprocess in memory: the
 step-ca provisioner password, written into a per-call dir for the length of one
 `step ssh certificate` call
 ([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)). `medium: Memory` keeps

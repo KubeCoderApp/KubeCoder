@@ -49,7 +49,7 @@ All nineteen slugs the controller raises, with the status each is raised at:
 | `namespace-not-whitelisted` | 403 | a create whose repo owner is not a whitelisted namespace |
 | `not-found` | 404 | unknown env id — on the env resource's two `read` routes narrowed to an id the share holds **no record** for, the present-but-unreadable case answering the `503` below; unknown session; an unknown project verb or component; a client name the credential store holds no record for; an enrollment request that is no longer pending; an unknown timer, and on the env-scoped timer routes an env with no record or a timer of another project; nothing at an env file path |
 | `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — a repo cleanup that could not remove every copy; a chart-provisioned client name offered to mint, revoke or enrollment; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it ([client-credentials.md](client-credentials.md)); a full pending-enrollment set; a timer create, delete or run now while the timer store's file is present and unreadable ([store.md](../timers/store.md)); a timer run now while its run is in flight; on the [env file routes](../surfaces/env-files.md), an env whose present manifest is invalid, a path the pod changed during the call or one past 40 links, an expected hash that does not match, a write that would create an uncloned repo's checkout, and a write or delete while a bring-up or teardown is outstanding or the env is deleting |
-| `admission-blocked` | 409 | the target node already holds `maxEnvironments` (plus `timers.overflowSlots` for a scheduled timer run's start) — carrying `node`, `runningEnvironments`, `maxEnvironments`, `overflowEnvironments`, `overflowSlots` and `exemptEnvironments` extensions — or it carries no cap entry at all, which is refused too (D140) and carries `node` alone |
+| `admission-blocked` | 409 | the target node already holds `maxEnvironments` (plus `timers.overflowSlots` for a scheduled timer run's start) — carrying `node`, `runningEnvironments`, `maxEnvironments`, `overflowEnvironments`, `overflowSlots` and `exemptEnvironments` extensions — or it has no cap at all, neither an entry of its own nor a default, which is refused too (D140) and carries `node` alone |
 | `not-a-file` | 409 | an env file read or write of something that is not a regular file, or a delete of a directory |
 | `not-a-directory` | 409 | an env file listing of something that is not a directory, or a write that needs a directory where something else stands |
 | `name-conflict` | 409 | a rename or a named create whose casefolded display name matches another environment's |
@@ -92,7 +92,7 @@ becomes `session-busy`, not the controller's own env-not-running `conflict`, so 
 worker-origin errors separately rather than behind one shared helper: the gate's own not-running
 refusal is a 409 too, so only the slug tells an ① driver "this env has no tunnel to start" from
 "start the env first". And an unreadable catalog Secret is `503`, not `422`: it
-is an upstream dependency failure — ESO has not materialised it, or the read failed — so a `422`
+is an upstream dependency failure — nobody has made it, or the read failed — so a `422`
 would keep pointing at a request that is fine. It is fleet-wide by construction, hitting every
 running env's next restart, which is why it names the catalog rather than riding the manifest
 mapping.

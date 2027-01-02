@@ -169,8 +169,9 @@ exempt. You stay in the flow, with **Yes, create** still there: free a slot and 
 **« Back** to pick a different repository.
 
 A create is refused the same way when the node has no environment limit configured at all. Freeing a
-slot will not clear that one: the refusal names the node and the
-[`nodes` entry](../reference/controller-yaml.md#nodes) that has to be added, and the fix is a
+slot will not clear that one: the refusal names the node and the two settings that would give it a
+limit, its own [`nodes` entry](../reference/controller-yaml.md#nodes) or
+[`defaultMaxEnvironments`](../reference/controller-yaml.md#defaultmaxenvironments), and the fix is a
 deployment change rather than anything you can do from the chat.
 
 ## The environment list and the card

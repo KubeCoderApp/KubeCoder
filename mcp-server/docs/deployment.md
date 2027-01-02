@@ -35,18 +35,16 @@ alongside the other deployables.
 
 ## In the cluster
 
-The chart is the deploy repository's, and the adapter's part of it is `mcp-deployment.yaml`,
-`mcp-service.yaml` and `mcp-public-service.yaml`. Its adapter-specific shape:
+The adapter's part of the chart is `mcp-deployment.yaml` and its two Services in `services.yaml`. Its
+adapter-specific shape:
 
-- **A Deployment, an intranet Service, and optionally a second one that is internet-reachable.**
-  `kubecoder-mcp` is the ClusterIP the in-cluster consumer dials, and it stays unannotated whatever
-  a stage configures. A stage that sets `service.mcpPublic.serverName` gets `kubecoder-mcp-public`
-  beside it — the same pod, port 80 onto the container's 8080, carrying the annotations that tell
-  the deployment's edge to serve it under that name to the internet, and optionally the one its DNS
-  controller reads. It has to be a second Service rather than annotations on the first, because
-  being public is one flag per Service; and none of those annotations is path-scoped, so the
-  hostname fronts everything the adapter serves. Exposure is not the boundary either way — the
-  [north gate](authorization.md) is.
+- **A Deployment, a Service for the cluster's inside, and a second one for the network.**
+  `kubecoder-mcp` is the ClusterIP that an in-cluster consumer dials, on 8080, and nothing annotates it.
+  `kubecoder-mcp-external` is the same pod on port 80, an address of its own from the load balancer by
+  default, and carries `service.mcp.annotations`, which a deployment's DNS and its edge read. It is a
+  second Service so that those annotations publish nothing of the first. None of them is path-scoped as
+  a rule, so a hostname fronts everything the adapter serves. Exposure is not the boundary either way —
+  the [north gate](authorization.md) is.
 - **RollingUpdate, unlike the controller and the bot.** Those two roll under `Recreate` because they
   are single writers (D141): two controllers would race the same pods, and Telegram grants one
   `getUpdates` lock per bot token. The adapter serves inbound only and holds no exclusive lock, so a

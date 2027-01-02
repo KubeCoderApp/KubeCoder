@@ -23,7 +23,7 @@ That constant-ness is the property, not an implementation detail. The floor is t
 configuration falls into, so anything it read from that configuration could break it in exactly the
 case it exists for — and "could recovery also mount X" is a decision to re-take, never a gap to
 fill. The empty catalog set is the sharpest instance: the per-file kubeconfig volumes are plain
-non-`optional` Secret volumes selecting keys out of the ESO catalog
+non-`optional` Secret volumes selecting keys out of the catalog Secret
 ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)), and an unreadable catalog is
 itself one of the faults that routes an env here, so a floor that projected them would be created
 and then held in `ContainerCreating` forever by the kubelet's failed mount. `_kubeconfig_projections`

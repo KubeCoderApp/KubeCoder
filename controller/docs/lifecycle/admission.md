@@ -7,10 +7,12 @@ consult the gate are [operations.md](operations.md).
 
 ## The cap is a per-node environment count (D066)
 
-The cap lives in the controller config as a `nodes` map (`{node-1: {maxEnvironments: N}}`). On
-create / start / reset the gate resolves the **target node** — the node whose labels satisfy every
-configured env-placement affinity, read off node metadata rather than named in the request — counts
-the environments occupying a slot there, and refuses once that count has reached `maxEnvironments`.
+The cap lives in the controller config as a `nodes` map (`{node-1: {maxEnvironments: N}}`), beside an
+optional `defaultMaxEnvironments` for every node without an entry there
+([below](#a-node-nobody-named-takes-the-default-cap-d319)). On this page `maxEnvironments` is a node's
+cap, whichever of the two it comes from. On create / start / reset the gate resolves the **target
+node** ([below](#the-target-node)), counts the environments occupying a slot there, and refuses once
+that count has reached `maxEnvironments`.
 
 - **start** excludes the env's own slot, so an env that already counts cannot block its own resume.
 - **reset** applies the gate, because it ends in a running pod. A `stopped` env holds no slot —
@@ -94,7 +96,7 @@ the slot count whatever its status or pod, and `check_admission(env=…)` return
 comparison when the admitted `env` is exempt. So its start, restart and reset are never refused at
 the cap — nor are the boot upgrade roll's and the stuck-env pass's restarts of it, which reach the
 gate through `start()`. The exemption skips the **count** only: the no-cap check runs first, so on a
-node with no `nodes` entry an exempt env is refused like any other (D140, below) — a configuration
+node with no cap at all an exempt env is refused like any other (D140, below) — a configuration
 fault, not a full node.
 
 **The repository's own word, read off its checkout.** The flag the gate reads is
@@ -126,24 +128,45 @@ hold a waiting run back
 `/capacity`'s `committedMemory` (below): the exemption is applied on top of `_on_the_node` for the
 slot count alone.
 
+## The target node
+
+Under a placement with labels, the target is the node whose labels satisfy every pair of
+`placement.nodeAffinity`, read off live node metadata rather than named in the request. Under a
+placement without labels it is the controller's own node, `settings.node_name`, and no node is
+listed: the one the composer then binds the pod to
+([node-placement.md](../../../docs/platform/node-placement.md#without-labels-the-controllers-own-node-d318)).
+
+Each way has one hard failure, and both are `500 internal`: **no** node matches the labels ("no node
+matches the configured env placement"), or the controller was not told its node ("controller node
+name is not configured"). Either is a fault of the deployment rather than anything about the request,
+and it fails create, start, restart and reset alike, ahead of the cap comparison.
+
+## A node nobody named takes the default cap (D319)
+
+The `nodes` map is keyed by a **hand-typed node name**, which a chart for anyone's cluster cannot
+know. `defaultMaxEnvironments` is for that: `_cap_on` reads the node's own entry first, one of `0`
+included, and the default for a node without one. It is unset by default, so a deployment that names
+its nodes goes on refusing one it did not name.
+
 ## The gate fails closed on an uncapped node (D140)
 
-The `nodes` map is keyed by a **hand-typed node name**, while the target node is resolved
-dynamically off node metadata — so the two can disagree. A node-key typo, a node rename, or a second
-node picking up the placement labels all produce a lookup miss. That miss is **refused**, with the
-same `409 admission-blocked` the at-cap path raises: the title names the uncapped node, and the
-detail names the `controllerConfig.nodes.<node>.maxEnvironments` entry to add and says to redeploy.
-The refusal carries the `node` extension **alone** — there is no cap to report — so a consumer that
-wants to name the numbers has nothing to read and falls back to the title and detail, which is why
-the detail is written to carry the whole meaning.
+The name in the map and the target node, which is resolved at run time, can disagree. A node-key
+typo, a node rename, or a second node picking up the placement labels all produce a lookup miss. With
+no `defaultMaxEnvironments` to fall back on, that miss is **refused**, with the same
+`409 admission-blocked` the at-cap path raises: the title names the uncapped node, and the detail
+names the two keys that would cap it, `controllerConfig.nodes.<node>.maxEnvironments` and
+`controllerConfig.defaultMaxEnvironments`, and says to redeploy. The refusal carries the `node`
+extension **alone** — there is no cap to report — so a consumer that wants to name the numbers has
+nothing to read and falls back to the title and detail, which is why the detail is written to carry
+the whole meaning.
 
 Failing closed follows from the count being the only governor: admitting on a miss would disable it
 silently while still reading as protection. It surfaces the misconfiguration
-at the first create — the operator adds the entry — rather than admitting unbounded environments,
+at the first create — the operator adds a cap — rather than admitting unbounded environments,
 which carry no memory request to stop them either. This is the fail-loud posture the config already
 takes for a missing `resources.limits.memory` (`assert_memory_limits` refuses startup); the gate
 does it at the decision point rather than at startup, so it needs no cluster query to validate the
-map against the live nodes. A node that *is* in the map is unaffected.
+map against the live nodes.
 
 ## A refusal is a synchronous 409 (D023)
 
@@ -156,11 +179,6 @@ node's own cap, whatever cap the refused start was held to — which is what let
 envs beside the count, rather than a bare conflict. The
 slug catalog is [architecture/errors.md](../architecture/errors.md).
 
-Resolving the target node is a live node list, and it has one hard failure: when **no** node matches
-the configured placement affinity, `target_node` raises `500 internal` — "no node matches the
-configured env placement". That is a placement misconfiguration rather than anything about the
-request, and it fails create, start and reset alike, ahead of the cap comparison.
-
 ## `/capacity` reports measured memory beside the gate's own pair (D190)
 
 `GET /capacity` answers "how full is the node". Its **memory** figures gate nothing — the count cap
@@ -170,10 +188,10 @@ name the same numbers. Four kinds of figure:
 - **The admission figures are the gate's own.** `runningEnvironments`, `overflowEnvironments` and
   `exemptEnvironments` are `_slot_counts_on` over the view's node — the same call the gate refuses
   on, never `len(environments)`, which counts pod-less rows too — and `maxEnvironments` is that
-  node's `nodes` entry, **null** when it carries none. Null is *no entry*, the state the gate
-  refuses closed on (D140), never an unlimited node; the count still answers. `overflowSlots` is
-  `timers.overflowSlots`. The wire names are the ones the at-cap refusal's extensions carry, so
-  nothing was coined for the view.
+  node's cap off the same `_cap_on`, **null** when it has neither an entry nor a default. Null is the
+  state the gate refuses closed on (D140), never an unlimited node; the count still answers.
+  `overflowSlots` is `timers.overflowSlots`. The wire names are the ones the at-cap refusal's
+  extensions carry, so nothing was coined for the view.
 - **Usage is measured**, from the aggregated `metrics.k8s.io` API. The header `usedMemory` is the
   **whole node's** usage (`NodeMetrics`) — everything on the node, system pods and the controller
   included — so it is *expected* to exceed the sum of the env rows. Each env row's `usedMemory` is
@@ -185,12 +203,12 @@ name the same numbers. Four kinds of figure:
   — nothing clamps, floors or warns.
 - **`allocatableMemory`** still comes off the node object, unchanged.
 
-**The figures are counted on the controller's own node** — `settings.node_name`, off the Downward
-API — while the gate resolves *its* node from live node metadata. They are the same node by
-configuration rather than by a shared lookup: the controller's storage anchor and the env-placement
-labels both name the node holding the share
-([node-placement.md](../../../docs/platform/node-placement.md)). So the view states the figures the
-gate would compute, and `CapacityView.node` needs no second resolution of its own.
+**The figures are counted on the controller's own node**, `settings.node_name`, off the Downward API.
+Under a placement without labels that is the gate's node too. Under labels the gate resolves *its*
+node from live node metadata, and the two are the same by configuration rather than by a shared
+lookup: the controller's storage anchor and the env-placement labels both name the node holding the
+share ([node-placement.md](../../../docs/platform/node-placement.md)). So the view states the figures
+the gate would compute, and `CapacityView.node` needs no second resolution of its own.
 
 Committed is read per env row and totalled separately, and the **header total** applies the same
 `_on_the_node` predicate the gate's count does, without the exemption: a capacity-exempt env holds

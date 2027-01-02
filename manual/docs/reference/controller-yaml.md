@@ -25,21 +25,28 @@ from](#where-the-file-comes-from).
 
 ## Where the file comes from
 
-The chart holds the whole file as one values block, `controllerConfig`, and renders it **verbatim**
-into a ConfigMap named `kubecoder-controller-config`, under the key `controller.yaml`. The template
-is a single line — `{{ .Values.controllerConfig | toYaml | indent 4 }}` — so nothing is
-transformed, defaulted or reordered on the way through: what you write under `controllerConfig` in
-the chart's values *is* the file the controller reads.
+KubeCoder's own chart is in the public repository
+[KubeCoderApp/HelmCharts](https://github.com/KubeCoderApp/HelmCharts), which also has the steps to
+install it. The chart holds the whole file as one values block, `controllerConfig`, and renders it into
+a ConfigMap named `kubecoder-controller-config`, under the key `controller.yaml`. What you write under
+`controllerConfig` in the chart's values *is* the file the controller reads. The chart fills in two
+things: the references of KubeCoder's own images, [`images.worker`, `images.vsix`](#images) and the one
+of [`samba`](#samba), where you leave them out, and [`sshd.enabled`](#sshd), which is always `true`.
 
 The controller pod mounts that ConfigMap read-only and reads the file from
 `/etc/kubecoder/controller.yaml`. (The path is overridable with the `KUBECODER_CONFIG` environment
 variable, which the chart sets to that same value.)
 
-Two consequences:
+Four consequences:
 
-- **The chart's own `values.yaml` is the whole story** for a deployment that does not override
-  `controllerConfig` in a per-stage values file. There is no second place the catalog is assembled
-  from, and no merge to reason about.
+- **The chart's `values.yaml` holds a default for almost every key**, and your own values go on top of
+  it. Helm merges maps and replaces lists, so a list of yours has to be whole.
+- **Some keys you have to supply**, and the chart refuses to install without them, naming each: the
+  [`whitelist`](#whitelist), [`sshd.authorizedKeys`](#sshd), the image of every [profile](#profiles) and
+  [`images.localHome`](#images).
+- **Some keys the chart doesn't let you leave out**, although the controller would: every environment has
+  SSH and the Samba share, and every repository may ask for the image builder. So it refuses an empty
+  [`samba`](#samba) or [`kaniko`](#kaniko) block and an `sshd.enabled: false`.
 - **The chart and the controller image are a coupled pair.** The file is parsed strictly (below), so
   a chart that still renders a key the controller has dropped — or omits one it now requires — stops
   the controller from starting. Deploy them together.
@@ -171,6 +178,7 @@ start — logging the problem and exiting — when:
   refused;
 - the [`timers`](#timers) block's `runTimeoutMinutes` is not a whole number above zero, or its
   `overflowSlots` or `queueMinutes` is not a whole number of zero or more;
+- [`defaultMaxEnvironments`](#defaultmaxenvironments) is not a whole number of zero or more;
 - [`sshd`](#sshd) carries a `stepCa` block without both halves of the signing call in the
   controller's environment — the provisioner password, and a `KUBECODER_STEP_CA_ROOT` naming a CA
   root certificate the controller can read. Missing either one would leave every environment
@@ -345,7 +353,7 @@ whitelist:
   - { namespace: jdoe, kind: user }
   - { namespace: acme, kind: org }
 
-# Where environment pods are allowed to land.
+# Where environment pods are allowed to land. Without labels: the node the controller runs on.
 placement:
   nodeAffinity:
     - { key: example.com/storage, value: tank }
@@ -366,7 +374,7 @@ exposure:
 
 storage:
   zfsMountPath: /zfs                  # where the controller mounts the share
-  zfsHostPath: /tank/kubecoder        # REQUIRED — the same dataset's path on the node
+  zfsHostPath: /tank/kubecoder        # REQUIRED — the same directory's path on the node
   homeUser: ubuntu                    # default ubuntu
   homeUid: 1000                       # default 1000
 
@@ -416,6 +424,10 @@ kaniko:
 nodes:
   node-1:
     maxEnvironments: 5
+
+# OPTIONAL. The same limit for every node without an entry above. Unset = such a node refuses
+# every environment.
+defaultMaxEnvironments: 5
 
 # What the controller writes into a repository that has no .kubecoder/config.yaml.
 defaultManifest:
@@ -675,9 +687,8 @@ visible from the dev container, and [`kc catalog`](cli/kc-catalog.md) never show
 
 Four things to know before writing one:
 
-- **The key must be in the secret catalog** — it is not defined here. Adding a key there is an
-  External Secrets Operator action, described under [what this file
-  defines](#what-this-file-defines-and-what-selects-it).
+- **The key must be in the secret catalog** — it is not defined here. How a key gets there is under
+  [what this file defines](#what-this-file-defines-and-what-selects-it).
 - **A key the catalog does not hold refuses every environment that selects the service.** Not just
   the variable, and not just the sidecar: the repository's next restart is refused, and its next
   create, start or reset comes up in [recovery mode](../behavior/recovery-mode.md) with a message
@@ -875,12 +886,15 @@ placement:
 - **`nodeAffinity`** — a list of `{key, value}` pairs, stamped onto every environment pod as a
   *required* node affinity: a node must carry **all** of them. The same list is how the controller
   works out which node a new environment would land on, and therefore which node's
-  [cap](#nodes) applies.
+  [cap](#nodes) applies. **Empty, environments run on the node the controller runs on**, which needs no
+  label. That is all a single node needs. On a cluster of several, label the node that has the
+  [storage](#storage) and name the label here; the controller has to run there as well, and KubeCoder's
+  own chart sees to that.
 - **`tolerations`** — a list of `{key, operator, value, effect}` records, stamped onto every
   environment pod. `operator` defaults to `Equal` and `effect` to `NoSchedule`; `value` may be
   omitted. Without a matching toleration here, a tainted node rejects every environment pod.
 
-Both default to empty.
+Both default to empty. Tolerations are stamped with or without labels.
 
 ### `exposure`
 
@@ -938,18 +952,19 @@ map is no longer written, but it also is not removed from Services that already 
 
 ### `storage`
 
-Where environment storage lives. Two paths for one dataset — the controller reaches it through a
-mount, environment pods reach it directly on the node. The block is **required**, because
-`zfsHostPath` inside it has no default.
+Where environment storage lives. Two paths for one directory — the controller reaches it through a
+mount, environment pods reach it directly on the node. Any directory on a local disk will do; ZFS is
+only where the keys' names come from. The block is **required**, because `zfsHostPath` inside it has no
+default of its own. KubeCoder's chart sets it to `/srv/kubecoder`.
 
 | Key | Meaning |
 | --- | --- |
-| `zfsMountPath` | where the controller mounts the shared dataset. Default `/zfs` |
-| `zfsHostPath` | the same dataset's path **on the node**, which environment pods mount subdirectories of. **Required** |
+| `zfsMountPath` | where the controller mounts that directory. Default `/zfs` |
+| `zfsHostPath` | the same directory's path **on the node**, which environment pods mount subdirectories of. **Required** |
 | `homeUser` | the user name whose home every environment shares. Default `ubuntu` |
 | `homeUid` | that user's uid, which owns the shared home and is the pods' run-as user. Default `1000` |
 
-The shared home is a single directory under this dataset, mounted into every environment at
+The shared home is a single directory in there, mounted into every environment at
 `/home/<homeUser>`. It holds the things that are genuinely shared across environments — the Claude
 credential, shell history, dotfiles — while each environment's own persistent directories (the
 [home overlays](#toolchains) and each service's [data folder](#services)) live in that
@@ -1133,7 +1148,7 @@ nodes:
   still is, because the key is read from a checkout a create has not made yet. Exempt environments
   have no limit of their own, so size `maxEnvironments` for the rest. The refusal and the capacity
   views name them beside the count: *5/5, +2 exempt*, or *9/8, 1 on a timer overflow slot, +2
-  exempt*. A node with no entry here refuses them like any other.
+  exempt*. A node with no limit at all refuses them like any other.
 - **A deploy's restarts are admitted the same way**, and so are those for [a changed
   secret](#when-a-secrets-value-changes). The roll a deploy fires ([when an edit takes
   effect](#when-an-edit-takes-effect)) works through the node's environments one after another, and
@@ -1143,11 +1158,22 @@ nodes:
   using is still holding a pod there. A refused environment is left down and in `error`, saying so
   on its card; and because the pod it just gave up takes a moment to go away, the environments
   behind it in the same pass are normally refused with it. Free up room, then Start them again.
-- A node with **no entry here refuses everything** — creating, starting or resetting an environment
-  there is turned away with a message naming the node and the `nodes.<node>.maxEnvironments` entry
-  to add. The gate fails closed on purpose: it is the only capacity governor, so admitting on a
-  missing entry would silently switch it off. Add an entry for every node you run environments on,
-  and mind that the key is the node's name — a typo or a node rename reads as "no entry".
+- A node with **no entry here** takes [`defaultMaxEnvironments`](#defaultmaxenvironments). **Where that
+  isn't set either, it refuses everything** — creating, starting or resetting an environment there is
+  turned away with a message naming the node and the two keys that would give it a limit. The gate fails
+  closed on purpose: it is the only capacity governor, so admitting on a missing limit would silently
+  switch it off. Mind that the key is the node's name — a typo or a node rename reads as "no entry".
+
+### `defaultMaxEnvironments`
+
+**Optional**, a whole number of zero or more. The limit of every node without an entry of its own in
+[`nodes`](#nodes), which says what the limit counts.
+
+- It is for a deployment that doesn't name its nodes. KubeCoder's own chart sets it to `5` and leaves
+  `nodes` empty, so that it installs on a machine of any name.
+- A node's own entry goes before it, whether that is higher or lower, and also where it is `0`.
+- **Unset, a node without an entry refuses every environment.** A deployment that names its nodes can
+  leave this out, so that a mistyped name shows up as a refusal.
 
 ### `defaultManifest`
 
@@ -1449,8 +1475,10 @@ delivering deploy itself performs ([when an edit takes effect](#when-an-edit-tak
 comes back on the recovery floor rather than the shape it had. It stays up and reachable, and the repository's file is what has to change.
 
 The admissible secret names are the **keys of the secret-catalog Secret itself** (`kubecoder-secret-catalog`,
-overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment variable), which External
-Secrets Operator materialises from the deployment's own ExternalSecret declaration. The controller
+overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment variable, which KubeCoder's
+own chart sets from its value `secrets.catalog`). KubeCoder only reads it: you make it, with `kubectl`
+or with whatever writes the Secrets of your cluster. Any repository may ask for any of its keys, so put
+none of KubeCoder's own secrets in it. The controller
 reads that Secret's key set each time it composes an environment, so a key added to the catalog is
 usable the next time an environment's pod is built, with no edit to this file and no controller
 restart. A value it reads only to make a checksum, by which it tells [whether a running environment's
@@ -1468,7 +1496,7 @@ secret has changed](#when-a-secrets-value-changes). Three consequences of readin
   on that environment's grants and on what its repository declares itself, so a catalog checked only
   against what today's environments happen to use would leave a gap unreported until something —
   a repository's edit, or a `grant.default` changed in this file — first needed the missing key.
-  They are what the **deployment** needs from ESO, not a per-environment requirement, and the
+  They are what the **deployment** needs of its catalog, not a per-environment requirement, and the
   reported problem names the catalog, not anyone's `.kubecoder/config.yaml`.
 - **The GitHub token is not in that set.** The catalog key behind a repository's
   [`capabilities.github: rw`](config-yaml.md#capabilitiesgithub) is required only of an environment

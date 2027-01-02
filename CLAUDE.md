@@ -32,11 +32,17 @@ docs** (handovers, scratch plans) live in `../KubeCoderSpecs/handovers/`, never 
 two wire contracts are **this** repo's — `docs/api/*.md`, indexed from `docs/index.md` — so a
 contract edit lands on the same phase branch as the code it binds.
 
-The **deploy repo** is the sibling `../KubeCoderDeploy`: the chart, each stage's configuration, and
-the pages about KubeCoder as the operator runs it, in its `docs/`, from `docs/index.md`. They
-hold what tells dev and prd apart, how a change reaches each of them and what goes wrong there, the
-order for a new `controllerConfig` key, the live checks on a running instance, and making the
-cluster identities again. **A phase that lands outside this repo follows its
+**KubeCoder's own chart**, which anyone else installs it from, is in the sibling `../HelmCharts`
+(`KubeCoderApp/HelmCharts`), with the install steps. **That repository is public, and what is pushed
+there can't be taken back:** nothing in it, a commit message included, holds a secret or names the
+homelab or a private repository. Each push of it is scanned first
+([`docs/operations/slice-test-plan.md`](docs/operations/slice-test-plan.md)).
+
+The **deploy repo** is the sibling `../KubeCoderDeploy`: the chart that dev and prd run, each stage's
+configuration, and the pages about KubeCoder as the operator runs it, in its `docs/`, from
+`docs/index.md`. They hold what tells dev and prd apart, how a change reaches each of them and what
+goes wrong there, the order for a new `controllerConfig` key, the live checks on a running instance,
+and making the cluster identities again. **A phase that lands outside this repo follows its
 `docs/conventions/cross-repo-tasks.md`.** The pages in this repo's own `docs/` are about the product
 alone.
 
@@ -112,7 +118,8 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
 - **No database.** Env state lives in Kubernetes objects labelled `homelab.local/env-id` (plus
   `app.kubernetes.io/managed-by=kubecoder`); the controller reconciles from the cluster, the bot
   and the MCP adapter from the controller.
-- **Secrets are ESO-backed** (External Secrets Operator). Never hand-roll Secrets.
+- **KubeCoder reads its Secrets by name, and its chart makes none.** The operator's deployment gets
+  them from OpenBao through External Secrets, so there never hand-roll one.
 - **The controller REST API is the boundary** (D043). The **worker daemon** originates nothing —
   it never dials the controller; the controller pulls. What calls northward is a **principal**, not
   a binary: in-pod clients scoped to their own env (`kc`, the VS Code extension; D101) and, in a

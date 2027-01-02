@@ -34,8 +34,8 @@ its own loud event, awaiting a manual Start. A capacity-exempt env is the one th
 it holds no slot, so the pass restarts it wherever in the walk it falls
 ([admission.md](admission.md#a-capacity-exempt-env-holds-no-slot-d290)). A cap lowered below the
 node's env count therefore takes the whole pass, not the `running − limit` envs a per-env accounting
-would suggest. A deploy that *drops* the node's cap entry rather than lowering it refuses the same
-way (D140), for every env the pass tries to restart.
+would suggest. A deploy that leaves the node with no cap at all rather than a lower one refuses the
+same way (D140), for every env the pass tries to restart.
 
 A node the pass would otherwise fit through can refuse too: an env the roll never touches — an
 `error` env with a Failed corpse, a `stopping` env whose pod is still terminating — holds a slot the

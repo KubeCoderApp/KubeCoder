@@ -7,7 +7,7 @@ Keycloak, and the settings the connector at the other end needs.
 
 It is done once, by whoever deployed KubeCoder, in three places: the authorization server's admin
 console, the chart's values, and the client that will connect. The adapter needs a public hostname
-before any of it applies — without one it is reachable inside the cluster only.
+before any of it applies, since the connector calls it from Anthropic's servers.
 
 ## What the two ends have to agree on
 

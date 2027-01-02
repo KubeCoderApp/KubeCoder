@@ -1,97 +1,80 @@
 # Secrets
 
-KubeCoder never hand-rolls a Kubernetes Secret. Every secret is materialised by the **External
-Secrets Operator** from OpenBao into a namespace Secret, and reaches a pod **by reference** — the pod
-spec names the Secret and the key, and the kubelet resolves it (D031). No value is copied into a pod
-spec, and of a secret an environment holds the controller keeps only a checksum
+KubeCoder reads its Kubernetes Secrets **by name** and gets them from whoever deploys it. A secret
+reaches a pod **by reference** — the pod spec names the Secret and the key, and the kubelet resolves it
+(D031). No value is copied into a pod spec, and of a secret an environment holds the controller keeps
+only a checksum
 ([below](#a-changed-value-reaches-a-running-environment-at-the-controllers-next-start-d312)).
 
-The rule for adding one: **put it in the ESO catalog, then name it** — in the repo manifest's
+The rule for adding one: **put it in the catalog Secret, then name it** — in the repo manifest's
 `secrets:`, as a dev-container variable, or its `secretFiles:`, as a file on the dev container and
 every tool sidecar
 ([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md#secret-files-d279)),
 or in a `controllerConfig.services` entry's `secrets:`, for that service's sidecar
-([catalogs.md](../../controller/docs/config/catalogs.md)). Never create a Secret
-directly, never bake one into an image or a config file. There is no controller-side list to update
-alongside it and no redeploy — the key becomes admissible as soon as ESO has materialised it. (The
-chart-side declaration is itself a chart edit, so that half does take a deploy; the *key* still does
-not.)
+([catalogs.md](../../controller/docs/config/catalogs.md)). Never bake one into an image or a config
+file. There is no controller-side list to update alongside it and no redeploy — the key becomes
+admissible as soon as the Secret holds it.
 
-## The wiring
+## What makes the Secrets is the deployment's
 
-The chart renders one ExternalSecret per entry of its `externalSecrets.secrets`. That map defaults
-to `{}` and a stage renders with exactly **one** stage file, so every leaf must be declared in each
-stage's own — an undeclared leaf renders no ExternalSecret at all. All of them resolve through one
-ClusterSecretStore on a 1h refresh. `targetName`s are namespace-local and identical across stages;
-isolation is by namespace.
+The chart makes none of them and ships no template for one. It has a **name** for each, which a
+deployment may change: the map `secrets` in its values, and `controllerConfig.samba.credentialSecret`.
+What fills a Secret of that name is no concern of KubeCoder's. The install page makes each with
+`kubectl`, and a deployment with a secret store has an operator such as External Secrets write them. A
+pod whose Secret isn't there does not start, and its events name the Secret.
 
-Two shapes of entry:
+Two shapes of Secret:
 
-- **The catalog** — one OpenBao leaf per stage, extracted **whole**, with no per-property `data:`
-  list, into the Secret `kubecoder-secret-catalog`. This is the bounded key-set the controller
-  admits and projects into env pods.
-- **The control plane's own secrets** — one leaf, one named property, one Secret each:
-  `bot-token`, `client-token-bot`, `client-token-mcp`, `mcp-auth-token`,
-  `github-token` (the controller's clone token, projected onto the controller Deployment as
-  `KUBECODER_GITHUB_TOKEN`), `step-ca-provisioner-password` (the password of KubeCoder's own
-  provisioner on the step-ca that signs its host certificates, projected onto the same Deployment as
-  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD`), and `samba-users` (the login of the `/work` share). The
-  step-ca one is only half of what a configured `sshd.stepCa` needs: the CA root certificate the
-  controller reads beside it is a chart-shipped ConfigMap rather than a leaf
+- **The catalog**, `kubecoder-secret-catalog` by default: the bounded key-set the controller admits and
+  projects into env pods. **No secret of the control plane may stand in it**, since each of its keys is
+  a name that any repository's own file may ask for. It has to exist even where no repository asks for
+  anything ([below](#who-declares-a-key-decides-how-it-fails-d176)).
+- **The control plane's own**, one Secret each. They hold their value under the key `token`: the bot's
+  Telegram token, the two clients' credentials, the bearer of the MCP adapter, and the GitHub token the
+  controller clones with (`KUBECODER_GITHUB_TOKEN`). Two differ. The Samba share's password is under
+  `PASSWORD`, and that is the Secret's **only** key, since the sidecar gets the whole Secret as its
+  environment. The password of step-ca's provisioner is under `password`, and only a configured
+  `sshd.stepCa` reads it, as `KUBECODER_STEP_CA_PROVISIONER_PASSWORD`. The CA root certificate the
+  controller needs beside it is no secret: the chart takes it as plain text
   ([controller-pod-containers.md](../platform/controller-pod-containers.md#the-pods-volume-set)).
 
-A control-plane entry that also carries **`clientName: <name>`** is a surface-① client credential.
-The controller Deployment ranges over the same values map and renders a
-`KUBECODER_CLIENT_TOKEN_<NAME>` for each one, taking the Secret and the key from that entry — so a
-single declaration both creates the leaf and registers the client with the controller
-([auth.md](../../controller/docs/architecture/auth.md)). That is what makes revoking a
-chart-provisioned client one deletion in one stage's values file, reaching the leaf, its Secret and
-the controller's variable together and structurally unable to touch another client's. It is also why
-each client takes a leaf of its own rather than sharing one carrying two properties. Only the two
-control-plane clients are declared this way; every other named client's credential is **minted by
-the controller** and never reaches OpenBao at all
+**A surface-① client is registered by a variable**, `KUBECODER_CLIENT_TOKEN_<NAME>` on the controller's
+Deployment, which holds that client's credential
+([auth.md](../../controller/docs/architecture/auth.md)). The chart sets the bot's and the MCP adapter's,
+each from a Secret of its own that the client's Deployment reads too. So replacing one client's
+credential touches no other's. Every other named client's credential is **minted by the controller** and
+is in no Secret at all
 ([client-credentials.md](../../controller/docs/architecture/client-credentials.md)).
-
-The controller's references to those Secrets are the chart's only **`optional:`** ones. A declared
-entry whose OpenBao path is unseeded materialises no Secret, and the controller has to boot with that
-client simply unregistered rather than fall into `CreateContainerConfigError`. The client's own
-Deployment keeps a hard reference: a client without its credential is meant not to start.
-
-Because the catalog is extracted wholesale, **an OpenBao property name becomes the Secret key
-verbatim**. It must therefore be a valid Secret key — `[-._a-zA-Z0-9]+`, per the Kubernetes API. A
-property carrying a space, a slash or a colon is not merely skipped: it is a key the Secret cannot
-represent, so the failure is the whole catalog's, not that one entry's. Name catalog properties the
-way you would name the environment variable they feed and this never arises.
 
 **The catalog's contents are deliberately not enumerated** — not here, not in the chart. A second
 listing would have nothing left to be checked against, so it could only drift. To see what the
-catalog holds, read the leaf.
+catalog holds, read the Secret's keys.
 
-## The controller has no OpenBao identity
+## The controller has no identity at a secret store
 
-It does not read OpenBao at all; it references the ESO-materialised Secret. Composition reads that
-Secret's **key set and nothing else**, live, one cluster read per composition with no cache — the
-admissible names *are* those keys, which is why a manifest can name a key the moment ESO materialises
-it, and why caching would make the delay between an ESO update and admission unpredictable.
+It reads Kubernetes Secrets and nothing behind them. Composition reads the catalog's **key set and
+nothing else**, live, one cluster read per composition with no cache — the admissible names *are* those
+keys, which is why a manifest can name a key the moment the Secret holds it, and why caching would make
+the delay between an update of the Secret and admission unpredictable.
 
-So seeding, rotating and adding **OpenBao** entries are operator/ESO actions, never controller
-actions. What the controller generates itself never goes near this plane: the per-env tokens and
-checksum key in the one Secret it creates per environment
+So adding, seeding and rotating entries is the operator's, never the controller's. What the controller
+generates itself never goes near this plane: the per-env tokens and checksum key in the one Secret it
+creates per environment
 ([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md)), and the
-minted surface-① client credentials, which live hashed on the ZFS share and in no Secret at all
+minted surface-① client credentials, which live hashed on the share and in no Secret at all
 ([client-credentials.md](../../controller/docs/architecture/client-credentials.md)).
 
 ## A changed value reaches a running environment at the controller's next start (D312)
 
-A variable, a kubeconfig and the samba credential reach a container only as it starts, so a rotation in
-OpenBao changes nothing in a pod that is up, also once ESO has synced it. The controller closes that
-gap when it starts: it restarts the running environments that hold a value which has changed, and
-leaves the others up. To tell, it reads the values each environment's pod references and compares
-checksums of them, the only use it makes of one
+A variable, a kubeconfig and the samba credential reach a container only as it starts, so a new value
+in a Secret changes nothing in a pod that is up. The controller closes that gap when it starts: it
+restarts the running environments that hold a value which has changed, and leaves the others up. To
+tell, it reads the values each environment's pod references and compares checksums of them, the only
+use it makes of one
 ([secret-checksums.md](../../controller/docs/kubernetes/secret-checksums.md)).
 
-So whoever rotates a secret that environments hold waits for the ESO sync, then restarts the
-controller:
+So whoever rotates a secret that environments hold restarts the controller once the Secret has the new
+value:
 
 ```bash
 kubectl -n <namespace> rollout restart deployment/kubecoder-controller
@@ -142,10 +125,6 @@ missing-key case, not the unreadable one. A restart answers `503 secret-catalog-
 and takes the refusal into
 [recovery mode](../../controller/docs/lifecycle/recovery-mode.md) instead, the floor pod it composes
 needing no catalog key at all.
-
-This **amends D031** rather than replacing it: ESO still materialises the catalog, the controller
-still projects by reference and still holds no OpenBao identity. What is new is that the declaration
-is singular and the admissible set is derived from it.
 
 ## GitHub tokens are classic PATs
 

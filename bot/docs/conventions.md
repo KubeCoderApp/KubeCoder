@@ -83,8 +83,8 @@ configured API base. A `request=` argument replaces the transport for tests
 
 ## Settings — all of it from the pod environment
 
-`load_settings` (`config.py`) reads seven variables and nothing else. The secret-backed ones are
-ESO-materialised env vars; they never appear in code or a config file.
+`load_settings` (`config.py`) reads seven variables and nothing else. The two tokens come from a
+Kubernetes Secret each; they never appear in code or a config file.
 
 | Variable                       | Purpose                                                        |
 | ------------------------------ | -------------------------------------------------------------- |

@@ -32,7 +32,7 @@ to `make_context`.
   of fakes, composed **identically to the production root** — including the single `on_change` hook
   in its real order (pod-alive observation, last-Ready watermark observation, departure detection,
   reconcile, notification subscription). It re-aligns the config's ZFS mount path to the metadata store's temp root so
-  storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
+  storage and metadata write to the same tree, and seeds the catalog Secret unless the caller
   supplied one. Every optional seam — `core_v1`, `metrics_v1`, `repo_items`, `git`,
   `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `stuck_env_clock`, `executor`,
   `fleet_hub`, `reclaim_client`, `enrollments`, `timer_clock`, `webhook_transport`, `usage_clock` —
@@ -126,7 +126,7 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   passes its pod through this one first; otherwise it never meets the client's spelling
   (`secret_key_ref`), which is the one production reads.
 - **`seed_secret_catalog(core, keys, *, name=)`** and **`fake_secret_catalog(...)`** stand up the
-  ESO-materialised catalog Secret, and their `keys` argument separates two failures that must never
+  catalog Secret, and their `keys` argument separates two failures that must never
   be confused: `keys=None` seeds no Secret, so the read 404s and the catalog is *unreadable*, while
   `keys=()` seeds a readable Secret with no keys, which fails the required-key check instead.
 

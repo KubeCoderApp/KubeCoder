@@ -35,7 +35,7 @@ is a literal there. It emits, in order:
   resolves, so the registration the policy render writes can never name a variable the pod lacks;
   the endpoint alone also reaches the policy-render init, which writes it into that registration
   ([fleet-admin.md](../../../docs/platform/fleet-admin.md));
-- `GH_TOKEN` by GitHub level, as a `secretKeyRef` into the ESO catalog Secret
+- `GH_TOKEN` by GitHub level, as a `secretKeyRef` into the catalog Secret
   ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)).
 
 That every name is a literal in one function is load-bearing. `kubecoder-contracts` defines the
@@ -66,8 +66,8 @@ the `secretKeyRef` entry last rather than a plain value.
 
 A catalog of allowlisted `env` names, symmetric with `manifest.secrets`, is rejected on principle
 rather than overlooked. A catalog exists to allowlist names against a **second store**:
-`secretCatalog` names what the controller admits while ESO's materialized leaf is what actually
-exists, and nothing cross-checks the two. An `env` block has no second store — it *is* the truth,
+a list of secret names would say what the controller admits while the Secret is what actually
+exists, and nothing would cross-check the two. An `env` block has no second store — it *is* the truth,
 written where it is declared — so an opt-in-by-name indirection would buy no safety and reintroduce
 exactly that drift.
 
@@ -83,7 +83,7 @@ baked into the pod spec, so a running pod cannot absorb one in place.
 Below the merged plain set and the deployment's own plain values
 ([below](#deployment-wide-plain-values-d280)), `_dev_env` appends the deployment's own catalog
 secrets: the top-level `controllerConfig.secrets` map, `ENV_VAR → catalog key` in a manifest
-`secrets`'s shape, each projected by the same `secretKeyRef` into the ESO catalog Secret
+`secrets`'s shape, each projected by the same `secretKeyRef` into the catalog Secret
 ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)) onto **every** env's dev container, with
 nothing in the repo. It is where a credential every environment needs lives — a CI token, an MCP
 server's bearer — instead of being repeated in every repo's manifest. The variables are all it

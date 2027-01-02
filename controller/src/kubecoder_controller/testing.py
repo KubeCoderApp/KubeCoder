@@ -203,7 +203,7 @@ PLACEMENT_NODE_LABELS = {"homelab.local/storage": "zpool5", "homelab.local/perfo
 # helm-render stamp, embedded space and all), since the id is opaque and compared verbatim.
 SAMPLE_DEPLOYMENT_ID = "2026-07-13 09:41:07Z"
 
-# The ESO-materialised catalog Secret's name — the production default of
+# The catalog Secret's name — the production default of
 # ``Settings.catalog_secret_name``.
 CATALOG_SECRET_NAME = "kubecoder-secret-catalog"
 
@@ -863,7 +863,7 @@ def seed_secret_catalog(
     *,
     name: str = CATALOG_SECRET_NAME,
 ) -> None:
-    """Seed the ESO-materialised catalog Secret into ``core``, in the shape
+    """Seed the catalog Secret into ``core``, in the shape
     ``create_namespaced_secret`` writes (a ``data`` map of base64 values).
 
     The VALUES are placeholders: composition reads the key set alone, and a test about the secret
@@ -1134,7 +1134,7 @@ def make_context(
     # The create_pod retry's inter-poll sleep is a no-op in tests (the get_pod polls themselves
     # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
     k8s = K8sClient(settings.namespace, core, metrics, sleep=lambda _seconds: None)
-    # A deployment whose ESO catalog has materialised — the normal state. A test that wants the
+    # A deployment whose catalog Secret is there — the normal state. A test that wants the
     # unreadable-catalog branch pops it back off ``core.secrets``. Seeded only when the caller has
     # not already provided one, so a test can seed a narrower key set through ``core_v1``.
     if settings.catalog_secret_name not in core.secrets:

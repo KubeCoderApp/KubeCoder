@@ -132,7 +132,7 @@ shared helper, so parity cannot drift between them:
   that land inside `.kube` ([home-and-overlays.md](home-and-overlays.md)). One helper builds it for
   both roles, so the tool's home equals the dev container's by construction — including the `~/.kube`
   file set, which a `cexec` sees byte-identical. The kubeconfig files are still projected by
-  reference from the ESO catalog, so a second read-only consumer changes nothing about the projection
+  reference from the catalog Secret, so a second read-only consumer changes nothing about the projection
   posture ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)).
 - **`/work` plus each shared repo's `/work/<path>` overmount, and `/run/kubecoder` read-only** — the
   same volumes the dev container mounts, so a shared checkout resolves in a tool prompt rather than

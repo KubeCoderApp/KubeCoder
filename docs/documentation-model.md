@@ -47,6 +47,11 @@ are identical everywhere; only the *content* differs. There is no rigid per-docu
   `manual/`, and on any relative link that leaves the repository: a reader who has only this one
   can't open it. Name such a file in code marks, as a path in the spec repository or the deploy
   repository.
+- **"The chart" is KubeCoder's own**, `charts/kubecoder` in the public repository
+  `KubeCoderApp/HelmCharts`, which anyone installs KubeCoder from (D320). A page here says of it what
+  another part of the design rests on. What a setting does is explained once, in the comments of that
+  chart's values files, and the install steps stand in its `install/README.md` alone. A deployment may
+  run a chart of its own, and what that one does differently is for the deploy repository's pages.
 - **Nothing in this repository names a deployment or a private repository** (D314). It has to read
   the same for whoever runs KubeCoder, and the rule takes in the manual, comments in code and the
   defaults that ship. A sample host is on `example.com`, and a sample owner, repository, node, pool

@@ -134,7 +134,7 @@ Three carry no application code and no workspace member:
   switches it on ([samba-work-share.md](../platform/samba-work-share.md)).
 
 The manual and the ingress ride *in* the controller's pod as sidecars, so both must be in the
-registry before the chart rolls, as must that pod's fourth container, tunnel-reclaim. The env-pod
+registry before the chart rolls, as must tunnel-reclaim where the deployment runs it. The env-pod
 dev image and the toolchain images are **not** built here: they are the image repository's.
 
 The **vscode-extension**'s image is packaged in two steps by two subprojects: CI runs

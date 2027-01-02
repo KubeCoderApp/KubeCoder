@@ -54,7 +54,7 @@ curated operator-facing text, so it renders verbatim — with three exceptions.
   slot)` for `overflowEnvironments`, `(5/5, +2 exempt)` for `exemptEnvironments`, `(10/8, 2 on timer
   overflow slots, +2 exempt)` for both; an extension the problem lacks adds no clause — and always
   appends `Stop or delete an env, then try again.` The gate's other refusal — a target node with no
-  cap entry at all — carries `node` alone
+  cap at all — carries `node` alone
   ([admission.md](../../../controller/docs/lifecycle/admission.md)), so it degrades to title plus
   detail, and the detail is what has to carry the meaning.
 - **`name-conflict`** appends `That name is already used by another environment — try a different

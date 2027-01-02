@@ -494,7 +494,7 @@ refresh token, so concurrent `claude` processes across pods can rotation-race th
 ([shared-home.md](../../../docs/platform/shared-home.md#what-sharing-one-home-means)). The engine
 introduces **no new credential path** — each turn reads the same shared file exactly as
 interactive/tmux sessions do — but it raises concurrency by fanning headless drivers across env
-sessions. There is **no code mitigation** (credential management is shared-home/ESO territory); the
+sessions. There is **no code mitigation** (credential management is the shared home's territory); the
 operational mitigation is to keep a single signed-in env for auth-dependent flows and avoid fanning
 headless drivers across many envs during a credential-sensitive window.
 

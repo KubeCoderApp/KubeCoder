@@ -184,7 +184,7 @@ the directory is not read at all, and the worker stays its sole writer.
 
 ## The north adapters reach everything through ① alone
 
-Neither adapter touches Kubernetes, OpenBao, or a worker. For the **bot**, surface ① is its whole
+Neither adapter touches Kubernetes or a worker. For the **bot**, surface ① is its whole
 world (D040) and operator authentication is a Telegram user-id allowlist
 ([controller-client.md](../../bot/docs/runtime/controller-client.md)). The **mcp-server** keeps the
 same discipline over ① alone (D151), holding a credential of its own that is as unrestricted as the

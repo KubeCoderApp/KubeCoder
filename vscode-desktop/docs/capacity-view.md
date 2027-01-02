@@ -66,9 +66,9 @@ hover in two cases:
 - **at the cap** — the admission gate refuses the next create or start until a slot frees up; only
   a scheduled timer run's start may still take an overflow slot above it, and a capacity-exempt
   environment's start is not held to the count;
-- **with no configured cap at all** — which is *not* an absent limit. A node carrying no entry in
-  the controller's node configuration has every create and start on it refused, so an uncapped
-  reading is a warning rather than a licence.
+- **with no configured cap at all** — which is *not* an absent limit. A node with neither an entry of
+  its own in the controller's configuration nor a default to fall back on has every create and start
+  on it refused, so an uncapped reading is a warning rather than a licence.
 
 The per-environment children are the running environments and those starting or stopping — a
 first start (`provisioning`) counts as starting; stopped, errored and deleting environments are not

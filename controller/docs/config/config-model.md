@@ -29,7 +29,8 @@ the `cloneHost` the clone is built on ([provisioning.md](../lifecycle/provisioni
 paths, the shared home's user and uid), `images`, the `digestRegistries` a bring-up resolves
 facility images on ([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)), the optional
 `samba` and `kaniko` blocks and the always-present `sshd` and `codeTunnel` ones; the per-node
-admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeconfigs`
+admission caps with the default for a node without one
+([admission.md](../lifecycle/admission.md)) and `defaultManifest`; the `kubeconfigs`
 this deployment projects under `~/.kube` (D085,
 [secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)); the deployment-wide `secrets`
 and `env` maps every env's dev container receives, catalog secrets and plain values (D275,
@@ -47,7 +48,7 @@ the
 a slot ([runs.md](../timers/runs.md)); and the projected
 `timezone`, which timers also read `cron` in ([store.md](../timers/store.md)). It
 does **not** carry the secret catalog — the admissible secret names are the key set of the live
-ESO-materialised catalog Secret, read per composition
+catalog Secret, read per composition
 ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)), so only that Secret's *name*
 is configured and it is an operational setting rather than a file key.
 
@@ -174,7 +175,7 @@ deployment's step-ca, without it sshd runs on a bare key and clients TOFU once p
 `stepCa` carries **no root PEM and no password**. Both reach the process from its pod
 environment instead: the root certificate as a *path* the deployment mounts and names
 (`KUBECODER_STEP_CA_ROOT`), so rotating the CA is a deployment change and no certificate is baked
-into the image, and the provisioner password ESO-backed, because a plain ConfigMap is no place for a
+into the image, and the provisioner password from a Secret, because a plain ConfigMap is no place for a
 secret ([settings.md](settings.md)). A configured block **requires both**, the root naming a file
 the controller can read — the startup guard below is where a block missing either is refused.
 

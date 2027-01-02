@@ -10,8 +10,8 @@ capacity view's memory usage. What those objects contain is
 
 ## Every per-env object is created here, not by the chart (D022)
 
-The chart deploys static infrastructure only — the controller Deployment, its RBAC, the storage
-anchor (D022). Everything an environment consists of is composed per request from that env's manifest
+The chart deploys static infrastructure only — KubeCoder's own Deployments with their Services, the
+controller's RBAC and the ConfigMaps they read (D022). Everything an environment consists of is composed per request from that env's manifest
 plus controller config and applied through this client, so no second reconciler sits between an
 operator action and the cluster: a `/stop` deletes the pod and nothing else, and the next `/start`
 re-applies the same ConfigMap, Secret and Service over the survivors.

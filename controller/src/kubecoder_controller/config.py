@@ -11,7 +11,7 @@ Two layers (controller/docs/config/config-model.md):
   ``codeTunnel``, ``defaultProfile`` …).
 - **Operational settings** (env vars) — the per-deployment, secret-backed bits: the
   surface ① client credentials (one ``KUBECODER_CLIENT_TOKEN_<NAME>`` per named client,
-  :func:`_load_client_registry`), the controller's read-only GitHub token (R5), the ESO catalog
+  :func:`_load_client_registry`), the controller's read-only GitHub token (R5), the catalog
   Secret name, the step-ca provisioner password the controller signs env SSH host keys
   with, the node the controller (and every env pod) runs on
   (downward API ``spec.nodeName``), and this controller's own deployment identity
@@ -86,8 +86,8 @@ CLIENT_TOKEN_ENV_PREFIX = "KUBECODER_CLIENT_TOKEN_"
 DEPLOYMENT_ID_ENV = "KUBECODER_DEPLOYMENT_ID"
 
 # The step-ca provisioner password the controller feeds `step` when it signs an env's SSH host key
-# (slice 170). ESO-backed and deliberately NOT a config key: it is a secret, and the config file is
-# a plain ConfigMap.
+# (slice 170). From a Secret and deliberately NOT a config key: the config file is a plain
+# ConfigMap.
 STEP_CA_PROVISIONER_PASSWORD_ENV = "KUBECODER_STEP_CA_PROVISIONER_PASSWORD"
 
 # The root certificate `step` is handed as `--root` when the controller signs an env's SSH host
@@ -727,7 +727,7 @@ class KubeconfigConfig(ConfigModel):
     to describe in an env's CLAUDE.md."""
 
     file: str  # authoring key file — the bare file name under ~/.kube (e.g. ``config``)
-    catalog_key: str  # authoring key catalogKey — the ESO catalog Secret key holding the file
+    catalog_key: str  # authoring key catalogKey — the catalog Secret's key holding the file
     # Rendered verbatim into the env's CLAUDE.md, so it is the deployment's own words about what
     # this file grants — the only place cluster-specific prose lives.
     description: str
@@ -1195,8 +1195,8 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
     silently replaced. :func:`assert_profile_env_names` refuses a repeat within its own scope for
     the same reason.
 
-    The catalog KEY (the value) carries no shape rule at all: it names an ESO-materialised Secret
-    key, and one the live catalog lacks refuses the environments that select this service at their
+    The catalog KEY (the value) carries no shape rule at all: it names a key of the catalog
+    Secret, and one that Secret lacks refuses the environments that select this service at their
     next transition (``podcomposer.validate_catalog_names``) — never the controller at startup. The
     catalog is live and this load is not: checking it here would turn an operator's key removal into
     a controller that will not boot.
@@ -1417,7 +1417,7 @@ class Settings:
     node_name: str | None  # downward API spec.nodeName — the placement node (admission)
     clients: ClientRegistry  # surface ① named clients, one per KUBECODER_CLIENT_TOKEN_<NAME>
     github_token: str | None  # the controller's read-only GitHub token (R5)
-    catalog_secret_name: str  # the ESO-materialised catalog Secret to secretKeyRef from
+    catalog_secret_name: str  # the catalog Secret to secretKeyRef from
     # This controller's deployment identity: a per-process constant, resolved once at settings load
     # (:func:`_resolve_deployment_id`) and never re-read. Deliberately has **no** default — there is
     # no safe static one: a shared literal would make two different deployments compare equal, so

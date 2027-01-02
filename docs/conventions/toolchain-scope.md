@@ -8,7 +8,8 @@ valid answers. Nothing here may assume which one an environment chose.
 
 So what an image contains — the tools in it and their versions — is documented by the repository
 that builds it. What a catalog entry claims about it — the `kc catalog` blurb, the home overlays it
-declares, the ref and tag it runs — belongs to the deploy repository, whose chart carries the entry.
+declares, the ref and tag it runs — belongs to the deployment whose values carry the entry. KubeCoder's
+own chart declares none, and shows the shape of one in a comment.
 KubeCoder runs whatever an entry names and enforces only the requirements the manual's [`toolchains`
 reference](../../manual/docs/reference/controller-yaml.md#toolchains) states; that page is the
 boundary put to the operator. This doc is the same boundary put to whoever writes text here.

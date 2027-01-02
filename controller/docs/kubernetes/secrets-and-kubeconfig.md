@@ -1,6 +1,6 @@
 # Secrets & kubeconfig projection
 
-The controller never copies a catalog value (D031). The system-wide ESO model is
+The controller never copies a catalog value (D031). Where the Secrets come from is
 [secrets.md](../../../docs/conventions/secrets.md); this doc is what `PodComposer` projects into an env
 pod, and how the catalog behind it is read. How a value that has changed reaches a running env is
 [secret-checksums.md](secret-checksums.md).
@@ -36,8 +36,8 @@ pod, and how the catalog behind it is read. How a value that has changed reaches
     cannot reach — and the best-effort rename and notification pushes skip. A Kubernetes read failure
     never surfaces as a `500` on any of them.
 - **`GH_TOKEN`** (by the manifest's github level, catalog key `github-rw`) and the manifest's **named
-  secrets** are projected onto the **dev container** as env vars by `secretKeyRef` from the **ESO
-  catalog Secret** named by `catalog_secret_name`. To add a secret, add it to the catalog and name it
+  secrets** are projected onto the **dev container** as env vars by `secretKeyRef` from the
+  **catalog Secret** named by `catalog_secret_name`. To add a secret, add it to the catalog and name it
   in the manifest — or, for one every environment gets, in the deployment-wide
   `controllerConfig.secrets` map, projected the same way onto **every** env's dev container, a name
   the manifest declares itself excepted ([pod-env.md](pod-env.md#deployment-wide-catalog-secrets-d275),
@@ -50,8 +50,8 @@ pod, and how the catalog behind it is read. How a value that has changed reaches
   ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 - **Values by reference; composition reads the keys.** `SecretCatalog` uses the catalog Secret's **key
   set** — and only its keys — once per composition, with no cache: the admissible secret names *are*
-  those keys, resolved live, which is why a manifest can name a key the moment ESO materialises it
-  with no config change, and why a cache would make the delay between an ESO update and admission
+  those keys, resolved live, which is why a manifest can name a key the moment the Secret holds it
+  with no config change, and why a cache would make the delay between an update and admission
   unpredictable. A catalog **value** reaches the pod only by reference — a `secretKeyRef` or a Secret
   volume the kubelet resolves. The controller reads one to make its checksum, and for nothing else
   ([secret-checksums.md](secret-checksums.md)).
@@ -60,7 +60,7 @@ pod, and how the catalog behind it is read. How a value that has changed reaches
   API read fails) or when it omits a catalog key the deployment names itself — a `kubeconfigs`
   entry's, or a value of the deployment-wide `secrets` map (`required_catalog_keys`, derived from
   those two rather than re-listed). All of them are required regardless of what a given env
-  projects: they are what the deployment needs from ESO, not a per-env requirement — and a
+  projects: they are what the deployment needs of its catalog, not a per-env requirement — and a
   deployment declaring neither requires no key here at all.
   `github-rw` is deliberately not among them: it is required of the environment that *asks* for
   `github: rw`, refused per name like a manifest's own `secrets`
@@ -116,7 +116,7 @@ env vars. Which files exist, what they are called and what they grant is the **d
 declaration — `controllerConfig.kubeconfigs`, a list with one entry per file:
 
 - **`file`** — the bare name it lands as under `~/.kube`;
-- **`catalogKey`** — the ESO catalog key holding it, and the pod volume name it becomes verbatim,
+- **`catalogKey`** — the secret-catalog key holding it, and the pod volume name it becomes verbatim,
   so it must be a DNS-1123 label of at most 63 characters;
 - **`description`** — the deployment's own words about what the file grants, passed to the worker
   verbatim and rendered into the env's CLAUDE.md ([env-configmap.md](env-configmap.md));

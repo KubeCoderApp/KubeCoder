@@ -25,7 +25,8 @@ The switch has a deployment half and an environment half, and either alone gives
   refusal a missing `github-rw` gives (D208): a missing adapter is not the operator's file being
   wrong.
 - **`.kubecoder/config.yaml`'s `capabilities.fleetAdmin: true`** — the repo's opt-in, a boolean and
-  off by default.
+  off by default. The chart always sets both of the variables above, so under it this is the whole
+  switch.
 
 The controller resolves the pair once, at settings load, into `Settings.fleet_adapter` — so the
 composer, the `env.json` flag and the snapshot leaf read one answer rather than three expressions

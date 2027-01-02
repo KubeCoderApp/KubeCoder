@@ -15,12 +15,15 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | Agent pod templates `jenkins-agent` and `kaniko`, plus the `k8s` and `modern-app-toolchain` containers the library's `podYaml` supplies | Required by the Jenkins path | `Jenkinsfile`'s `agent` (`inheritFrom`; `podYaml`'s `templates`) |
 | The image the Go stages run in, which is the one the local `go` sidecar runs; it must carry tmux, `jq`, `curl` and a C compiler, and a new build of it reaches CI ungated | Required by the Jenkins path | `Jenkinsfile`'s `agent`, the `golang` entry of `podYaml`'s `images` |
 | kaniko — all ten image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile`'s `helmCharts.kaniko2` calls (the `stage('Build kubecoder-* image')` blocks) |
-| The deploy repository — the chart, each stage's configuration, and the pins Build-Main commits to its `main`. What rolls that commit onto a cluster, and the promotion that retags a build's images for production without a rebuild, are described there | Required by the deploy path | `Jenkinsfile`'s `stage('Write image pins')` (`cicd.writeVersionPins`) |
+| The deploy repository — its own chart, each stage's configuration, and the pins Build-Main commits to its `main`. What rolls that commit onto a cluster, and the promotion that retags a build's images for production without a rebuild, are described there | Required by the deploy path | `Jenkinsfile`'s `stage('Write image pins')` (`cicd.writeVersionPins`) |
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
 | Egress to the public registries the image bases come from — `docker.io`, and `ghcr.io` for `uv` | Required | every `Dockerfile`'s `FROM`; the pins are below |
 | Egress to `update.code.visualstudio.com` — the tunnel-reclaim image fetches the latest stable `code` CLI there on every build, unpinned, so each build takes whatever release is current | Required | `tunnel-reclaim/Dockerfile`'s CLI download step |
+| Egress for what the builds themselves fetch — Debian's and Alpine's package repositories, PyPI and the Go module proxy, and smallstep's package repository for the controller's `step` | Required | the Dockerfiles' install steps |
 | GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | `Jenkinsfile`'s `triggers` block |
 | The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `.aiworkflowrc`'s `[devlock]` `lease` key, a path in the spec repository |
+| The scan before a push, for secrets and for names that must not become public. It builds its two scanners, gitleaks and trufflehog, from source in the `go` container the first time, and keeps them in the home every environment shares | Required by the run loop | `.aiworkflowrc`'s `[delivery]` table; the scan itself is the deploy repository's `scripts/scan-push.py` ([slice-test-plan.md](slice-test-plan.md)) |
+| HelmCharts, the public repository of the chart that anyone else installs. No build here reads it; its own gate needs a checkout of this repository beside it, whose code loads what the chart renders | Required by a slice that changes that chart | `.kubecoder/config.yaml`'s `repos:` |
 | An architecture validator — validates the hand-authored model and archives it; builds and deploys nothing | Optional | `Jenkinsfile.architecture`'s `stage('Validate architecture')`, whose `architectureProducer` steps do both |
 
 ## Pinned toolchains
@@ -59,15 +62,17 @@ build.
 The run loop's test phase ends with **live checks against `kubecoder@dev`** — the verification items
 the sandbox suites cannot prove, run against a real rolled instance
 ([slice-test-plan.md](slice-test-plan.md)). That step needs the whole platform: a node, the share, a
-registry, the chart, and a build that has been rolled. It is the only part of the development loop
-that does.
+registry, a chart, and a build that has been rolled. A slice that changes HelmCharts' chart, its
+install steps or what the chart installs by default needs a second machine in the same step, a clean
+test VM on which the install page is run and taken off again. Nothing else in the development loop
+needs either.
 
 ## Where this is heading
 
 Jenkins is the **operator's implementation**, not the project's: the pipeline moves to GitHub
 Actions when the project goes public, and nothing in the product changes when it does. The live
 check is the last piece still bound to the operator's deployment — it moves once isolated CI exists,
-which means a fresh VM running a full single-node k3s deployment of the chart, the six suites and
-one live check against it ([k3s-deployment.md](k3s-deployment.md)). The chart lives in the deploy
-repository today, beside one deployment's own stage configuration, and a chart that stands apart
-from it is what unblocks that.
+which means a fresh VM that follows HelmCharts' install page by itself, the six suites and one live
+check against it ([k3s-deployment.md](k3s-deployment.md)). The chart and the page are there, apart from
+any deployment, and a session can try them on the test VM by hand; what is missing is the job that does
+so for every build.

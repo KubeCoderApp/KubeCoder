@@ -33,9 +33,9 @@ which is what the bot's **Open** button keys on
 The env's existing LoadBalancer Service publishes **22/TCP**, named `ssh`, onto the in-pod listener
 at **44522** — the one Service port whose `targetPort` differs from its `port`. Nothing in the pod
 binds a privileged port, so the pod-level `runAsUser` is untouched. The address is the env's
-existing DNS name, `<env-id>` under the deployment's `exposure.dnsSuffix`
-([dependencies.md](dependencies.md)), so `ssh ubuntu@<env-id>.<suffix>` resolves from the day the
-env is created.
+existing DNS name, `<env-id>` under the deployment's `exposure.dnsSuffix`, or the Service's IP address
+where nothing resolves that name
+([dependencies.md](dependencies.md#what-can-resolve-an-environments-name)).
 
 The consequence [the samba share](samba-work-share.md) already has, now with a second producer:
 **an env that declares no ports of its own still gets a Service** when the transport is on, carrying

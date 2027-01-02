@@ -42,7 +42,7 @@ for the controller model:
   mounts ``/work``, so every env of the project shares one working tree (D122) and the path resolves
   the same checkout in a ``cexec`` session and over the Samba share.
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
-  the manifest's named secrets — projected by reference from the ESO catalog (D031).
+  the manifest's named secrets — projected by reference from the catalog Secret (D031).
 - **placement** (nodeAffinity storage+performance, or the controller's own node where the
   deployment configures no labels, + the performance toleration) and
   **``runAsUser``** = the configured home uid (D050/D056/D061) stamped on.
@@ -325,7 +325,7 @@ POLICY_RENDER_BINARY = f"{WORKER_BIN_DIR}/renderpolicy"
 # Kubeconfig file-projection (D085): each catalog key the deployment's ``config.kubeconfigs``
 # declares is projected as its own Secret volume (selecting exactly that key) + a subPath
 # dev-container volumeMount that lands it as a FILE at ``~/.kube/<file>`` — by reference from the
-# ESO catalog (D031), never copied. Which files exist, what they are called and what they grant is
+# catalog (D031), never copied. Which files exist, what they are called and what they grant is
 # the DEPLOYMENT's declaration, not the controller's: nothing here names a file, a catalog key or a
 # cluster (D217), and a deployment declaring none projects none.
 
@@ -691,13 +691,13 @@ class CatalogUnavailable(Exception):
 
     Kept strictly separate from "the catalog read fine but a manifest names a key it lacks", which
     stays a ``ManifestInvalid``. Collapsing an unreadable catalog into an empty admissible set would
-    turn one ESO hiccup into a fleet-wide admission outage hitting every running env's next
+    turn one failed read into a fleet-wide admission outage hitting every running env's next
     restart — the whole reason the two branches exist."""
 
 
 class SecretCatalog:
     """The single live source of the admissible secret names: the **key set** of the
-    ESO-materialised catalog Secret named by ``Settings.catalog_secret_name``.
+    catalog Secret named by ``Settings.catalog_secret_name``.
 
     Uses the Secret's ``data`` **keys only, never a value**: composition needs the names, and
     catalog secrets reach a pod by ``secretKeyRef`` (D031). The one reader of a value is
@@ -705,7 +705,7 @@ class SecretCatalog:
 
     One cluster read per resolution, no cache. Resolution happens per bring-up attempt and per
     restart, not per projection pass, so the read is cheap where it lands; a cache would instead
-    make the delay between an ESO update and the controller admitting the new key unpredictable,
+    make the delay between an update and the controller admitting the new key unpredictable,
     and that staleness window would become part of the admission contract."""
 
     def __init__(self, k8s: K8sClient, secret_name: str) -> None:
@@ -982,7 +982,7 @@ class PodComposer:
         set to :meth:`compose`, which never reads the catalog itself. That is what couples the
         create path's two consumers of it — :func:`validate_catalog_names`, which refuses the
         environment before anything is provisioned, and composition itself — to one answer. Two
-        reads could disagree: ESO rewrites the Secret asynchronously and the slow clone/chown region
+        reads could disagree: the Secret can change at any time and the slow clone/chown region
         sits between them, so a manifest admitted by the first read could be refused by the second
         with the env's storage already provisioned.
 
@@ -1747,7 +1747,7 @@ class PodComposer:
                     FLEET_ADAPTER_SECRET_KEY,
                 )
             )
-        # GH_TOKEN by github level, projected from the ESO catalog (D031).
+        # GH_TOKEN by github level, projected from the catalog Secret (D031).
         catalog_key = GITHUB_CATALOG_KEY.get(manifest.capabilities.github)
         if catalog_key is not None:
             env.append(self._catalog_ref("GH_TOKEN", catalog_key))
@@ -1904,7 +1904,7 @@ class PodComposer:
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         # Each kubeconfig is a read-only subPath mount landing its single Secret item as a file
         # at the exact ``~/.kube`` path (overlaying per-pod over the shared home, never persisted
-        # into it) — projected by reference from the ESO catalog (D085/D031), so extending it to a
+        # into it) — projected by reference from the catalog (D085/D031), so extending it to a
         # tool sidecar is an additive read-only mount, not a new projection. The SAME list object
         # _volumes emits volumes from, so a mount never lacks its volume.
         for proj in kubeconfigs:
@@ -2049,7 +2049,7 @@ class PodComposer:
         for dirname in persistent_overlay_dirs(manifest, self._config):
             volumes.append(_host_path(_overlay_volume(dirname), f"{env_root}/home/{dirname}"))
         # Per-file kubeconfig Secret volumes, each selecting exactly its catalog key from the
-        # ESO catalog Secret (NOT optional → a missing key fails the pod loud, D-A2/D031 — which is
+        # catalog Secret (NOT optional → a missing key fails the pod loud, D-A2/D031 — which is
         # why the list is empty for a pod composed against no catalog at all). The SAME list object
         # _home_stack_mounts mounts from, so a volume never lacks its subPath mount (D085).
         for proj in kubeconfigs:
@@ -2609,7 +2609,7 @@ class PodComposer:
         ungranted cluster is absent, not a zero-byte stub.
 
         The catalog-key gate is what makes the RECOVERY floor composable (slice 151, R3): these
-        volumes are plain non-``optional`` Secret volumes selecting a key out of the ESO catalog
+        volumes are plain non-``optional`` Secret volumes selecting a key out of the catalog
         Secret, and an unreadable catalog is one of the faults that routes an env INTO recovery — so
         a floor that projected them would be created and then held in ``ContainerCreating`` forever
         by the kubelet's failed mount, in exactly the case the floor exists for.

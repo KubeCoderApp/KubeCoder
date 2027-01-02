@@ -32,7 +32,7 @@ top-level manifest key rather than by a `tools:` selector
   catalog's declaration of what a port *is*: a repo exposes a service port by number, and the
   composer reads the type from here (`tcp` when the number is unlisted) to build the env Service's
   entries. They are also what `GET /catalog` advertises.
-- **`secrets`** — `{ENV_VAR: catalog-key}`, the ESO catalog keys this service needs on its sidecar.
+- **`secrets`** — `{ENV_VAR: catalog-key}`, the secret-catalog keys this service needs on its sidecar.
   Below.
 
 The shipped catalog covers Postgres, OpenSearch, RustFS (the `s3storage` service), RabbitMQ (D065)
