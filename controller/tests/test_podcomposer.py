@@ -3979,6 +3979,22 @@ def test_without_an_https_proxy_an_offloaded_port_leads_to_the_worker(exposure: 
     assert [(p["port"], p["targetPort"]) for p in fronts] == [(5000, 5000), (8080, 8080)]
 
 
+def test_a_udp_port_on_an_offloaded_ports_number_leads_to_its_program() -> None:
+    # A number can be declared once for each protocol, and the worker listens on TCP alone.
+    composed = _compose_manifest(
+        _offloaded_manifest(
+            [
+                {"name": "web", "port": 5000, "type": "http", "sslOffload": True},
+                {"name": "media", "port": 5000, "type": "udp"},
+            ]
+        ),
+        config_dict={**SAMPLE_CONFIG, "exposure": {}},
+    )
+    service = {p["name"]: p for p in composed.service["spec"]["ports"]}
+    assert (service["web"]["targetPort"], service["web"]["protocol"]) == (HTTPS_PORTS[0], "TCP")
+    assert (service["media"]["targetPort"], service["media"]["protocol"]) == (5000, "UDP")
+
+
 def test_with_an_https_proxy_the_worker_ends_no_https() -> None:
     # SAMPLE_CONFIG has the proxy: the pod, its Service and its file are as without the setting.
     offloaded = {"name": "web", "port": 5000, "type": "http", "sslOffload": True}

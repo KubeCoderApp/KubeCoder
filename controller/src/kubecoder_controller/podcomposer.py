@@ -1368,14 +1368,12 @@ class PodComposer:
     def _service(self, env_id: str, manifest: Manifest) -> dict[str, Any] | None:
         ports: list[dict[str, Any]] = []
         # A port whose HTTPS the worker ends leads to the worker's number for it. The program keeps
-        # its own, and the port's front Service goes on leading there.
+        # its own, and the port's front Service goes on leading there. A udp port may have the same
+        # number, and doesn't lead to the worker.
         worker_ends = {p.port: p.pod_port for p in https_ports(manifest, self._config)}
         for p in manifest.ports:
-            ports.extend(
-                _service_port_entries(
-                    p.name, p.port, p.type, target=worker_ends.get(p.port, p.port)
-                )
-            )
+            target = worker_ends.get(p.port) if p.ssl_offload else None
+            ports.extend(_service_port_entries(p.name, p.port, p.type, target=target))
         for name, expose in normalized_services(manifest):
             service_cfg = self._config.services[name]
             port_types = {sp.port: sp.type for sp in service_cfg.ports}
