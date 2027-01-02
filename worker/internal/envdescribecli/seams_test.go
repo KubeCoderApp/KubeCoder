@@ -13,13 +13,14 @@ import (
 )
 
 // seamEnvJSON is a mounted env.json shaped like the one the composer writes. Its values are chosen so
-// that no field can stand in for another: the DNS name and the memory limit are not interchangeable,
-// every port number is distinct, and the three composed capabilities are all set while the scripted
+// that no field can stand in for another: the host and the DNS name differ, which no one deployment's
+// do, every port number is distinct, and the three composed capabilities are all set while the scripted
 // self-read below carries none of them.
 const seamEnvJSON = `{
   "envId": "seam-env",
   "cwd": "KubeCoder",
   "github": {"level": "rw"},
+  "host": "192.0.2.37",
   "dnsName": "seam-env.home",
   "memoryLimit": "12Gi",
   "imageBuilder": true,
@@ -59,6 +60,9 @@ func TestNewDepsSourcesTheComposeTimeHalfFromTheMountedEnvFile(t *testing.T) {
 	}
 	if d.EnvId != "seam-env" {
 		t.Errorf("EnvId = %q, want seam-env", d.EnvId)
+	}
+	if d.Host != "192.0.2.37" {
+		t.Errorf("Host = %q, want 192.0.2.37 (the env file's host)", d.Host)
 	}
 	if d.DNSName != "seam-env.home" {
 		t.Errorf("DNSName = %q, want seam-env.home (the env file's dnsName)", d.DNSName)
@@ -112,7 +116,7 @@ func TestTheMountedEnvFileReachesTheRenderedRundown(t *testing.T) {
 	s := out.String()
 	for _, want := range []string{
 		"memory limit: 12Gi\n",
-		"dns name:     seam-env.home\n",
+		"reached at:   192.0.2.37\n",
 		"  redis (ready)\n",
 		"    memory limit: 256Mi\n",
 		"    ports: 6379/tcp\n",
@@ -125,6 +129,35 @@ func TestTheMountedEnvFileReachesTheRenderedRundown(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("rundown missing %q; got:\n%s", want, s)
 		}
+	}
+}
+
+// An env file that holds no host and no name — a pod composed while the env had neither — says so:
+// null in the JSON, never an empty string a program would take for an address, and `(none)` in the
+// human rundown.
+func TestAnEnvFileWithoutAHostOrANameDescribesNone(t *testing.T) {
+	body := strings.Replace(seamEnvJSON, `"host": "192.0.2.37"`, `"host": null`, 1)
+	body = strings.Replace(body, `"dnsName": "seam-env.home"`, `"dnsName": null`, 1)
+	d := newDepsFromEnvJSON(t, body)
+	var out, errb bytes.Buffer
+	d.Client = &fakeEnvReadClient{resp: controllerclient.EnvResponse{Status: controllerclient.EnvReadOK, Env: fullEnv()}}
+	d.Out, d.Err = &out, &errb
+
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0; stderr: %s", code, errb.String())
+	}
+	for _, want := range []string{"  \"host\": null,\n", "  \"dnsName\": null,\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("--output=json missing %q; got:\n%s", want, out.String())
+		}
+	}
+
+	out.Reset()
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("human exit = %d, want 0; stderr: %s", code, errb.String())
+	}
+	if want := "reached at:   (none)\n"; !strings.Contains(out.String(), want) {
+		t.Errorf("rundown missing %q; got:\n%s", want, out.String())
 	}
 }
 

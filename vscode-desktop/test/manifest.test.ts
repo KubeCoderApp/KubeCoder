@@ -841,7 +841,7 @@ function environment(overrides: Partial<Environment> = {}): Environment {
       samba: { enabled: true },
       sshd: { enabled: false },
     },
-    endpoints: { dnsName: 'env-a.home' },
+    endpoints: { host: 'env-a.home', dnsName: 'env-a.home' },
     memoryLimit: '8Gi',
     storage: { envFolder: '/envs/env-a' },
     createdAt: '2026-08-01T09:00:00Z',

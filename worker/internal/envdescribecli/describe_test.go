@@ -98,12 +98,13 @@ const (
 )
 
 // composedPod lays the COMPOSE-TIME half over a Deps: what this pod's own mounted env file carries —
-// its DNS name, its memory limit, its three composed capabilities, one application port, and two
+// its host, its DNS name, its memory limit, its three composed capabilities, one application port, and two
 // composed service sidecars with the ports each publishes and the memory limit each runs under
 // (postgres, matched by an instruction section for its ports; minio, unmatched). A test that needs a
 // differently-composed pod overrides
 // these on the Deps depsFor hands back.
 func composedPod(d *Deps) {
+	d.Host = "my-env.home"
 	d.DNSName = "my-env.home"
 	d.MemoryLimit = "8Gi"
 	d.Github = "rw"
@@ -139,7 +140,7 @@ func depsFor(env controllerclient.Environment, instructions string, sections []c
 
 // The join renders BOTH halves in one human view: the compose-time facts (the env-level instructions,
 // each section's name + verbatim blurb, the section's ports joined from the composed service of the
-// same name, the application ports, the dns name, the memory limit and the three composed
+// same name, the application ports, the host, the memory limit and the three composed
 // capabilities) plus the live ones (each service's state, the code-tunnel and sshd states, the
 // status).
 func TestJoinRendersBothHalvesHuman(t *testing.T) {
@@ -162,7 +163,7 @@ func TestJoinRendersBothHalvesHuman(t *testing.T) {
 		"esp-idf", "ESP-IDF firmware toolchain.", // a tool section with no service ports
 		"minio", "ready", // composed service + its live state
 		"web", "5000/http", // application port
-		"my-env.home",                        // the env file's dnsName
+		"reached at:   my-env.home\n",        // the env file's host
 		"rw", "enabled", "active", "running", // capabilities: the env file's github/fleet-admin/samba, the self-read's code-tunnel/sshd
 		"running", // status
 		"8Gi",     // memory limit
@@ -193,6 +194,7 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 		Status       string `json:"status"`
 		Mode         string `json:"mode"`
 		MemoryLimit  string `json:"memoryLimit"`
+		Host         string `json:"host"`
 		DNSName      string `json:"dnsName"`
 		Instructions string `json:"instructions"`
 		Capabilities struct {
@@ -234,8 +236,13 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, raw)
 	}
 
-	if view.EnvId != "env-abc" || view.Status != "running" || view.Mode != "normal" || view.MemoryLimit != "8Gi" || view.DNSName != "my-env.home" {
+	if view.EnvId != "env-abc" || view.Status != "running" || view.Mode != "normal" || view.MemoryLimit != "8Gi" || view.Host != "my-env.home" {
 		t.Errorf("projected header wrong: %+v", view)
+	}
+	// A program in another repository reads the name off this key, and its checkout's setup stops
+	// without one: it stays the env file's `dnsName`, whatever the env is reached at.
+	if view.DNSName != "my-env.home" {
+		t.Errorf("projected dnsName = %q, want the env file's name", view.DNSName)
 	}
 	if view.Instructions != "env blurb" {
 		t.Errorf("projected instructions = %q, want env blurb", view.Instructions)
@@ -448,10 +455,11 @@ func TestMemoryInCPUOut(t *testing.T) {
 	}
 }
 
-// emptyPod strips the compose-time half back to a pod composed with no ports, no services, no DNS
-// name, no memory limit and none of the three capabilities — a stopped env's, and a recovery env's
+// emptyPod strips the compose-time half back to a pod composed with no ports, no services, no host, no
+// DNS name, no memory limit and none of the three capabilities — a stopped env's, and a recovery env's
 // floor, whose constant manifest composes `github: none` (podcomposer.recovery_manifest).
 func emptyPod(d *Deps) {
+	d.Host = ""
 	d.DNSName = ""
 	d.MemoryLimit = ""
 	d.Ports = nil
@@ -463,12 +471,13 @@ func emptyPod(d *Deps) {
 
 // Card #890: every compose-time fact the rundown prints is the RUNNING pod's, read from the mounted
 // env file — the application ports, the composed services with the ports each publishes, the memory
-// limit, the DNS name and the github / fleet-admin / samba capabilities. A `.kubecoder/config.yaml`
+// limit, the host, the DNS name and the github / fleet-admin / samba capabilities. A `.kubecoder/config.yaml`
 // edit awaiting a restart cannot reach any of them, and the self-read cannot contradict them either:
 // its tolerant decode carries none of these fields at all, so this test's fixture is the only place
 // they can come from.
 func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
 	composed := func(d *Deps) {
+		d.Host = "192.0.2.37"
 		d.DNSName = "composed.home"
 		d.MemoryLimit = "12Gi"
 		d.Github = "none"
@@ -491,7 +500,7 @@ func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
 	}
 	human := out.String()
 	for _, want := range []string{
-		"dns name:     composed.home\n",
+		"reached at:   192.0.2.37\n",
 		"memory limit: 12Gi\n",
 		"  api  8080/http  http://composed.home:8080\n",
 		"  wire  6000/tcp\n", // an L4 port carries no URL in the env file and prints none
@@ -515,8 +524,9 @@ func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
 	if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
 		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
 	}
-	if view.DNSName != "composed.home" || view.MemoryLimit != "12Gi" {
-		t.Errorf("projected dnsName/memoryLimit = %q/%q, want the env file's", view.DNSName, view.MemoryLimit)
+	if deref(view.Host) != "192.0.2.37" || deref(view.DNSName) != "composed.home" || view.MemoryLimit != "12Gi" {
+		t.Errorf("projected host/dnsName/memoryLimit = %q/%q/%q, want the env file's",
+			deref(view.Host), deref(view.DNSName), view.MemoryLimit)
 	}
 	if len(view.Ports) != 2 || view.Ports[0].Name != "api" || view.Ports[0].URL != "http://composed.home:8080" ||
 		view.Ports[1].Name != "wire" || view.Ports[1].URL != "" {
@@ -1249,7 +1259,7 @@ func TestNoImageDriftAnswerPrintsNothingAndStillSucceeds(t *testing.T) {
 			if strings.Contains(out.String(), "older image") {
 				t.Errorf("no stale image must print no warning; got:\n%s", out.String())
 			}
-			if !strings.Contains(out.String(), "dns name:     my-env.home\n\nissues:\n") {
+			if !strings.Contains(out.String(), "reached at:   my-env.home\n\nissues:\n") {
 				t.Errorf("issues: must follow the header directly; got:\n%s", out.String())
 			}
 		})

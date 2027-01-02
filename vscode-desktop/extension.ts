@@ -670,8 +670,8 @@ function workspaceAuthority(): string | undefined {
 // Which environment THIS window is attached to (R15/R22), resolved once and shared: the row's
 // decoration and the open pair the attached row drops both read this one answer.
 //
-// SSH matches straight off the snapshot — `ssh-remote+ubuntu@<dnsName>` against
-// `endpoints.dnsName`. The tunnel authority has no surface-① counterpart, so each environment
+// SSH matches straight off the snapshot — `ssh-remote+ubuntu@<host>` against
+// `endpoints.host`. The tunnel authority has no surface-① counterpart, so each environment
 // whose tunnel is ACTIVE is probed through the same `307`-`Location` read the open buttons perform
 // (vscode-desktop/docs/open-transports.md).
 //

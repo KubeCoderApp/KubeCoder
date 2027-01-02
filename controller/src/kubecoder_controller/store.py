@@ -8,7 +8,8 @@ Sources, per env:
 - the on-disk ``.kubecoder/config.yaml`` → the env's *shape* (profile, services, ports,
   capabilities, ref, the declared repos) — read fresh every time (D045), so an ad-hoc edit
   takes effect on the next read.
-- the live pod/service (from the watch cache) → pod phase/ready/node, the LB IP.
+- the live pod/service (from the watch cache) → pod phase/ready/node, the LB IP, and the host the
+  env is reached at where the deployment has no DNS suffix.
 - the in-memory :class:`~kubecoder_controller.live.WorkerStatusCache`, holding the last
   ``WorkerStatus`` the SSE subscriber pulled from the env's worker ``GET /status`` (surface
   ③) → Claude session state + tunnel state + advisory setup + whether the env is in use.
@@ -73,6 +74,7 @@ from .env_shape import (
     application_ports,
     normalized_services,
     normalized_tools,
+    reached_at,
     service_exposed_ports,
 )
 from .gitclient import github_repo_url
@@ -638,6 +640,11 @@ def _editor_capability(
     )
 
 
+# The one login the in-pod sshd accepts (``sshdUser``, worker/internal/capability/sshd.go). Named in
+# the deep link's authority, so the link needs no client-side ``Host`` stanza.
+_SSHD_USER = "ubuntu"
+
+
 def _assemble_issues(
     meta: EnvMetadata,
     pod: LivePod | None,
@@ -1031,6 +1038,7 @@ class EnvironmentBuilder:
         # report the same name.
         dns_name = naming.dns_name(meta.env_id, dns_suffix=self._config.exposure.dns_suffix)
         lb_ip = service.load_balancer_ip if service else None
+        host = self._reached_at(meta.env_id, service)
         ws = worker_status
 
         # The trust level the env's POD holds — TWO-WAY, not three (slice 151, R6): a manifest the
@@ -1083,21 +1091,21 @@ class EnvironmentBuilder:
             # its presence (`config.sshd` is never None). `state` and `url` are worker-derived and
             # ride the same cache-entry presence gate as the tunnel's: an env the controller holds
             # no status for reads the resting `disabled`. The surfaced url is the controller's own
-            # https `ssh/open` redirect, present iff the worker reports `running` — never the raw
-            # vscode:// deep link that route targets (D089), which stays inside the cache.
+            # https `ssh/open` redirect, present exactly while that route has a deep link to
+            # redirect to — never the raw vscode:// link itself (D089).
             sshd=SshdCapability(
                 enabled=self._config.sshd.enabled,
                 state=ws.sshd.state if ws else SshdState.disabled,
                 url=(
                     self._config.ssh_open_url(meta.env_id)
-                    if (ws and ws.sshd.state is SshdState.running)
+                    if self.ssh_deep_link(meta.env_id, service, ws) is not None
                     else None
                 ),
             ),
         )
 
-        services = self._build_services(manifest, pod, dns_name)
-        ports = self._build_ports(manifest, meta.env_id)
+        services = self._build_services(manifest, pod, host)
+        ports = self._build_ports(manifest, meta.env_id, host)
 
         memory_limit = profile_memory_limit(profile_cfg)
 
@@ -1145,7 +1153,7 @@ class EnvironmentBuilder:
             capabilities=capabilities,
             services=services,
             ports=ports,
-            endpoints=Endpoints(dns_name=dns_name, load_balancer_ip=lb_ip),
+            endpoints=Endpoints(host=host, dns_name=dns_name, load_balancer_ip=lb_ip),
             # The short https link that 307-redirects to the operator's Headlamp container logs
             # (D171) — derived from externalBaseUrl + our own route, so no consumer configures it.
             # None iff headlampLogsUrl is unset (the builder owns that rule), which is exactly when
@@ -1188,8 +1196,32 @@ class EnvironmentBuilder:
             last_env_activity=last_env_activity,
         )
 
+    def _reached_at(self, env_id: str, service: LiveService | None) -> str | None:
+        return reached_at(
+            env_id,
+            dns_suffix=self._config.exposure.dns_suffix,
+            address=service.ipv4 if service else None,
+        )
+
+    def ssh_deep_link(
+        self, env_id: str, service: LiveService | None, worker_status: WorkerStatus | None
+    ) -> str | None:
+        """The raw Remote-SSH deep link the env's ``ssh/open`` redirects to (D089), or ``None``
+        while there is nothing to open: no host, no worker status, or an sshd that is not
+        ``running``, which is the one state whose report carries the path.
+
+        ``windowId=_blank`` opens the path in a new window whatever the operator's own VS Code
+        setting says."""
+        host = self._reached_at(env_id, service)
+        if host is None or worker_status is None or worker_status.sshd.opens is None:
+            return None
+        return (
+            f"vscode://vscode-remote/ssh-remote+{_SSHD_USER}@{host}"
+            f"{worker_status.sshd.opens}?windowId=_blank"
+        )
+
     def _build_services(
-        self, manifest: Manifest | None, pod: LivePod | None, dns_name: str
+        self, manifest: Manifest | None, pod: LivePod | None, host: str | None
     ) -> list[ServiceStatus]:
         """The env's service sidecars, as the running pod actually holds them.
 
@@ -1225,16 +1257,18 @@ class EnvironmentBuilder:
                 ServiceStatus(
                     name=name,
                     state=state,
-                    exposed_ports=service_exposed_ports(catalog, expose, dns_name),
+                    exposed_ports=service_exposed_ports(catalog, expose, host),
                     last_termination=_service_termination(terminations.get(composed_name)),
                 )
             )
         return result
 
-    def _build_ports(self, manifest: Manifest | None, env_id: str) -> list[Port]:
+    def _build_ports(self, manifest: Manifest | None, env_id: str, host: str | None) -> list[Port]:
         if manifest is None:
             return []
-        return application_ports(manifest, env_id, dns_suffix=self._config.exposure.dns_suffix)
+        return application_ports(
+            manifest, env_id, host=host, dns_suffix=self._config.exposure.dns_suffix
+        )
 
 
 def _registry_row_view(row: SessionEntry) -> SessionView:
@@ -1316,6 +1350,14 @@ class EnvironmentStore:
         than round-tripping through a projection it would then have to re-derive.
         """
         return self._cache.get_pod(env_id)
+
+    def ssh_deep_link(self, env_id: str) -> str | None:
+        """The raw deep link ``ssh/open`` redirects to, on the host the env is reached at **now** —
+        the same answer the projection's ``capabilities.sshd.url`` is present by, so the card never
+        offers a link this route would refuse. In-memory reads alone: no projection, no share."""
+        return self._builder.ssh_deep_link(
+            env_id, self._cache.get_service(env_id), self._worker_status_cache.get(env_id)
+        )
 
     def sessions(self, env_id: str) -> list[SessionView]:
         """The env's whole Claude Code session set as the controller knows it.

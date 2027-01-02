@@ -704,12 +704,13 @@ func newEnvCheckCmd() *cobra.Command {
 
 // newEnvDescribeCmd builds `kc env describe`: the read-only per-env rundown that JOINS the pod's own
 // compose-time facts (the mounted env.json — the D147 blurbs, the ports, the composed services, the
-// memory limit, the DNS name, the image-builder flag and the three composed capabilities) with the
-// controller's env self-read (`GET /environments/{envId}`, D184) via this env's self-action token,
-// which supplies what is live and the repos the env's config.yaml declares now. Like the other
-// read-only introspection verbs (`kc project list`, `kc catalog`) it takes `Args: cobra.NoArgs` — a
-// stray positional AND an unknown flag are a cobra usage error (exit 2) — and owns its exit code via
-// the `exit` seam (0 on render / 1 on a precondition / transport / auth / unexpected-status failure).
+// memory limit, the host and the DNS name, the image-builder flag and the three composed
+// capabilities) with the controller's env self-read (`GET /environments/{envId}`, D184) via this
+// env's self-action token, which supplies what is live and the repos the env's config.yaml declares
+// now. Like the other read-only introspection verbs (`kc project list`, `kc catalog`) it takes
+// `Args: cobra.NoArgs` — a stray positional AND an unknown flag are a cobra usage error (exit 2) —
+// and owns its exit code via the `exit` seam (0 on render / 1 on a precondition / transport / auth /
+// unexpected-status failure).
 // `--output=json` swaps the human rundown for kc's own projected describe view (D186); the flag absent
 // ⇒ the human rundown; an unrecognised value is its own exit-2 rejection via checkOutputValue.
 func newEnvDescribeCmd() *cobra.Command {
@@ -720,7 +721,8 @@ func newEnvDescribeCmd() *cobra.Command {
 		Long: "describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs " +
 			"(what each tool or service is for, including any operator-authored dev credentials the blurb " +
 			"carries), the service and application ports, each service's memory limit and the last " +
-			"termination of its container, the env DNS name, the memory limit, the image " +
+			"termination of its container, the host the env is reached at (its DNS name beside it under " +
+			"--output=json), the memory limit, the image " +
 			"builder where this pod carries one, capabilities (github / fleet-admin / capacity-exempt / " +
 			"code-tunnel / samba / sshd), status, where pod-start setup stands, the environment's mode " +
 			"(normal or recovery), its outstanding errors and " +

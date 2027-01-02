@@ -219,7 +219,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     # Go enum-identifier synthesis is proven on the wire; the minimal fixture carries `running`.
     "SshdStatus": SshdStatus(
         state=SshdState.awaiting_identity,
-        url="vscode://vscode-remote/ssh-remote+ubuntu@ns-proj-abc123.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
+        opens="/work/DesignAssistant/DesignAssistant.code-workspace",
         certificate_not_after=_DT,  # type: ignore[arg-type]
     ),
     "SshdHostIdentity": SshdHostIdentity(
@@ -247,7 +247,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         ),
         sshd=SshdStatus(
             state=SshdState.awaiting_identity,
-            url="vscode://vscode-remote/ssh-remote+ubuntu@ns-proj-abc123.home/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
+            opens="/work/DesignAssistant/DesignAssistant.code-workspace",
             certificate_not_after=_DT,  # type: ignore[arg-type]
         ),
         editor=EditorStatus(
@@ -286,7 +286,6 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
     "WorkerCodeTunnel": WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
     "WorkerSshd": WorkerSshd(
-        host="ns-proj-abc123.home",
         port=44522,
         authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
     ),
@@ -312,12 +311,12 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     "WorkerEnvConfig": WorkerEnvConfig(
         env_id="ns-proj-abc123",
         cwd="proj",
+        host="ns-proj-abc123.home",
         dns_name="ns-proj-abc123.home",
         memory_limit="9Gi",
         github=WorkerGithub(level=GithubLevel.rw),
         code_tunnel=WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
         sshd=WorkerSshd(
-            host="ns-proj-abc123.home",
             port=44522,
             authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
         ),
@@ -563,7 +562,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "ReadyzReport": ReadyzReport(ready=True, phase="ready"),
     # The inactive-tunnel runtime-common shape: only the required `state`, no url/userCode/etc.
     "TunnelStatus": TunnelStatus(state=TunnelState.inactive),
-    # Required-only: the plain `running` slug, url / certificateNotAfter absent (omitted).
+    # Required-only: the plain `running` slug, opens / certificateNotAfter absent (omitted).
     "SshdStatus": SshdStatus(state=SshdState.running),
     # Required-only: the key with no certificate — the CA-unreachable push.
     "SshdHostIdentity": SshdHostIdentity(
@@ -587,7 +586,6 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "WorkerCodeTunnel": WorkerCodeTunnel(tunnel_name="ns-proj-abc123"),
     # Every field required (no defaults) → the minimal build equals the required-only build.
     "WorkerSshd": WorkerSshd(
-        host="ns-proj-abc123.home",
         port=44522,
         authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
     ),
@@ -610,6 +608,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "WorkerEnvConfig": WorkerEnvConfig(
         env_id="ns-proj-abc123",
         cwd="proj",
+        host="ns-proj-abc123.home",
         dns_name="ns-proj-abc123.home",
         memory_limit="9Gi",
         github=WorkerGithub(level=GithubLevel.rw),

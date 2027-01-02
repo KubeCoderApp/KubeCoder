@@ -213,8 +213,8 @@ func TestSshdComposedStartsAwaitingIdentity(t *testing.T) {
 	if got := s.Status().State; got != contracts.SshdStateAwaitingIdentity {
 		t.Errorf("state = %q, want awaiting-identity before the first push", got)
 	}
-	if s.Status().Url != nil {
-		t.Errorf("url = %v, want nil while not running", *s.Status().Url)
+	if s.Status().Opens != nil {
+		t.Errorf("opens = %v, want nil while not running", *s.Status().Opens)
 	}
 }
 
@@ -452,8 +452,8 @@ func TestSshdSetHostIdentityHupsARunningDaemon(t *testing.T) {
 	if running.CertificateNotAfter != nil {
 		t.Errorf("certificateNotAfter = %v, want nil on a bare host key", running.CertificateNotAfter)
 	}
-	if running.Url == nil {
-		t.Fatalf("url = nil while running")
+	if running.Opens == nil {
+		t.Fatalf("opens = nil while running")
 	}
 
 	// The certificate lands under the running daemon: it re-reads on SIGHUP, keeping live sessions.
@@ -505,9 +505,8 @@ func TestSshdRunWaitsForTheFirstPush(t *testing.T) {
 	}
 	proc.say("Server listening on 0.0.0.0 port 44522.")
 	status := waitForState(t, s, contracts.SshdStateRunning)
-	want := "vscode://vscode-remote/ssh-remote+ubuntu@ns-proj-abc123.home/work/proj?windowId=_blank"
-	if status.Url == nil || *status.Url != want {
-		t.Errorf("url = %v, want %q", status.Url, want)
+	if status.Opens == nil || *status.Opens != "/work/proj" {
+		t.Errorf("opens = %v, want /work/proj", status.Opens)
 	}
 }
 
@@ -625,8 +624,8 @@ func TestSshdStartProcReportsStarting(t *testing.T) {
 	if status.State != contracts.SshdStateStarting {
 		t.Errorf("state = %q, want starting", status.State)
 	}
-	if status.Url != nil {
-		t.Errorf("url = %q, want nil before the daemon is listening", *status.Url)
+	if status.Opens != nil {
+		t.Errorf("opens = %q, want nil before the daemon is listening", *status.Opens)
 	}
 }
 
@@ -707,7 +706,7 @@ func signHostCertForever(t *testing.T, subject ssh.Signer, principal string) str
 	return string(ssh.MarshalAuthorizedKey(cert))
 }
 
-func TestSshdDeepLinkPointsAtTheLoneWorkspaceFile(t *testing.T) {
+func TestSshdOpensTheLoneWorkspaceFile(t *testing.T) {
 	work := t.TempDir()
 	project := filepath.Join(work, "proj")
 	if err := os.MkdirAll(project, 0o755); err != nil {
@@ -718,9 +717,9 @@ func TestSshdDeepLinkPointsAtTheLoneWorkspaceFile(t *testing.T) {
 	}
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Sshd: true, SshdDir: t.TempDir(), WorkRoot: work})
 	s := NewSshd(cfg)
-	want := "vscode://vscode-remote/ssh-remote+ubuntu@ns-proj-abc123.home/" +
-		filepath.Base(work) + "/proj/Proj.code-workspace?windowId=_blank"
-	if got := s.deepLink(); got != want {
-		t.Errorf("deepLink() = %q, want %q", got, want)
+	s.setState(contracts.SshdStateRunning)
+	want := filepath.Join(project, "Proj.code-workspace")
+	if got := s.Status().Opens; got == nil || *got != want {
+		t.Errorf("opens = %v, want %q", got, want)
 	}
 }

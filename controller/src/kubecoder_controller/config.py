@@ -966,10 +966,9 @@ class ControllerConfig(ConfigModel):
     def ssh_open_url(self, env_id: str) -> str:
         """The https link the controller surfaces for the SSH transport (D089's shape, a second
         route beside the tunnel's): ``<external_base_url>/environments/<env_id>/ssh/open``. It
-        307-redirects to the worker's raw ``vscode://vscode-remote/ssh-remote+ubuntu@…`` deep link,
-        so the raw value never reaches a consumer. Trailing-slash-safe and import-free like
-        :meth:`tunnel_open_url`, and reused by both sites the same way (the route layer's redirect
-        target is the worker's raw url; this is what the projection surfaces)."""
+        307-redirects to the raw ``vscode://vscode-remote/ssh-remote+ubuntu@…`` deep link, so the
+        raw value never reaches a consumer. Trailing-slash-safe and import-free like
+        :meth:`tunnel_open_url`."""
         base = self.external_base_url.rstrip("/")
         return f"{base}/environments/{env_id}/ssh/open"
 

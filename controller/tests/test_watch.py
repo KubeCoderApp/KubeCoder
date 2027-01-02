@@ -107,6 +107,31 @@ def test_on_event_updates_and_deletes() -> None:
     assert cache.get_service("e1") is not None  # service survives a pod delete (stopped env)
 
 
+@pytest.mark.parametrize(
+    ("ingress", "first", "ipv4"),
+    [
+        ([{"ip": "192.0.2.37"}], "192.0.2.37", "192.0.2.37"),
+        ([{"ip": "192.0.2.37"}, {"ip": "2001:db8::37"}], "192.0.2.37", "192.0.2.37"),
+        ([{"ip": "2001:db8::37"}, {"ip": "192.0.2.37"}], "2001:db8::37", "192.0.2.37"),
+        ([{"ip": "2001:db8::37"}], "2001:db8::37", None),
+        ([{"hostname": "lb.example.com"}, {"ip": "192.0.2.37"}], None, "192.0.2.37"),
+    ],
+)
+def test_the_ipv4_address_is_found_in_whatever_order_the_load_balancer_gives_them(
+    ingress: list[dict], first: str | None, ipv4: str | None
+) -> None:
+    # The address a link can carry, beside the first one whatever its family, which is the one the
+    # read model has always reported.
+    obj = _service("e1")
+    obj["status"]["load_balancer"]["ingress"] = ingress
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)
+    loop.on_event("services", {"type": "ADDED", "object": obj})
+    service = cache.get_service("e1")
+    assert service is not None
+    assert (service.load_balancer_ip, service.ipv4) == (first, ipv4)
+
+
 def test_on_event_ignores_unlabelled() -> None:
     cache = LiveCache()
     loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)

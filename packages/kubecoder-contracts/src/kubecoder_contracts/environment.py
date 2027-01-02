@@ -265,7 +265,7 @@ class SambaCapability(CamelModel):
     when the `controllerConfig.samba` block is present and into none when it is absent, so this
     flag is identical on every environment in a snapshot. It is not a per-env toggle, and no
     manifest can opt an env in or out. Consumers that render the SMB share (host from
-    `Endpoints.dns_name`, share fixed at `work`) gate on it so a samba-less deployment shows no
+    `Endpoints.host`, share fixed at `work`) gate on it so a samba-less deployment shows no
     share; they apply their own status/reachability gates on top — `enabled` says the sidecar is
     composed, not that it is up.
     """
@@ -281,7 +281,8 @@ class SshdCapability(CamelModel):
     up. ``state`` and ``url`` are worker-derived and gated on worker-status-cache presence exactly
     like :class:`CodeTunnelCapability`'s: an env the controller holds no status for reads
     ``disabled``. ``url`` is the controller's own https ``ssh/open`` redirect, present iff
-    ``state`` is ``running`` — never the raw ``vscode://`` deep link that route targets (D089).
+    ``state`` is ``running`` and the env has an `Endpoints.host` — never the raw ``vscode://`` deep
+    link that route targets (D089).
     """
 
     enabled: bool
@@ -337,7 +338,13 @@ class Port(CamelModel):
 
 
 class Endpoints(CamelModel):
-    dns_name: str
+    # The one host the env is reached at, and the controller's own answer: its DNS name where the
+    # deployment configures a suffix, else the IPv4 address its load balancer gave it, else null.
+    # Every link and the share go by it. Required, no default (D170): a defaulted null reads as
+    # "reached at nothing" from a construction that forgot to fill it.
+    host: str | None
+    # the env's DNS name; null where the deployment configures no suffix. Required, as `host` is.
+    dns_name: str | None
     # explicit alias: to_camel would yield "loadBalancerIp", but the wire key is
     # "loadBalancerIP" (controller-api.md). Held for the env's lifetime, even stopped.
     load_balancer_ip: str | None = Field(default=None, alias="loadBalancerIP")

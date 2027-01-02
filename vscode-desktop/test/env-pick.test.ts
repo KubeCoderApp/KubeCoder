@@ -41,7 +41,7 @@ function environment(envId: string, overrides: Partial<Environment> = {}): Envir
       samba: { enabled: false },
       sshd: { enabled: false },
     },
-    endpoints: { dnsName: envId + '.home' },
+    endpoints: { host: envId + '.home', dnsName: envId + '.home' },
     ...overrides,
   } as Environment;
 }

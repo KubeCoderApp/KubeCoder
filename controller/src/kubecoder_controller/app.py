@@ -78,7 +78,6 @@ from kubecoder_contracts import (
     SessionLogResponse,
     SessionOpResult,
     SessionStartRequest,
-    SshdState,
     StatusSnapshot,
     Timer,
     TimerLog,
@@ -668,23 +667,23 @@ def create_app(context: ControllerContext) -> FastAPI:
     async def ssh_open(env_id: str) -> Response:
         # UNAUTHENTICATED (no auth dependency; the module docstring holds the open set): the
         # operator taps this from a Telegram button, in a browser, which carries no token. 307 to
-        # the WORKER's raw vscode://…/ssh-remote+ubuntu@<host>/… deep link (D089),
-        # which is why the source is the worker-status cache rather than the projection: the
-        # projected `capabilities.sshd.url` is this very route (no-loop, D4).
+        # the raw vscode://…/ssh-remote+ubuntu@<host>/… deep link (D089), on the host the env is
+        # reached at now. Its source is not the projection: the projected
+        # `capabilities.sshd.url` is this very route (no-loop, D4).
         #
-        # The cache entry is the whole gate — it exists only for a running-and-reachable env — so an
-        # unknown, stopped or unreachable env, a deployment with sshd disabled (no worker ever
-        # reports `running`) and an sshd that is down all collapse to the same BARE 404 with no
-        # body: an unauthenticated caller cannot tell them apart (D2 no-leak), and no problem+json
-        # leaks the controller's error vocabulary. Nothing here can raise a ProblemException — the
-        # read is an in-memory dict lookup — so unlike tunnel/open there is no catch to write.
-        status = context.worker_status_cache.get(env_id)
-        if status is None or status.sshd.state is not SshdState.running or not status.sshd.url:
+        # An unknown, stopped or unreachable env (no worker-status entry), a deployment with sshd
+        # disabled (no worker ever reports `running`), an sshd that is down and an env that is
+        # reached at nothing all collapse to the same BARE 404 with no body: an unauthenticated
+        # caller cannot tell them apart (D2 no-leak), and no problem+json leaks the controller's
+        # error vocabulary. Nothing here can raise a ProblemException — the reads are in-memory
+        # dict lookups — so unlike tunnel/open there is no catch to write.
+        link = context.store.ssh_deep_link(env_id)
+        if link is None:
             # Debug-only (PUBLIC unauthenticated endpoint — scanners will hit it; keep it off
             # info/warning to avoid log spam), matching tunnel/open.
-            logger.debug("ssh/open: no running sshd for env %s", env_id)
+            logger.debug("ssh/open: nothing to open for env %s", env_id)
             return Response(status_code=404)
-        return RedirectResponse(url=status.sshd.url, status_code=307)
+        return RedirectResponse(url=link, status_code=307)
 
     # --- headlamp logs redirect ---------------------------------------------------------
 

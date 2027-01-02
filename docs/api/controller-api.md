@@ -135,7 +135,7 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
                                                // DEPLOYMENT-WIDE: mirrors the presence of the controller's `samba`
                                                // config block, so identical on every env in a list. "Composed", not
                                                // "up" — not gated on status or sidecar readiness. The share is fixed
-                                               // at /work on endpoints.dnsName, so no host/share/port rides along.
+                                               // at /work on endpoints.host, so no host/share/port rides along.
     "sshd":       { "enabled": true,           // is an unprivileged sshd composed into env pods? DEPLOYMENT-WIDE like
                                                // samba, mirroring `controllerConfig.sshd.enabled` — see the note below
                     "state": "running",        // disabled | awaiting-identity | starting | running | failed
@@ -162,8 +162,9 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
   ],
 
   "endpoints": {
-    "dnsName": "acme-widgets-a3efb1.envs.example.com",
-    "loadBalancerIP": "192.0.2.37"             // held for the env's lifetime, even stopped
+    "host": "acme-widgets-a3efb1.envs.example.com",   // the one host the env is reached at, null while there is none — see the note below
+    "dnsName": "acme-widgets-a3efb1.envs.example.com",   // the env's DNS name, `<env-id>.<dnsSuffix>`; null where the deployment configures no suffix
+    "loadBalancerIP": "192.0.2.37"             // the first address the env's load balancer gave it, IPv4 or IPv6; null while there is none. Held for the env's lifetime, even stopped
   },
 
   "logsUrl": "https://kubecoder.example.com/logs/acme-widgets-a3efb1",
@@ -216,6 +217,15 @@ env LoadBalancer Service derives its k8s ports from the type: `http`/`https`/`tc
 protocol `TCP`; `udp` → one port, protocol `UDP`; `tcp/udp` → **two** entries on the same port
 number (`TCP` then `UDP`). That Service also sets `externalTrafficPolicy: Local`, which preserves
 the client source IP.
+
+**What an env is reached at (`endpoints.host`):** the controller's own answer, and the one everything
+that links to the env, or shows its share, goes by — no client works it out a second time. It is the
+env's DNS name where the deployment configures a suffix (`exposure.dnsSuffix`), else the first
+**IPv4** address among those the env's load balancer gave it, else `null`. An IPv6 address is never a
+host, since Telegram refuses a whole message for one button that links to one, so an env that has no
+other reads `null` beside its `loadBalancerIP`. Read at each projection, off what the controller
+watches: an address that comes or changes is in the next frame, with no restart. `host` and
+`dnsName` are both **always present**, and a client links to nothing where `host` is `null`.
 
 **Offloaded-port `url` (D086):** an `http` port that opts into HTTPS edge offload (`sslOffload:
 true` in the manifest) has `url = https://<port-name>.<dns-name>` (e.g.
@@ -280,9 +290,9 @@ be exempt. Per-env, like `fleetAdmin`.
 *composed*, not that it is up. `state` and `url` are worker-derived, gated on worker-status-cache
 presence exactly like `codeTunnel`'s: an env the controller holds no status for (stopped,
 unreachable) reads `disabled`. `url` is the controller's own
-`<externalBaseUrl>/environments/{envId}/ssh/open` redirect, present **iff** `state` is `running`,
-never the raw `vscode://vscode-remote/ssh-remote+…` deep link that route targets
-(D089). A `failed` sshd, one stuck `awaiting-identity`, and one running without a certificate while
+`<externalBaseUrl>/environments/{envId}/ssh/open` redirect, present **iff** `state` is `running` and
+`endpoints.host` is not `null`, never the raw `vscode://vscode-remote/ssh-remote+…` deep link that
+route targets (D089). A `failed` sshd, one stuck `awaiting-identity`, and one running without a certificate while
 `stepCa` is configured ride `issues` as warnings like any other advisory — they touch neither pod
 readiness nor lifecycle, and carry no discriminator to branch on.
 
@@ -1241,22 +1251,25 @@ No request body. `204`. Idempotent. The operator's tmux/Claude session is unaffe
 
 ## SSH transport (per environment)
 The env's second way in: an unprivileged `sshd` in the dev container, exposed on the env's own
-LoadBalancer at `<endpoints.dnsName>:22`. **Deployment-wide** (`controllerConfig.sshd`) — no start,
+LoadBalancer at `<endpoints.host>:22`. **Deployment-wide** (`controllerConfig.sshd`) — no start,
 no stop, no per-env toggle — so the family holds exactly one route: the redirect the surfaced
 `capabilities.sshd.url` points at. It is **not** worker-proxied and runs no part of the shared gate;
-it reads the worker-status entry that field is derived from, which holds the raw deep link the
-projection itself never carries.
+it builds the raw deep link, which the projection itself never carries, from the env's host and the
+path in the worker-status entry, the two that field is derived from.
 
 ### `GET /environments/{envId}/ssh/open` — redirect to the Remote-SSH deep link
 **Unauthenticated** — one of the eight open routes this surface declares (Authentication above
 holds the set); every other route here stays bearer-token-protected. No request body and no response
 body — the target is in the
-`Location` header. **307** to the worker's raw
-`vscode://vscode-remote/ssh-remote+ubuntu@<dnsName>/<path>?windowId=_blank` deep link **iff** the
-env's `capabilities.sshd.state` is `running` (D089's shape); every other outcome — unknown / stopped
-/ unreachable env, sshd disabled, or any other state — is a bare **404** with no body, so an
-unauthenticated caller cannot tell them apart. The `ubuntu@` authority is the worker's, so the link
-needs no client-side `Host` stanza.
+`Location` header. **307** to the raw
+`vscode://vscode-remote/ssh-remote+ubuntu@<host>/<path>?windowId=_blank` deep link **iff** the
+env's `capabilities.sshd.state` is `running` and its `endpoints.host` is not `null` (D089's shape);
+every other outcome — unknown / stopped / unreachable env, sshd disabled, any other state, or an env
+that is reached at nothing — is a bare **404** with no body, so an unauthenticated caller cannot tell
+them apart. `<host>` is `endpoints.host` as it stands when the link is followed, and `<path>` what
+the worker reports as `opens` ([worker-api.md](worker-api.md#get-capabilitiessshd)). `ubuntu` is the
+one login the env's sshd accepts, and naming it means that the link needs no client-side `Host`
+stanza.
 
 ---
 
@@ -2362,7 +2375,7 @@ delivered the value.
 | `200` | read; idempotent no-op; a file read, a directory listing and a file find; tunnel state; the editor token; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
 | `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a timer's run now; a headless turn send, passed through with no body. A `wait=ready\|settled` call answers under the same rule, over the snapshot the wait ended on — so a satisfied wait on `/start` is the `200`, and an **expired** one is still the route's own code carrying the current state, never a timeout status |
 | `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied; a timer deleted; a file written or deleted; a manifest check that passed |
-| `307` | the three open redirects: `tunnel/open` and `ssh/open` → the worker's raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
+| `307` | the three open redirects: `tunnel/open` and `ssh/open` → the raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
 | `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, a timer create that breaks a rule of [`POST /timers`](#post-timers--create), a find pattern using glob syntax the find does not support, a headless create the worker refuses as invalid (relayed with the worker's title), or a manifest on restart that is present-but-invalid **or absent from the checkout**, or one sent to the manifest check that is invalid (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value, `secretFiles` key or catalog-declared service key the catalog does not hold, the `github` level's own catalog key when the manifest asks for that level, and a `capabilities` grant name the deployment's `kubeconfigs` do not declare). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
 | `401`/`403` | bad/wrong-surface token; a self-action token for another env; `namespace-not-whitelisted`; on the file routes, `path-outside-work` — a path, a link or a find pattern that leaves `/work` |
 | `404` | unknown env (`not-found`) — the worker-proxied gate's first term, restart's and the manifest check's. On the env resource's three `read` routes — `GET /environments/{envId}`, its `/state` stream and its `/image-drift` — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. The file routes answer `404` for an unknown env under the same rule as `GET /environments/{envId}`, and for nothing at the path. Also: a revoke naming no store record, an approve/deny of an enrollment request that is no longer pending, an unknown timer, and on the env-scoped timer routes an environment with no record or a timer of another project |

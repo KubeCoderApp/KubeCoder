@@ -187,7 +187,7 @@ func describeFixtureCapabilities(t *testing.T, leaves []capabilityLeaf) (map[str
 		"issues":       []any{},
 		"services":     []any{},
 		"ports":        []any{},
-		"endpoints":    map[string]any{"dnsName": "my-env.home"},
+		"endpoints":    map[string]any{"host": "my-env.home", "dnsName": "my-env.home"},
 		"capabilities": assembleCapabilities(t, leaves),
 		"memoryLimit":  "8Gi",
 	})

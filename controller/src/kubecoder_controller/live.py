@@ -15,6 +15,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from ipaddress import ip_address
 from typing import Any
 
 from kubecoder_contracts import ImageCarrierKind, WorkerStatus
@@ -171,7 +172,10 @@ class LivePod:
 
 @dataclass(frozen=True)
 class LiveService:
-    load_balancer_ip: str | None = None  # metallb-assigned, held for the env's lifetime
+    # The first address the load balancer assigned, of either family; held for the env's lifetime.
+    load_balancer_ip: str | None = None
+    # The first IPv4 one, whatever order they come in — the address a link can carry.
+    ipv4: str | None = None
 
 
 # The k8s pod phases that mean the pod is dead for good. THE definition in the tree: status.py
@@ -803,8 +807,12 @@ def pod_liveness_from_obj(obj: Any) -> PodLiveness:
 
 def live_service_from_obj(obj: Any) -> LiveService:
     ingress = _get(obj, "status", "load_balancer", "ingress") or []
-    ip = _get(ingress[0], "ip") if ingress else None
-    return LiveService(load_balancer_ip=ip)
+    ips = [_get(entry, "ip") for entry in ingress]
+    return LiveService(
+        load_balancer_ip=ips[0] if ips else None,
+        # A load balancer that assigns hostnames writes an entry with no ``ip``.
+        ipv4=next((ip for ip in ips if ip is not None and ip_address(ip).version == 4), None),
+    )
 
 
 class LiveCache:

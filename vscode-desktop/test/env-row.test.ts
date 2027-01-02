@@ -26,7 +26,7 @@ function environment(overrides: Partial<Environment> = {}): Environment {
       samba: { enabled: false },
       sshd: { enabled: false },
     },
-    endpoints: { dnsName: 'kubecoder-a1b2c3.home' },
+    endpoints: { host: 'kubecoder-a1b2c3.home', dnsName: 'kubecoder-a1b2c3.home' },
     memoryLimit: '8Gi',
     storage: { envFolder: '/envs/kubecoder-a1b2c3' },
     createdAt: '2026-08-01T09:00:00Z',

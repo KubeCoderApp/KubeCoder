@@ -1,5 +1,5 @@
-"""The env's composed shape — the services and tools its manifest declares, and the ports it
-publishes.
+"""The env's composed shape — the services and tools its manifest declares, the host it is reached
+at, and the ports it publishes.
 
 Derived ONCE for the two places that state it: the env file the composer bakes into the pod
 (``podcomposer._worker_env``) and the env card the store projects
@@ -55,17 +55,29 @@ def normalized_tools(manifest: Manifest) -> list[tuple[str, list[int], bool]]:
     return result
 
 
-def application_ports(manifest: Manifest, env_id: str, *, dns_suffix: str) -> list[Port]:
-    """The manifest's application ports, each with the URL its type derives — and, for an
-    ``sslOffload`` http port, the https edge host with no ``:port`` (D086)."""
-    dns = naming.dns_name(env_id, dns_suffix=dns_suffix)
+def reached_at(env_id: str, *, dns_suffix: str, address: str | None) -> str | None:
+    """The one host an env is reached at: its DNS name where the deployment configures a suffix,
+    else ``address`` — the IPv4 address its Service's load balancer gave it — else ``None``.
+
+    Everything that shows a link, or the share, takes this answer. ``address`` is never an IPv6 one
+    (:attr:`~kubecoder_controller.live.LiveService.ipv4`): Telegram refuses a whole card for one
+    button that links to such an address."""
+    return naming.dns_name(env_id, dns_suffix=dns_suffix) or address
+
+
+def application_ports(
+    manifest: Manifest, env_id: str, *, host: str | None, dns_suffix: str
+) -> list[Port]:
+    """The manifest's application ports, each with the URL its type derives on ``host``, the env's
+    :func:`reached_at` — and, for an ``sslOffload`` http port, the https edge host with no ``:port``
+    (D086)."""
     return [
         Port(
             name=p.name,
             port=p.port,
             type=p.type,
             url=_port_url(
-                dns,
+                host,
                 p.port,
                 p.type,
                 offload_host=(
@@ -80,7 +92,7 @@ def application_ports(manifest: Manifest, env_id: str, *, dns_suffix: str) -> li
 
 
 def service_exposed_ports(
-    service: ServiceConfig, expose: list[int], dns_name: str
+    service: ServiceConfig, expose: list[int], host: str | None
 ) -> list[ExposedPort]:
     """The ports one ``services`` entry publishes, typed from the catalog entry's own ``ports`` —
     an exposed port the catalog does not declare is ``tcp``. A catalog port is never offloadable,
@@ -90,26 +102,26 @@ def service_exposed_ports(
         ExposedPort(
             port=port,
             type=port_types.get(port, PortType.tcp),
-            url=_port_url(dns_name, port, port_types.get(port, PortType.tcp)),
+            url=_port_url(host, port, port_types.get(port, PortType.tcp)),
         )
         for port in expose
     ]
 
 
 def _port_url(
-    dns: str | None, port: int, type_: PortType, offload_host: str | None = None
+    host: str | None, port: int, type_: PortType, offload_host: str | None = None
 ) -> str | None:
-    if dns is None:
+    if host is None:
         return None
     # HTTPS edge offload (D086, slice 026): an offloaded http port's URL is the https edge
-    # hostname with NO ``:port`` — a NEW branch that shares only the ``if dns is None`` presence
+    # hostname with NO ``:port`` — a NEW branch that shares only the ``if host is None`` presence
     # guard above (C2), never the ``:{port}`` formatter below. ``offload_host`` is supplied only
     # by application_ports for an offloaded port; it defaults None so the service-catalog call
     # site (catalog exposed ports are never offloadable) is unaffected.
     if offload_host is not None:
         return f"https://{offload_host}"
     if type_ == PortType.http:
-        return f"http://{dns}:{port}"
+        return f"http://{host}:{port}"
     if type_ == PortType.https:
-        return f"https://{dns}:{port}"
+        return f"https://{host}:{port}"
     return None  # tcp / udp / tcp/udp (e.g. raw TCP like postgres) are not URL-addressable

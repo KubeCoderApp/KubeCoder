@@ -493,8 +493,8 @@ def _port_links(env: Environment) -> list[str]:
 
 def _samba_line(env: Environment) -> str | None:
     """The samba ``/work`` share connection line (slice 069): a single copyable ``<code>`` body
-    line in the Windows UNC form ``\\\\<dns_name>\\work``, built from the env's existing
-    ``endpoints.dns_name``. Like the non-URL L4 port links it is **body text, not a button** — a
+    line in the Windows UNC form ``\\\\<host>\\work``, built from the env's own
+    ``endpoints.host``. Like the non-URL L4 port links it is **body text, not a button** — a
     UNC path is not a tappable Telegram URL, no more than the ``smb://`` form it replaced. It
     carries **no username**: the share is authenticated, but the client prompts for the account,
     so baking one into the copyable path only makes it wrong for anyone else (slice 085).
@@ -503,15 +503,15 @@ def _samba_line(env: Environment) -> str | None:
     says the controller composed the Samba sidecar into env pods at all — with samba absent
     fleet-wide there is nothing to mount, so the line does not render. On top of that (D170 has
     consumers apply their own gates) the env must be ``running`` — the share is reachable only
-    while the pod is up — AND its ``dns_name`` populated, since a just-started env with no DNS
-    name would print a broken path. The ``dns_name`` is HTML-escaped like every other
-    operator-facing string (a ``\\`` is not an HTML entity, but the host is still untrusted
-    input); the share name (``work``) is hard-coded and the default ``:445`` port is omitted."""
+    while the pod is up — AND have a ``host``, since one that is reached at nothing would print a
+    broken path. The ``host`` is HTML-escaped like every other operator-facing string (a ``\\`` is
+    not an HTML entity, but the host is still untrusted input); the share name (``work``) is
+    hard-coded and the default ``:445`` port is omitted."""
     if not env.capabilities.samba.enabled:
         return None
-    if env.status != EnvStatus.running or not env.endpoints.dns_name:
+    if env.status != EnvStatus.running or env.endpoints.host is None:
         return None
-    return f"Files (SMB): <code>\\\\{esc(env.endpoints.dns_name)}\\work</code>"
+    return f"Files (SMB): <code>\\\\{esc(env.endpoints.host)}\\work</code>"
 
 
 # The failed-step body's section ceiling: a hard cap on the cumulative rendered length of the
@@ -919,8 +919,8 @@ def _sshd_control(env: Environment) -> InlineKeyboardButton | None:
     deployment-wide and always on.
 
     The gate is the surfaced ``capabilities.sshd.url`` alone — the controller projects it exactly
-    while the in-pod sshd is running, so there is nothing to open without it and no second state
-    to read."""
+    while the in-pod sshd is running and the env is reached at a host, so there is nothing to open
+    without it and no second state to read."""
     url = env.capabilities.sshd.url
     if not url:
         return None

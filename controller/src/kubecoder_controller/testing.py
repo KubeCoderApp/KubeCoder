@@ -389,7 +389,7 @@ def seed_worker_status(
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
     sshd_state: str = "disabled",
-    sshd_url: str | None = None,
+    sshd_opens: str | None = None,
     sshd_certificate_not_after: datetime | None = None,
     editor_state: str = "starting",
     editor_opens: str | None = None,
@@ -413,7 +413,7 @@ def seed_worker_status(
         code_tunnel=TunnelStatus(state=TunnelState(tunnel_state), url=tunnel_url),
         sshd=SshdStatus(
             state=SshdState(sshd_state),
-            url=sshd_url,
+            opens=sshd_opens,
             certificate_not_after=sshd_certificate_not_after,
         ),
         editor=EditorStatus(state=EditorState(editor_state), opens=editor_opens, port=editor_port),

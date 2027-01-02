@@ -756,7 +756,9 @@ def make_env(
             sshd=SshdCapability(enabled=sshd_enabled, state=sshd_state, url=sshd_url),
         ),
         ports=ports if ports is not None else [],
-        endpoints=Endpoints(dns_name=f"{env_id}.home", loadBalancerIP="10.2.1.37"),
+        endpoints=Endpoints(
+            host=f"{env_id}.home", dns_name=f"{env_id}.home", loadBalancerIP="192.0.2.37"
+        ),
         logs_url=logs_url,
         memory_limit="8Gi",
         storage=Storage(env_folder=f"/zfs/{env_id}"),

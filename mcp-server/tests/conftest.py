@@ -131,7 +131,7 @@ def env_json(
             "samba": {"enabled": True},
             "sshd": {"enabled": False, "state": "disabled"},
         },
-        "endpoints": {"dnsName": f"{env_id}.home"},
+        "endpoints": {"host": f"{env_id}.home", "dnsName": f"{env_id}.home"},
         "setupRunning": False,
         "memoryLimit": "8Gi",
         "storage": {"envFolder": f"/zfs/{env_id}"},

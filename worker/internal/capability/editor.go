@@ -241,9 +241,10 @@ func logEditorOutput(out io.Reader) {
 	}
 }
 
-// editorLaunch applies the rule both deep links share (deepLinkPath) as a path on disk: the one
+// editorLaunch applies the tunnel deep link's rule (deepLinkPath) as a path on disk: the one
 // .code-workspace file at the launch folder's top level opens as a workspace, and a folder holding
-// none, or two or more, opens as the folder. It returns the `serve-web` flag and the path.
+// none, or two or more, opens as the folder. It returns the `serve-web` flag and the path, which is
+// also what a Remote-SSH window opens.
 func editorLaunch(cfg *config.Config) (flag, path string) {
 	dir := cfg.LaunchCwd()
 	if ws := singleWorkspaceFile(dir); ws != "" {

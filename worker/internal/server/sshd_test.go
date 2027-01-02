@@ -44,10 +44,10 @@ func put(t *testing.T, h http.Handler, path, token, body string) *httptest.Respo
 
 func TestSshdStatusRoute(t *testing.T) {
 	notAfter := time.Date(2026, 6, 23, 18, 25, 10, 0, time.UTC)
-	url := "vscode://vscode-remote/ssh-remote+ubuntu@ns-proj-abc123.home/work/proj?windowId=_blank"
+	opens := "/work/proj"
 	fake := &internaltest.FakeSshd{IsEnabled: true, Report: contracts.SshdStatus{
 		State:               contracts.SshdStateRunning,
-		Url:                 &url,
+		Opens:               &opens,
 		CertificateNotAfter: &notAfter,
 	}}
 	h := server.New(sshdRuntime(t, sshdOpts(), fake))
@@ -61,8 +61,8 @@ func TestSshdStatusRoute(t *testing.T) {
 	if got.State != contracts.SshdStateRunning {
 		t.Errorf("state = %q, want running", got.State)
 	}
-	if got.Url == nil || *got.Url != url {
-		t.Errorf("url = %v, want %q", got.Url, url)
+	if got.Opens == nil || *got.Opens != opens {
+		t.Errorf("opens = %v, want %q", got.Opens, opens)
 	}
 	if got.CertificateNotAfter == nil || !got.CertificateNotAfter.Equal(notAfter) {
 		t.Errorf("certificateNotAfter = %v, want %v", got.CertificateNotAfter, notAfter)

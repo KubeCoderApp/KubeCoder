@@ -43,7 +43,6 @@ class WorkerSshd(CamelModel):
     this file. The host identity is NOT here — it is a secret the controller pushes over surface ③.
     """
 
-    host: str  # the env's DNS name — the authority the worker builds its ssh-remote deep link on
     port: int  # the IN-POD listener; the env's LoadBalancer Service maps 22 onto it
     # verbatim OpenSSH public-key lines from `controllerConfig.sshd.authorizedKeys` — the whole
     # user-auth story (pubkey only, no PAM, no passwords)
@@ -109,10 +108,13 @@ class WorkerEnvConfig(CamelModel):
 
     env_id: str
     cwd: str  # relative to /work; Claude launches here (D041)
-    # The env's DNS name (`<env-id>.<deployment dnsSuffix>`) — the authority every URL below is
-    # built on, and the same value `sshd.host` carries where that block is composed. Env-wide
-    # because a pod without sshd has a DNS name too.
-    dns_name: str
+    # The one host the env is reached at, as `Endpoints.host` had it when this pod was composed —
+    # the authority every URL below is built on — and null where the env had none then. Required, no
+    # default: a defaulted null reads as "reached at nothing" from a compose that forgot to fill it.
+    host: str | None
+    # The env's DNS name (`<env-id>.<deployment dnsSuffix>`); null where the deployment configures
+    # no suffix. Required, as `host` is.
+    dns_name: str | None
     # The dev container's memory limit, verbatim from the profile the pod was composed with (a
     # Kubernetes quantity, e.g. "9Gi").
     memory_limit: str

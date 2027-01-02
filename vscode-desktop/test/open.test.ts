@@ -29,7 +29,7 @@ function environment(envId: string, overrides: Partial<Environment> = {}): Envir
       samba: { enabled: false },
       sshd: { enabled: true },
     },
-    endpoints: { dnsName: envId + '.home' },
+    endpoints: { host: envId + '.home', dnsName: envId + '.home' },
     memoryLimit: '8Gi',
     storage: { envFolder: '/envs/' + envId },
     createdAt: '2026-08-01T09:00:00Z',
@@ -50,7 +50,7 @@ function tunnelling(envId: string, state: TunnelState): Environment {
 
 // --- the deep link, rewritten ---------------------------------------------------------------
 
-// The worker's own SSH deep link (worker/internal/capability/sshd.go), as the controller's `307`
+// The SSH deep link (controller/src/kubecoder_controller/store.py), as the controller's `307`
 // hands it over. The handler prefix becomes the scheme, the relative path gets its leading slash
 // back, and `windowId=_blank` goes — that query is what forces a new window, so keeping it would
 // make the in-window half impossible.
@@ -144,13 +144,25 @@ test('the user and the case of an ssh authority do not decide the match', () => 
   assert.strictEqual(sshAttachment('ssh-remote+someone@ENV-A.home', fleet), 'env-a');
 });
 
-// An environment whose DNS name is empty matches nothing: the empty authority of a window that
-// never had one would otherwise land on it.
-test('an environment with no dns name matches no window', () => {
-  assert.strictEqual(
-    sshAttachment('ssh-remote+ubuntu@', [environment('env-a', { endpoints: { dnsName: '' } })]),
-    undefined
-  );
+// The host decides, and not the name: an environment without a DNS name is reached at its address,
+// and a window on that address is attached to it.
+test('a window on an address matches the environment reached at it', () => {
+  const fleet = [
+    environment('env-a', { endpoints: { host: '192.0.2.37', dnsName: null } }),
+    environment('env-b', { endpoints: { host: '192.0.2.38', dnsName: 'env-b.home' } }),
+  ];
+
+  assert.strictEqual(sshAttachment('ssh-remote+ubuntu@192.0.2.37', fleet), 'env-a');
+  assert.strictEqual(sshAttachment('ssh-remote+ubuntu@env-b.home', fleet), undefined);
+});
+
+// An environment that is reached at nothing matches nothing, the empty authority of a window that
+// never had one included.
+test('an environment without a host matches no window', () => {
+  const fleet = [environment('env-a', { endpoints: { host: null, dnsName: null } })];
+
+  assert.strictEqual(sshAttachment('ssh-remote+ubuntu@', fleet), undefined);
+  assert.strictEqual(sshAttachment('ssh-remote+ubuntu@null', fleet), undefined);
 });
 
 // The tunnel authority has no surface-① counterpart, so the candidates are the environments whose

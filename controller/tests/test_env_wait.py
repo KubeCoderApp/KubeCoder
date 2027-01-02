@@ -90,7 +90,7 @@ def _env(
             samba=SambaCapability(enabled=False),
             sshd=SshdCapability(enabled=False),
         ),
-        endpoints=Endpoints(dns_name=f"{ENV_ID}.home", load_balancer_ip=None),
+        endpoints=Endpoints(host=f"{ENV_ID}.home", dns_name=f"{ENV_ID}.home"),
         memory_limit="8Gi",
         storage=Storage(env_folder=f"/zpool-dev/{ENV_ID}"),
         created_at=datetime(2026, 9, 8, 12, 0, tzinfo=UTC),

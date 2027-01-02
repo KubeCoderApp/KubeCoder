@@ -664,7 +664,7 @@ def _maxed_env(status: EnvStatus, *, nports: int, logs_url: str | None = None) -
     # the budget must account for; this shape drives the setup-section rendered length to its
     # maximum (~150 one-char lines fill the ceiling), the exact axis the earlier tests missed.
     # nports app + nports service ports each carry an absurdly long url; the env_id + name make both
-    # the label line and its secondary env_id line render, and the dns_name feeds the samba line.
+    # the label line and its secondary env_id line render, and the host feeds the samba line.
     long_url = "http://" + "h" * 4000
     ports = [
         Port(name="p" * 60, port=5000 + i, type=PortType.http, url=long_url) for i in range(nports)
@@ -793,7 +793,7 @@ def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5 / sli
     assert "Open in Headlamp" in text
     assert "more failed" in text  # setup IS packed to its cap (non-vacuous guard)
     assert 0 < len(_issue_lines(text)) < _MAXED_ISSUE_COUNT  # issues packed to their cap too
-    assert "Files (SMB):" in text  # samba line present (samba enabled + running + dns_name)
+    assert "Files (SMB):" in text  # samba line present (samba enabled + running + host)
     assert len(text) < 4096
 
 
@@ -853,10 +853,10 @@ def test_port_links_hidden_on_non_running_env() -> None:  # R5
 
 def test_env_detail_running_renders_samba_work_line() -> None:  # slice 069 (BT-01) / 085 (§5)
     # A running env of a samba-composed deployment surfaces the /work share as a single copyable
-    # <code> body line (not a button) in the Windows UNC form \\<dns_name>\work — no username and
+    # <code> body line (not a button) in the Windows UNC form \\<host>\work — no username and
     # no smb:// scheme. (The escaping of the host is pinned by the next test.)
     env = ready_env("e-1")
-    assert env.endpoints.dns_name == "e-1.home"
+    assert env.endpoints.host == "e-1.home"
     assert env.capabilities.samba.enabled
     msg = render.env_detail(env)
     assert "Files (SMB): <code>\\\\e-1.home\\work</code>" in msg.text
@@ -864,13 +864,26 @@ def test_env_detail_running_renders_samba_work_line() -> None:  # slice 069 (BT-
     assert "pvginkel@" not in msg.text
 
 
-def test_env_detail_samba_line_escapes_the_dns_name() -> None:  # slice 085 (§5)
+def test_env_detail_samba_line_is_on_the_address_of_an_env_without_a_dns_name() -> None:
+    # The line goes by the one host the controller says the env is reached at, never by the name: an
+    # env without one is reached at its address.
+    env = ready_env("e-1").model_copy(
+        update={
+            "endpoints": Endpoints(host="192.0.2.37", dns_name=None, loadBalancerIP="2001:db8::37")
+        }
+    )
+    assert "Files (SMB): <code>\\\\192.0.2.37\\work</code>" in render.env_detail(env).text
+
+
+def test_env_detail_samba_line_escapes_the_host() -> None:  # slice 085 (§5)
     # The line's delimiters changed, not its escaping: the host is still untrusted text going into
     # an HTML message, so it goes through esc() like every other body string. A `\` is not an HTML
     # entity, which is exactly why this needs pinning — the previous smb:// form was never covered
     # either, so a future edit could drop the escape from the f-string with the suite still green.
     env = ready_env("e-1").model_copy(
-        update={"endpoints": Endpoints(dns_name="a&b<c>.home", loadBalancerIP="10.2.1.37")}
+        update={
+            "endpoints": Endpoints(host="a&b<c>.home", dns_name=None, loadBalancerIP="192.0.2.37")
+        }
     )
     msg = render.env_detail(env)
     assert "Files (SMB): <code>\\\\a&amp;b&lt;c&gt;.home\\work</code>" in msg.text
@@ -879,10 +892,10 @@ def test_env_detail_samba_line_escapes_the_dns_name() -> None:  # slice 085 (§5
 
 def test_env_detail_samba_absent_when_capability_disabled() -> None:  # slice 085 (§5, D170)
     # The deployment-wide signal is the first gate: when the controller composed no Samba sidecar
-    # into env pods there is nothing to mount, so a running env with a populated dns_name still
+    # into env pods there is nothing to mount, so a running env that is reached at a host still
     # shows no line at all — the line is absent, not dead.
     env = make_env("e-1", status=EnvStatus.running, samba_enabled=False)
-    assert env.endpoints.dns_name  # the two older gates would both pass
+    assert env.endpoints.host  # the two older gates would both pass
     msg = render.env_detail(env)
     assert "Files (SMB)" not in msg.text
     assert "\\\\" not in msg.text
@@ -890,21 +903,19 @@ def test_env_detail_samba_absent_when_capability_disabled() -> None:  # slice 08
 
 def test_env_detail_samba_absent_on_non_running_env() -> None:  # slice 069 (BT-01)
     # The share is only reachable while the pod is up, so the samba line stays gated on `running`
-    # on top of the capability signal — a stopped env (with a populated dns_name) shows no line.
+    # on top of the capability signal — a stopped env (which keeps its host) shows no line.
     env = make_env("e-1", status=EnvStatus.stopped)
     assert env.capabilities.samba.enabled  # the capability gate would pass
-    assert env.endpoints.dns_name  # dns_name is still populated on a stopped env
+    assert env.endpoints.host  # a stopped env is still reached at its host
     msg = render.env_detail(env)
     assert "\\\\" not in msg.text
     assert "Files (SMB)" not in msg.text
 
 
-def test_env_detail_samba_absent_when_dns_name_empty_on_running_env() -> None:  # slice 069 (BT-01)
-    # The additional guard: on a just-started running env whose dns_name is not yet populated, the
-    # block is skipped rather than rendering a broken/half UNC path.
-    env = ready_env("e-1").model_copy(
-        update={"endpoints": Endpoints(dns_name="", loadBalancerIP="10.2.1.37")}
-    )
+def test_env_detail_samba_absent_on_a_running_env_without_a_host() -> None:  # slice 069 (BT-01)
+    # The additional guard: on a running env that is reached at nothing yet, the block is skipped
+    # rather than rendering a broken/half UNC path.
+    env = ready_env("e-1").model_copy(update={"endpoints": Endpoints(host=None, dns_name=None)})
     assert env.capabilities.samba.enabled  # the capability gate would pass
     msg = render.env_detail(env)
     assert "\\\\" not in msg.text
@@ -1320,7 +1331,7 @@ def test_env_detail_named_shows_name_title_and_secondary_env_id() -> None:  # TS
 def test_env_detail_unnamed_suppresses_secondary_env_id_line() -> None:  # TS-02-03
     # An unnamed env's title is the env_id, and the env_id is NOT printed twice — there is exactly
     # one bold env_id line and no separate secondary identifier line. (The env_id also rides inside
-    # the running env's samba dns_name, which is not a duplicate bare-identifier line.)
+    # the running env's samba host, which is not a duplicate bare-identifier line.)
     msg = render.env_detail(make_env("e-1", name=None, status=EnvStatus.running))
     lines = msg.text.splitlines()
     assert "<b>e-1</b>" in lines  # the bold env-id title line

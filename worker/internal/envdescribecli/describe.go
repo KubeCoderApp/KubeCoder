@@ -6,7 +6,7 @@
 //   - the mounted env.json, for every COMPOSE-TIME fact — the env-level `preamble.instructions` and
 //     the per-service/tool `instructionSections` (D147), the application ports, the composed service
 //     list with the ports each publishes and the memory limit each runs under, the dev container's
-//     memory limit, the DNS name, the image-builder flag and
+//     memory limit, the host the env is reached at, its DNS name, the image-builder flag and
 //     the three composed capabilities (the github grant level, fleet reach, the Samba sidecar).
 //     That file is written only immediately before the pod that mounts it is created
 //     (worker-api.md), so what it carries is what THIS pod was composed from: a `.kubecoder/config.yaml`
@@ -74,12 +74,14 @@ type Deps struct {
 	// InstructionSections are the per-service/tool blurbs (cfg.Env.InstructionSections), read locally
 	// and joined by name with Services for their ports.
 	InstructionSections []contracts.InstructionSection
-	// DNSName, MemoryLimit, Ports, Services, ImageBuilder, Github, FleetAdmin and Samba are the
-	// compose-time half, read straight off the mounted env.json (cfg.Env): the env's DNS name, the dev
-	// container's memory limit (D030 — there is deliberately no CPU limit), the application ports the
-	// manifest declared, the service sidecars the pod carries with the ports each publishes, whether
-	// this pod carries the image builder, the github grant level this pod's token was composed for,
-	// whether it carries fleet reach, and whether the deployment composed the Samba /work sidecar.
+	// Host, DNSName, MemoryLimit, Ports, Services, ImageBuilder, Github, FleetAdmin and Samba are the
+	// compose-time half, read straight off the mounted env.json (cfg.Env): the host the env is reached
+	// at and its DNS name, each "" where the file holds null, the dev container's memory limit
+	// (D030 — there is deliberately no CPU limit), the application ports the manifest declared, the
+	// service sidecars the pod carries with the ports each publishes, whether this pod carries the
+	// image builder, the github grant level this pod's token was composed for, whether it carries fleet
+	// reach, and whether the deployment composed the Samba /work sidecar.
+	Host         string
 	DNSName      string
 	MemoryLimit  string
 	Ports        []contracts.Port
@@ -119,10 +121,14 @@ type describeView struct {
 	// Setup is where pod-start setup stands (running, done, failed or not-reported), a fact beside
 	// Status rather than a value of it: the env is `running` throughout. StatusText is the human
 	// rundown's status line, which carries both.
-	Setup        string           `json:"setup"`
-	StatusText   string           `json:"-"`
-	MemoryLimit  string           `json:"memoryLimit"`
-	DNSName      string           `json:"dnsName"`
+	Setup       string `json:"setup"`
+	StatusText  string `json:"-"`
+	MemoryLimit string `json:"memoryLimit"`
+	// Host is what the env is reached at, and DNSName its name; each is null where there is none. The
+	// human rundown says the host alone. A program outside this repository reads `dnsName` to address
+	// the env by.
+	Host         *string          `json:"host"`
+	DNSName      *string          `json:"dnsName"`
 	Issues       []issueView      `json:"issues"`
 	Capabilities capabilitiesView `json:"capabilities"`
 	Instructions string           `json:"instructions"`
@@ -295,7 +301,7 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 
 	ports := make([]appPortView, 0, len(d.Ports))
 	for _, p := range d.Ports {
-		ports = append(ports, appPortView{Name: p.Name, Port: p.Port, Type: string(p.Type), URL: derefURL(p.Url)})
+		ports = append(ports, appPortView{Name: p.Name, Port: p.Port, Type: string(p.Type), URL: deref(p.Url)})
 	}
 
 	issues := make([]issueView, 0, len(env.Issues))
@@ -321,7 +327,8 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		Setup:       string(env.SetupState()),
 		StatusText:  env.StatusText(),
 		MemoryLimit: d.MemoryLimit,
-		DNSName:     d.DNSName,
+		Host:        nullable(d.Host),
+		DNSName:     nullable(d.DNSName),
 		Issues:      issues,
 		Capabilities: capabilitiesView{
 			Github:         d.Github,
@@ -377,7 +384,7 @@ func toTerminationView(t *controllerclient.ServiceTermination) *terminationView 
 func toPortViews(ports []contracts.ExposedPort) []portView {
 	out := make([]portView, 0, len(ports))
 	for _, p := range ports {
-		out = append(out, portView{Port: p.Port, Type: string(p.Type), URL: derefURL(p.Url)})
+		out = append(out, portView{Port: p.Port, Type: string(p.Type), URL: deref(p.Url)})
 	}
 	return out
 }
@@ -392,16 +399,25 @@ func staleImageWarning(s controllerclient.ComposedImage) string {
 	return fmt.Sprintf("The %s container runs an older image than %s now resolves to. Run kc env restart to pick it up.", s.Name, s.Image)
 }
 
-// derefURL flattens the env file's optional URL (absent for the L4 port types, which are addressed as
-// a bare host:port) to the empty string the views carry.
-func derefURL(u *string) string {
-	if u == nil {
+// deref flattens an optional string to the empty one: a port's URL, absent for the L4 port types
+// (addressed as a bare host:port), is "" in the views, and the human rundown reads the host so.
+func deref(s *string) string {
+	if s == nil {
 		return ""
 	}
-	return *u
+	return *s
 }
 
-// renderHuman writes the readable rundown: a header block (name/status/mode/memory/dns), the issues
+// nullable is the inverse, for the two facts a program addresses the env by: an empty string would
+// pass for an address.
+func nullable(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// renderHuman writes the readable rundown: a header block (name/status/mode/memory/host), the issues
 // channel, the capabilities, the env-level instructions, then three sections — the tool/service
 // blurbs (plus the image builder where the pod carries one), the composed services with their live
 // state, and the application ports — and last the declared repos. An empty section renders `(none)`,
@@ -415,7 +431,7 @@ func renderHuman(out io.Writer, v describeView) {
 	fmt.Fprintf(out, "status:       %s\n", v.StatusText)
 	fmt.Fprintf(out, "mode:         %s\n", v.Mode)
 	fmt.Fprintf(out, "memory limit: %s\n", orNone(v.MemoryLimit))
-	fmt.Fprintf(out, "dns name:     %s\n", orNone(v.DNSName))
+	fmt.Fprintf(out, "reached at:   %s\n", orNone(deref(v.Host)))
 
 	// The issues channel rides directly under the header, ahead of the rundown it explains: on a
 	// recovery env every section below but the primary repo is empty, and this is the only thing

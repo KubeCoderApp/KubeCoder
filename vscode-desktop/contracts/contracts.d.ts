@@ -146,7 +146,8 @@ export interface EditorCapability {
 export type EditorCapabilityState = "none" | "starting" | "running" | "failed";
 
 export interface Endpoints {
-  dnsName: string;
+  host: string | null;
+  dnsName: string | null;
   loadBalancerIP?: string | null;
 }
 
@@ -396,7 +397,7 @@ export interface RepoItem {
  * when the `controllerConfig.samba` block is present and into none when it is absent, so this
  * flag is identical on every environment in a snapshot. It is not a per-env toggle, and no
  * manifest can opt an env in or out. Consumers that render the SMB share (host from
- * `Endpoints.dns_name`, share fixed at `work`) gate on it so a samba-less deployment shows no
+ * `Endpoints.host`, share fixed at `work`) gate on it so a samba-less deployment shows no
  * share; they apply their own status/reachability gates on top — `enabled` says the sidecar is
  * composed, not that it is up.
  */
@@ -559,7 +560,8 @@ export type SetupStepStatus = "running" | "succeeded" | "failed" | "skipped";
  * up. ``state`` and ``url`` are worker-derived and gated on worker-status-cache presence exactly
  * like :class:`CodeTunnelCapability`'s: an env the controller holds no status for reads
  * ``disabled``. ``url`` is the controller's own https ``ssh/open`` redirect, present iff
- * ``state`` is ``running`` — never the raw ``vscode://`` deep link that route targets (D089).
+ * ``state`` is ``running`` and the env has an `Endpoints.host` — never the raw ``vscode://`` deep
+ * link that route targets (D089).
  */
 export interface SshdCapability {
   enabled: boolean;
@@ -716,7 +718,8 @@ export interface WorkerCodeTunnel {
 export interface WorkerEnvConfig {
   envId: string;
   cwd: string;
-  dnsName: string;
+  host: string | null;
+  dnsName: string | null;
   memoryLimit: string;
   github: WorkerGithub;
   codeTunnel?: WorkerCodeTunnel | null;
@@ -780,7 +783,6 @@ export interface WorkerService {
  * this file. The host identity is NOT here — it is a secret the controller pushes over surface ③.
  */
 export interface WorkerSshd {
-  host: string;
   port: number;
   authorizedKeys: string[];
 }

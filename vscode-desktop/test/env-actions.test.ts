@@ -62,7 +62,7 @@ function environment(overrides: Partial<Environment> = {}): Environment {
       samba: { enabled: true },
       sshd: { enabled: false },
     },
-    endpoints: { dnsName: 'env-a.home' },
+    endpoints: { host: 'env-a.home', dnsName: 'env-a.home' },
     memoryLimit: '8Gi',
     storage: { envFolder: '/envs/env-a' },
     createdAt: '2026-08-01T09:00:00Z',
@@ -223,7 +223,11 @@ test('the samba token follows the share, not the status alone', () => {
     ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' restart delete rename'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ endpoints: { dnsName: '' } }), OPEN_ON, false),
+    environmentContextValue(
+      environment({ endpoints: { host: null, dnsName: null } }),
+      OPEN_ON,
+      false
+    ),
     ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' restart delete rename'
   );
 });
@@ -353,8 +357,13 @@ test('the open tokens lead the context value', () => {
   );
 });
 
-test('the share is the env DNS name under the three gates', () => {
+test('the share is on the host the env is reached at, under the three gates', () => {
+  const unnamed = (host: string | null): Environment =>
+    environment({ endpoints: { host, dnsName: null } });
+
   assert.strictEqual(sambaHost(environment()), 'env-a.home');
+  assert.strictEqual(sambaHost(unnamed('192.0.2.37')), '192.0.2.37');
+  assert.strictEqual(sambaHost(unnamed(null)), undefined);
   assert.strictEqual(sambaHost(environment({ status: 'starting' })), undefined);
 });
 

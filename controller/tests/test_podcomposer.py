@@ -172,11 +172,13 @@ def test_env_config_map_is_worker_contract() -> None:
     assert env["controlPort"] == 44555
 
 
-def test_env_config_map_carries_the_pods_dns_name_and_memory_limit() -> None:
-    # The env's DNS name and the limit the PROFILE this compose sized the dev container with, so
-    # the file states what the pod runs under rather than what its manifest asks for today.
+def test_env_config_map_carries_the_pods_host_name_and_memory_limit() -> None:
+    # What the env is reached at, its DNS name, and the limit the PROFILE this compose sized the dev
+    # container with, so the file states what the pod runs under rather than what its manifest asks
+    # for today.
     env = json.loads(_compose().config_map["data"]["env.json"])
-    assert env["dnsName"] == naming.dns_name(ENV_ID, dns_suffix="home")
+    assert env["host"] == f"{ENV_ID}.home"
+    assert env["dnsName"] == f"{ENV_ID}.home"
     assert env["memoryLimit"] == "8Gi"
 
 
@@ -5776,12 +5778,11 @@ def _compose_sshd(manifest_dict=None, *, config_block=None):
 
 
 def test_sshd_block_composed_into_env_json() -> None:
-    # V12/V06: an enabled deployment composes the worker's sshd block on EVERY env — the env's DNS
-    # name as the deep-link authority, the IN-POD listener (never the 22 the Service publishes), and
-    # the configured keys verbatim.
+    # V12/V06: an enabled deployment composes the worker's sshd block on EVERY env — the IN-POD
+    # listener (never the 22 the Service publishes) and the configured keys verbatim. No host: the
+    # controller builds the deep link, on the one it has when the link is followed.
     env = json.loads(_compose_sshd().config_map["data"]["env.json"])
     assert env["sshd"] == {
-        "host": f"{ENV_ID}.home",
         "port": 44522,
         "authorizedKeys": SSHD_CONFIG_BLOCK["authorizedKeys"],
     }
@@ -5930,9 +5931,9 @@ def test_no_sshd_composition_when_disabled() -> None:
 
 
 def test_configured_dns_suffix_reaches_every_composed_name() -> None:
-    # The three names composition mints from the suffix, all under one non-default value: the env
-    # Service's hostname annotation, the worker's sshd deep-link authority, and the front Service's
-    # server-name. No composed object carries a `.home` of its own.
+    # The names composition mints from the suffix, all under one non-default value: the env
+    # Service's hostname annotation, the host and the name in the env's own file, and the front
+    # Service's server-name. No composed object carries a `.home` of its own.
     composed = _compose_manifest(
         _offloaded_manifest([{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]),
         config_dict={
@@ -5944,7 +5945,8 @@ def test_configured_dns_suffix_reaches_every_composed_name() -> None:
     host = f"{ENV_ID}.envs.example.test"
 
     assert composed.service["metadata"]["annotations"] == {"dns.webathome.org/hostname": host}
-    assert json.loads(composed.config_map["data"]["env.json"])["sshd"]["host"] == host
+    env = json.loads(composed.config_map["data"]["env.json"])
+    assert (env["host"], env["dnsName"]) == (host, host)
     assert (
         composed.front_services[0]["metadata"]["annotations"]["nginx.webathome.org/server-name"]
         == f"web.{host}"

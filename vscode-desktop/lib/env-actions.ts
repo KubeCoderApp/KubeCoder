@@ -148,16 +148,16 @@ export function contextMenuVerbs(status: EnvStatus): ContextMenuVerb[] {
 
 // The host serving the env's `/work` share, under the same three gates the bot's card runs for
 // its SMB line: the deployment-wide capability says the sidecar is COMPOSED, and the env being up
-// with a populated DNS name sits on top of that rather than being folded into it. Undefined is
+// and reached at a host sits on top of that rather than being folded into it. Undefined is
 // "no share to open", which is what takes the button off the row.
 export function sambaHost(env: Environment): string | undefined {
   if (!env.capabilities.samba.enabled) {
     return undefined;
   }
-  if (env.status !== 'running' || !env.endpoints.dnsName) {
+  if (env.status !== 'running' || env.endpoints.host === null) {
     return undefined;
   }
-  return env.endpoints.dnsName;
+  return env.endpoints.host;
 }
 
 // How the share opens: the URL the desktop's own opener takes, and — on Windows — the UNC path

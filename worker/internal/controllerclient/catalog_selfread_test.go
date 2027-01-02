@@ -239,7 +239,7 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 				  "lastTermination": null }
 			],
 			"ports": [ { "name": "web", "port": 5000, "type": "http", "url": "http://` + testEnvID + `.home:5000" } ],
-			"endpoints": { "dnsName": "` + testEnvID + `.home", "loadBalancerIP": "10.2.1.37" },
+			"endpoints": { "host": "` + testEnvID + `.home", "dnsName": "` + testEnvID + `.home", "loadBalancerIP": "192.0.2.37" },
 			"memoryLimit": "8Gi",
 			"repos": [
 				{ "url": "https://github.com/pvginkel/DesignAssistant.git", "dir": "/work/DesignAssistant", "shared": false, "ref": "develop" },

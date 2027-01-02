@@ -12,6 +12,7 @@ from kubecoder_contracts import (
     DeclaredRepo,
     EditorCapability,
     EditorCapabilityState,
+    Endpoints,
     EnvIssue,
     EnvMode,
     EnvStatus,
@@ -104,7 +105,7 @@ def test_reconstructs_running_environment(
             container_names=frozenset({"postgres", "minio"}),
         ),
     )
-    cache.set_service(env_id, LiveService(load_balancer_ip="10.2.1.37"))
+    cache.set_service(env_id, LiveService(load_balancer_ip="192.0.2.37", ipv4="192.0.2.37"))
 
     env = store.get(env_id)
     assert env is not None
@@ -135,8 +136,9 @@ def test_reconstructs_running_environment(
     assert env.ports[0].name == "web"
     assert env.ports[0].url == f"http://{env_id}.home:5000"
 
+    assert env.endpoints.host == f"{env_id}.home"
     assert env.endpoints.dns_name == f"{env_id}.home"
-    assert env.endpoints.load_balancer_ip == "10.2.1.37"
+    assert env.endpoints.load_balancer_ip == "192.0.2.37"
 
     assert env.setup is None  # the seeded cache entry carried no setup blob
 
@@ -254,19 +256,17 @@ def test_sshd_capability_projects_the_worker_state_and_this_controllers_redirect
     # The worker-derived half: `state` passes the worker's value through, and `url` is the
     # controller's own https ssh/open link — present iff the worker reports `running`, and NEVER
     # the raw vscode:// deep link the route redirects to (D089, no-loop).
-    raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
     running = _sshd_env(
         settings,
         metadata_store,
         sshd_state="running",
-        sshd_url=raw,
+        sshd_opens="/work/DA",
         sshd_certificate_not_after=datetime.now(UTC) + timedelta(hours=168),
     )
     assert running.capabilities.sshd.state is SshdState.running
     assert (
         running.capabilities.sshd.url == "https://kubecoder.home/environments/e-sshd-warn/ssh/open"
     )
-    assert running.capabilities.sshd.url != raw
 
     failed = _sshd_env(settings, metadata_store, sshd_state="failed")
     assert failed.capabilities.sshd.state is SshdState.failed
@@ -330,20 +330,21 @@ def test_a_running_sshd_without_a_certificate_warns_only_where_one_was_asked_for
     # requires never to block sshd): the entry says the key is uncertified, and it fires only under
     # a deployment that configured `stepCa` — a deployment that asked for no certificate is not
     # missing one.
-    raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
-    bare = _sshd_env(settings, metadata_store, sshd_state="running", sshd_url=raw)
+    bare = _sshd_env(settings, metadata_store, sshd_state="running", sshd_opens="/work/DA")
     assert _sshd_warnings(bare) == [store_module._SSHD_NO_CERT_TITLE]
 
     certified = _sshd_env(
         settings,
         metadata_store,
         sshd_state="running",
-        sshd_url=raw,
+        sshd_opens="/work/DA",
         sshd_certificate_not_after=datetime.now(UTC) + timedelta(hours=168),
     )
     assert _sshd_warnings(certified) == []
 
-    no_ca = _sshd_env(settings, metadata_store, step_ca=False, sshd_state="running", sshd_url=raw)
+    no_ca = _sshd_env(
+        settings, metadata_store, step_ca=False, sshd_state="running", sshd_opens="/work/DA"
+    )
     assert _sshd_warnings(no_ca) == []
 
 
@@ -355,12 +356,11 @@ def test_a_host_certificate_running_out_carries_its_own_warning(
     # signal for the one shape of this fault that costs them their `@cert-authority` clients. Under
     # 24h left — already past expiry included — is its own entry rather than a reword of the
     # uncertified one, whose "Connections still work" is exactly what stops being true here.
-    raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
     env = _sshd_env(
         settings,
         metadata_store,
         sshd_state="running",
-        sshd_url=raw,
+        sshd_opens="/work/DA",
         sshd_certificate_not_after=datetime.now(UTC) + remaining,
     )
     assert _sshd_warnings(env) == [store_module._SSHD_STALE_CERT_TITLE]
@@ -377,13 +377,12 @@ def test_a_certificate_with_more_than_a_day_left_is_quiet(
 ) -> None:
     # Renewal fires at 48h remaining, so a healthy env never trips the stale entry, and neither
     # does one just above the threshold whose renewal has yet to run down its lead time.
-    raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
     for remaining in (timedelta(hours=25), timedelta(hours=47)):
         env = _sshd_env(
             settings,
             metadata_store,
             sshd_state="running",
-            sshd_url=raw,
+            sshd_opens="/work/DA",
             sshd_certificate_not_after=datetime.now(UTC) + remaining,
         )
         assert _sshd_warnings(env) == []
@@ -4362,6 +4361,65 @@ def test_read_model_dns_name_is_derived_not_read_back(
     assert env is not None
     assert env.endpoints.dns_name == f"{env_id}.envs.example.test"
     assert env.endpoints.load_balancer_ip == "10.2.1.44"
+
+
+# --- what an env is reached at ----------------------------------------------------------
+
+
+def _without_suffix(**overrides: Any) -> ControllerConfig:
+    """SAMPLE_CONFIG with no DNS suffix, past the startup check that requires one."""
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, **overrides})
+    return config.model_copy(
+        update={"exposure": config.exposure.model_copy(update={"dns_suffix": ""})}
+    )
+
+
+def test_an_env_without_a_dns_name_is_reached_at_its_ipv4_address(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The read model's host follows the live Service, so an address that comes or changes is there
+    # on the next read. The name is null, and the first address is reported whatever its family.
+    env_id = "e-address"
+    write_env(metadata_store, env_id, "acme/widgets", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(_without_suffix(), settings, metadata_store)
+
+    def endpoints() -> Endpoints:
+        env = store.get(env_id)
+        assert env is not None
+        return env.endpoints
+
+    assert endpoints() == Endpoints(host=None, dns_name=None)
+
+    cache.set_service(env_id, LiveService(load_balancer_ip="2001:db8::37"))
+    assert endpoints() == Endpoints(host=None, dns_name=None, load_balancer_ip="2001:db8::37")
+
+    for address in ("192.0.2.37", "192.0.2.38"):
+        cache.set_service(env_id, LiveService(load_balancer_ip="2001:db8::37", ipv4=address))
+        assert endpoints() == Endpoints(
+            host=address, dns_name=None, load_balancer_ip="2001:db8::37"
+        )
+
+
+def test_the_ssh_link_is_offered_only_while_the_env_is_reached_at_a_host(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A running sshd that nothing outside reaches has no link on the card; its state stands.
+    env_id = "e-nohost"
+    write_env(metadata_store, env_id, "acme/widgets", manifest=SAMPLE_MANIFEST)
+    config = _without_suffix(sshd={"enabled": True, "authorizedKeys": ["ssh-ed25519 AAAA jdoe"]})
+    store, cache, wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="node-1"))
+    seed_worker_status(wsc, env_id, sshd_state="running", sshd_opens="/work/DA")
+
+    env = store.get(env_id)
+    assert env is not None
+    assert env.capabilities.sshd.state is SshdState.running
+    assert env.capabilities.sshd.url is None
+
+    cache.set_service(env_id, LiveService(load_balancer_ip="192.0.2.37", ipv4="192.0.2.37"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.capabilities.sshd.url == config.ssh_open_url(env_id)
 
 
 # --- the tool-restart warning (slice 218, #894) -----------------------------------------

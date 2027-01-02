@@ -127,6 +127,7 @@ from .env_shape import (
     application_ports,
     normalized_services,
     normalized_tools,
+    reached_at,
     service_exposed_ports,
 )
 from .errors import unknown_node_problem
@@ -1137,17 +1138,17 @@ class PodComposer:
             if self._config.code_tunnel.enabled
             else None
         )
-        dns_name = naming.dns_name(env_id, dns_suffix=self._config.exposure.dns_suffix)
+        dns_suffix = self._config.exposure.dns_suffix
+        # Composition is handed no address of the env's Service, so the name is its whole answer.
+        host = reached_at(env_id, dns_suffix=dns_suffix, address=None)
         # The sshd block (slice 170) is composed iff the DEPLOYMENT enables the transport — there is
         # no per-env override and no start/stop. Absence is the wire signal for "capability not
         # composed": the worker then answers 409 capability-unavailable on both sshd routes and
         # reports ``state: disabled``. ``authorizedKeys`` passes through verbatim and is read once
         # at env start, so an edited list takes effect on the next roll like the rest of this file.
-        # ``host`` is the env's DNS name — the authority the worker builds its deep link on — and
         # ``port`` is the IN-POD listener, not the 22 the Service publishes.
         sshd = (
             WorkerSshd(
-                host=dns_name,
                 port=SSHD_POD_PORT,
                 authorized_keys=list(self._config.sshd.authorized_keys),
             )
@@ -1167,7 +1168,8 @@ class PodComposer:
         return WorkerEnvConfig(
             env_id=env_id,
             cwd=manifest.cwd,
-            dns_name=dns_name,
+            host=host,
+            dns_name=naming.dns_name(env_id, dns_suffix=dns_suffix),
             # The profile this very compose sized the dev container with, so the pod's own file
             # states the limit the pod runs under rather than the one its manifest asks for today.
             memory_limit=profile_memory_limit(profile),
@@ -1180,13 +1182,11 @@ class PodComposer:
             # The ports and services THIS pod is composed with, out of the same fold and the same
             # URL derivation the env card is projected from (D134), so the file the pod reads and
             # the card the fleet reads cannot disagree about a port.
-            ports=application_ports(manifest, env_id, dns_suffix=self._config.exposure.dns_suffix),
+            ports=application_ports(manifest, env_id, host=host, dns_suffix=dns_suffix),
             services=[
                 WorkerService(
                     name=name,
-                    exposed_ports=service_exposed_ports(
-                        self._config.services[name], expose, dns_name
-                    ),
+                    exposed_ports=service_exposed_ports(self._config.services[name], expose, host),
                     memory_limit=_service_memory_limit(
                         self._config.services[name], service_resources.get(name)
                     ),

@@ -180,7 +180,8 @@ def _sample_environment() -> Environment:
             sshd=SshdCapability(enabled=True, state=SshdState.running),
         ),
         endpoints=Endpoints(
-            dns_name="pvginkel-designassistant-a3efb1.home",
+            host="acme-widgets-a3efb1.envs.example.com",
+            dns_name="acme-widgets-a3efb1.envs.example.com",
             load_balancer_ip="10.2.1.37",
         ),
         memory_limit="8Gi",
@@ -198,6 +199,21 @@ def test_environment_serialises_camel_case() -> None:
     assert data["envId"] == "pvginkel-designassistant-a3efb1"
     assert data["memoryLimit"] == "8Gi"
     assert data["endpoints"]["loadBalancerIP"] == "10.2.1.37"
+
+
+def test_endpoints_host_and_dns_name_are_required_and_may_be_null() -> None:
+    # What the env is reached at and its name are two facts, each null where there is none: an env
+    # without a DNS name is reached at its address. Required rather than optional-with-default
+    # (D170), so a construction that forgot one fails instead of reading as "reached at nothing".
+    wire = {"host": "192.0.2.37", "dnsName": None, "loadBalancerIP": "192.0.2.37"}
+    endpoints = Endpoints.model_validate(wire)
+    assert endpoints.host == "192.0.2.37"
+    assert endpoints.dns_name is None
+    assert endpoints.model_dump(by_alias=True) == wire
+    assert Endpoints.model_validate({"host": None, "dnsName": None}).host is None
+    for key in ("host", "dnsName"):
+        with pytest.raises(ValidationError):
+            Endpoints.model_validate({k: v for k, v in wire.items() if k != key})
 
 
 def test_environment_round_trips_from_camel_case() -> None:
@@ -2149,7 +2165,8 @@ def test_github_level_rejects_ro() -> None:
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
-                "dnsName": "pvginkel-designassistant-a3efb1.home",
+                "host": "acme-widgets-a3efb1.envs.example.com",
+                "dnsName": "acme-widgets-a3efb1.envs.example.com",
                 "memoryLimit": "9Gi",
                 "github": {"level": "ro"},
             }
@@ -2166,7 +2183,8 @@ def test_worker_env_config_camel() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "codeTunnel": {"autoStart": False, "tunnelName": "pvginkel-designassistant-a3efb1"},
@@ -2193,7 +2211,8 @@ def test_worker_env_config_rejects_a_payload_still_carrying_claude_code() -> Non
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
-                "dnsName": "pvginkel-designassistant-a3efb1.home",
+                "host": "acme-widgets-a3efb1.envs.example.com",
+                "dnsName": "acme-widgets-a3efb1.envs.example.com",
                 "memoryLimit": "9Gi",
                 "github": {"level": "rw"},
                 "claudeCode": {"autoStart": True},
@@ -2207,7 +2226,8 @@ def test_worker_env_config_packages_default_empty() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "preamble": {"instructions": ""},
@@ -2224,7 +2244,8 @@ def test_worker_env_config_repo_dirs_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "repoDirs": ["DesignAssistant", "shared-lib"],
@@ -2242,7 +2263,8 @@ def test_worker_env_config_repo_dirs_default_empty() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
@@ -2258,7 +2280,8 @@ def test_worker_env_config_rejects_unknown_key() -> None:
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
-                "dnsName": "pvginkel-designassistant-a3efb1.home",
+                "host": "acme-widgets-a3efb1.envs.example.com",
+                "dnsName": "acme-widgets-a3efb1.envs.example.com",
                 "memoryLimit": "9Gi",
                 "github": {"level": "rw"},
                 "packagesz": [],
@@ -2274,7 +2297,8 @@ def test_worker_env_config_kubeconfigs_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "kubeconfigs": [
@@ -2302,7 +2326,8 @@ def test_worker_env_config_kubeconfigs_default_empty() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
@@ -2317,7 +2342,8 @@ def test_worker_env_config_kubeconfig_entry_rejects_unknown_key() -> None:
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
-                "dnsName": "pvginkel-designassistant-a3efb1.home",
+                "host": "acme-widgets-a3efb1.envs.example.com",
+                "dnsName": "acme-widgets-a3efb1.envs.example.com",
                 "memoryLimit": "9Gi",
                 "github": {"level": "rw"},
                 "kubeconfigs": [{"file": "config", "description": "x", "catalogKey": "kubeconfig"}],
@@ -2332,7 +2358,8 @@ def test_worker_env_config_image_builder_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "imageBuilder": True,
@@ -2349,7 +2376,8 @@ def test_worker_env_config_image_builder_defaults_false() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
@@ -2361,9 +2389,10 @@ def test_worker_env_config_image_builder_defaults_false() -> None:
 # --- worker-input composed facts (slice 218) --------------------------------------------
 
 
-def test_worker_env_config_requires_dns_name_and_memory_limit() -> None:
-    # Every composed pod has a DNS name and a memory limit, so the file that describes one carries
-    # both: a config without them is rejected rather than decoded into a blank rundown.
+def test_worker_env_config_requires_the_host_the_name_and_the_memory_limit() -> None:
+    # The file that describes a pod says what it is reached at, what it is called and its memory
+    # limit: a config without them is rejected rather than decoded into a blank rundown. The first
+    # two are null where the env has none, which is an answer and no omission.
     with pytest.raises(ValidationError) as exc:
         WorkerEnvConfig.model_validate(
             {
@@ -2372,7 +2401,20 @@ def test_worker_env_config_requires_dns_name_and_memory_limit() -> None:
                 "github": {"level": "rw"},
             }
         )
-    assert {err["loc"][0] for err in exc.value.errors()} == {"dnsName", "memoryLimit"}
+    assert {err["loc"][0] for err in exc.value.errors()} == {"host", "dnsName", "memoryLimit"}
+
+    unreached = WorkerEnvConfig.model_validate(
+        {
+            "envId": "acme-widgets-a3efb1",
+            "cwd": "Widgets",
+            "host": None,
+            "dnsName": None,
+            "memoryLimit": "9Gi",
+            "github": {"level": "rw"},
+        }
+    )
+    wire = unreached.model_dump(by_alias=True)
+    assert wire["host"] is None and wire["dnsName"] is None
 
 
 def test_worker_env_config_ports_round_trip() -> None:
@@ -2382,7 +2424,8 @@ def test_worker_env_config_ports_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "ports": [
@@ -2390,7 +2433,7 @@ def test_worker_env_config_ports_round_trip() -> None:
                     "name": "web",
                     "port": 5000,
                     "type": "http",
-                    "url": "http://pvginkel-designassistant-a3efb1.home:5000",
+                    "url": "http://acme-widgets-a3efb1.envs.example.com:5000",
                 },
                 {"name": "raw", "port": 6000, "type": "tcp"},
             ],
@@ -2398,7 +2441,7 @@ def test_worker_env_config_ports_round_trip() -> None:
     )
     assert [p.name for p in cfg.ports] == ["web", "raw"]
     assert cfg.ports[0].type is PortType.http
-    assert cfg.ports[0].url == "http://pvginkel-designassistant-a3efb1.home:5000"
+    assert cfg.ports[0].url == "http://acme-widgets-a3efb1.envs.example.com:5000"
     assert cfg.ports[1].url is None
     assert cfg.model_dump(by_alias=True)["ports"][0]["name"] == "web"
 
@@ -2411,7 +2454,8 @@ def test_worker_env_config_services_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "services": [
@@ -2421,7 +2465,7 @@ def test_worker_env_config_services_round_trip() -> None:
                         {
                             "port": 9000,
                             "type": "http",
-                            "url": "http://pvginkel-designassistant-a3efb1.home:9000",
+                            "url": "http://acme-widgets-a3efb1.envs.example.com:9000",
                         }
                     ],
                     "memoryLimit": "512Mi",
@@ -2499,7 +2543,8 @@ def test_worker_env_config_ports_services_and_samba_default_empty() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
@@ -2517,7 +2562,8 @@ def test_worker_env_config_samba_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "samba": True,
@@ -2534,7 +2580,8 @@ def test_worker_env_config_sandbox_app_armor_profile_defaults_none_and_round_tri
     base = {
         "envId": "pvginkel-designassistant-a3efb1",
         "cwd": "DesignAssistant",
-        "dnsName": "pvginkel-designassistant-a3efb1.home",
+        "host": "acme-widgets-a3efb1.envs.example.com",
+        "dnsName": "acme-widgets-a3efb1.envs.example.com",
         "memoryLimit": "9Gi",
         "github": {"level": "rw"},
     }
@@ -2603,7 +2650,8 @@ def test_worker_env_config_instruction_sections_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "instructionSections": [
@@ -2627,7 +2675,8 @@ def test_worker_env_config_instruction_sections_default_empty_and_omitted() -> N
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
-            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "host": "acme-widgets-a3efb1.envs.example.com",
+            "dnsName": "acme-widgets-a3efb1.envs.example.com",
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
@@ -2723,7 +2772,7 @@ def _sample_worker_status(
         ),
         sshd=SshdStatus(
             state=SshdState.running,
-            url="vscode://vscode-remote/ssh-remote+ubuntu@pvginkel-designassistant-a3efb1.home/work/DesignAssistant/DesignAssistant.code-workspace",
+            opens="/work/DesignAssistant/DesignAssistant.code-workspace",
             certificate_not_after=datetime(2026, 6, 23, 18, 25, 10, tzinfo=UTC),
         ),
         editor=EditorStatus(
@@ -2834,11 +2883,15 @@ def test_env_activity_in_use_is_required_and_an_absent_last_use_is_none() -> Non
 
 def test_worker_status_sshd_is_required_and_round_trips() -> None:
     # 170 CT-02: `/status` always carries the sshd block — like `codeTunnel`, never absent — and
-    # `certificateNotAfter` is the camelCase wire key. A payload omitting it is rejected.
+    # `certificateNotAfter` is the camelCase wire key. It says what a Remote-SSH window opens and
+    # builds no link of its own. A payload omitting the block is rejected.
     status = _sample_worker_status()
     wire = status.model_dump(by_alias=True, mode="json")
-    assert wire["sshd"]["state"] == "running"
-    assert wire["sshd"]["certificateNotAfter"] == "2026-06-23T18:25:10Z"
+    assert wire["sshd"] == {
+        "state": "running",
+        "opens": "/work/DesignAssistant/DesignAssistant.code-workspace",
+        "certificateNotAfter": "2026-06-23T18:25:10Z",
+    }
     assert WorkerStatus.model_validate(wire) == status
 
     del wire["sshd"]
@@ -2891,7 +2944,7 @@ def test_sshd_status_certificate_absent_is_a_present_null() -> None:
     status = SshdStatus(state=SshdState.running)
     assert status.model_dump(by_alias=True, mode="json") == {
         "state": "running",
-        "url": None,
+        "opens": None,
         "certificateNotAfter": None,
     }
 
@@ -2915,12 +2968,13 @@ def test_sshd_host_identity_round_trips_with_an_optional_certificate() -> None:
 
 def test_worker_env_config_sshd_block_is_optional_and_camel_cased() -> None:
     # 170 CT-03: the ConfigMap's sshd block is absent when the capability is not composed (the
-    # worker then answers 409 on both sshd routes), and carries host/port/authorizedKeys when it
-    # is. Every field is required inside the block — the controller composes it whole or not at all.
+    # worker then answers 409 on both sshd routes), and carries port/authorizedKeys when it is.
+    # Every field is required inside the block — the controller composes it whole or not at all.
     bare = WorkerEnvConfig(
         env_id="pvginkel-designassistant-a3efb1",
         cwd="DesignAssistant",
-        dns_name="pvginkel-designassistant-a3efb1.home",
+        host="acme-widgets-a3efb1.envs.example.com",
+        dns_name="acme-widgets-a3efb1.envs.example.com",
         memory_limit="9Gi",
         github=WorkerGithub(level=GithubLevel.rw),
     )
@@ -2930,24 +2984,23 @@ def test_worker_env_config_sshd_block_is_optional_and_camel_cased() -> None:
     composed = WorkerEnvConfig(
         env_id="pvginkel-designassistant-a3efb1",
         cwd="DesignAssistant",
-        dns_name="pvginkel-designassistant-a3efb1.home",
+        host="acme-widgets-a3efb1.envs.example.com",
+        dns_name="acme-widgets-a3efb1.envs.example.com",
         memory_limit="9Gi",
         github=WorkerGithub(level=GithubLevel.rw),
         sshd=WorkerSshd(
-            host="pvginkel-designassistant-a3efb1.home",
             port=44522,
             authorized_keys=["ssh-ed25519 AAAA pieter@workstation"],
         ),
     )
     wire = composed.model_dump(by_alias=True)
     assert wire["sshd"] == {
-        "host": "pvginkel-designassistant-a3efb1.home",
         "port": 44522,
         "authorizedKeys": ["ssh-ed25519 AAAA pieter@workstation"],
     }
     assert WorkerEnvConfig.model_validate(wire) == composed
     with pytest.raises(ValidationError):
-        WorkerSshd.model_validate({"host": "x.home", "port": 44522})
+        WorkerSshd.model_validate({"port": 44522})
 
 
 def test_setup_final_stays_off_the_multi_surface_setup_status() -> None:

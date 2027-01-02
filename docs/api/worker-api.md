@@ -67,7 +67,7 @@ back and leaves this `ReadyzReport` shape and its `status` vocabulary unchanged.
   "codeTunnel": { "state": "active",         // `inactive` with no `url` on an env whose input carries no `codeTunnel` block
                   "url": "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/Widgets/Widgets.code-workspace?windowId=_blank" },
   "sshd":       { "state": "running",        // disabled | awaiting-identity | starting | running | failed
-                  "url": "vscode://vscode-remote/ssh-remote+ubuntu@acme-widgets-a3efb1.envs.example.com/work/Widgets/Widgets.code-workspace?windowId=_blank",
+                  "opens": "/work/Widgets/Widgets.code-workspace",   // present iff `state` is `running`
                   "certificateNotAfter": "2026-06-23T18:25:10Z" },   // the delivered host certificate's expiry; null when none is in play
   "editor":     { "state": "running",        // starting | running | failed — see the editor capability below
                   "opens": "/work/Widgets/Widgets.code-workspace",                     // present iff `state` is `running`
@@ -201,13 +201,14 @@ block; the check runs before the operation. `/status`'s `sshd` block is always p
 `200` → the **sshd status**, read-only — the shape `/status` carries:
 ```jsonc
 { "state": "running",                          // disabled | awaiting-identity | starting | running | failed
-  "url": "vscode://vscode-remote/ssh-remote+ubuntu@acme-widgets-a3efb1.envs.example.com/work/Widgets/Widgets.code-workspace?windowId=_blank",
+  "opens": "/work/Widgets/Widgets.code-workspace",
   "certificateNotAfter": "2026-06-23T18:25:10Z" }
 ```
-`url` is the worker-built Remote-SSH deep link — authority `ubuntu@<sshd.host>` from the input
-contract, path chosen by the same rule as the tunnel deep link's — present **iff** `state` is
-`running`; the controller rewrites it to its own https `ssh/open` redirect before surfacing it
-(D089). `certificateNotAfter` is the delivered host certificate's expiry, `null` while none is in
+`opens` is what a Remote-SSH window opens — the env's launch folder on disk, or the one
+`.code-workspace` file at its top level, by the same rule as the tunnel deep link's — present
+**iff** `state` is `running`. It is the half of the deep link that takes a look inside the pod: the
+controller builds the link from it, on the host the env is reached at, and surfaces its own https
+`ssh/open` redirect (D089). `certificateNotAfter` is the delivered host certificate's expiry, `null` while none is in
 play: `awaiting-identity` is the state before the controller's first push, and a bare host key with
 no certificate is a `running` sshd, not a failure.
 
@@ -934,13 +935,13 @@ is, without a fetch (D003). Exact paths/format are the implementer's call; this 
 {
   "envId": "acme-widgets-a3efb1",
   "cwd": "Widgets",                         // ALWAYS present (the controller defaults the optional manifest key to the repo's dir name); always /work-relative (D134) — see the launch-dir rule below
-  "dnsName": "acme-widgets-a3efb1.envs.example.com",   // the env's DNS name (`<env-id>.<deployment dnsSuffix>`) — the authority every URL below is built on, and the same value `sshd.host` carries where that block is composed
+  "host": "acme-widgets-a3efb1.envs.example.com",      // the one host the env is reached at, surface ①'s `endpoints.host` as THIS pod was composed with it — the authority every URL below is built on. ALWAYS present; null where the env had none then, and the http and https ports below then carry no url
+  "dnsName": "acme-widgets-a3efb1.envs.example.com",   // the env's DNS name (`<env-id>.<deployment dnsSuffix>`). ALWAYS present; null where the deployment configures no suffix
   "memoryLimit": "9Gi",                     // the dev container's memory limit, verbatim from the profile THIS pod was composed with
   "github": { "level": "rw" },              // none | rw
   "codeTunnel": { "autoStart": false,       // present ONLY where the deployment enabled the tunnel (`controllerConfig.codeTunnel`, off by default), and `autoStart` is that same block's — deployment-wide, so identical on every env, with no per-manifest and no per-profile override. Omit the whole object → capability disabled (→ 409 capability-unavailable on all three tunnel routes).
                   "tunnelName": "kubecoder-a3efb1" },   // <=20 chars (VS Code limit) — controller generates a short unique name (kubecoder-<6hex>)
-  "sshd": { "host": "acme-widgets-a3efb1.envs.example.com",   // the env's DNS name — the authority the worker builds its ssh-remote deep link on
-            "port": 44522,                                    // the IN-POD listener; the env Service maps 22 onto it
+  "sshd": { "port": 44522,                                    // the IN-POD listener; the env Service maps 22 onto it
             "authorizedKeys": ["ssh-ed25519 AAAA… jdoe@workstation"] },   // verbatim OpenSSH public-key lines from `controllerConfig.sshd`, the whole user-auth story (pubkey only, no PAM, no passwords). Deployment-wide, so identical on every env; a change takes effect on the next roll, like the rest of this file. Omit the whole object → capability disabled (→ 409 capability-unavailable on both sshd routes, `state: disabled` on /status).
   "preamble": { "instructions": "The web app serves on :5000." },   // env-level free text the worker surfaces through `kc env describe`, NOT the rendered CLAUDE.md — that template carries no instruction slot (D147). Static text — no templating. default "" (nothing surfaced)
   "instructionSections": [                  // per-service/per-tool instruction blocks (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a controller-chosen deterministic order. `kc env describe` renders `name` as a heading, `instructions` as the body. default [] (omitted when empty)
@@ -975,7 +976,7 @@ each list may be empty.
 immediately before creating the pod that mounts it**, so what a pod reads is what that pod was
 composed from: an edit to the repo's `.kubecoder/config.yaml` reaches the projection on surface ①
 at once (D045) and this file on the **next** bring-up, never behind a running pod's back. That is
-what makes `dnsName`, `memoryLimit`, `ports`, `services`, the capability flags and the blurbs a
+what makes `host`, `dnsName`, `memoryLimit`, `ports`, `services`, the capability flags and the blurbs a
 uniform picture of the running pod rather than of the file on disk.
 
 **Not here:** **no `repo`/`ref`/`repos`** — the controller clones the repos under `/work` before

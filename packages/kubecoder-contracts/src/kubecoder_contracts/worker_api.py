@@ -54,10 +54,10 @@ class SshdStatus(CamelModel):
     """`GET /capabilities/sshd` and the `sshd` member of `/status` — one shape, always present."""
 
     state: SshdState
-    # the worker-built raw `vscode://vscode-remote/ssh-remote+ubuntu@<host>/…` deep link, present
-    # iff `state` is `running`; the controller rewrites it to its own https `ssh/open` redirect
-    # before surfacing it (D089), exactly as it does the tunnel's
-    url: str | None = None
+    # the folder on disk a Remote-SSH window opens, or the one `.code-workspace` file at that
+    # folder's top level; present iff `state` is `running`. The controller builds the deep link of
+    # its `ssh/open` redirect from it (D089): the host in that link is the controller's to know
+    opens: str | None = None
     # the delivered host certificate's expiry; null while none is in play
     certificate_not_after: datetime | None = None
 

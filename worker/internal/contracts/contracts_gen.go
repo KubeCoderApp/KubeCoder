@@ -805,11 +805,11 @@ type SshdStatus struct {
 	// CertificateNotAfter corresponds to the JSON schema field "certificateNotAfter".
 	CertificateNotAfter *time.Time `json:"certificateNotAfter,omitempty"`
 
+	// Opens corresponds to the JSON schema field "opens".
+	Opens *string `json:"opens,omitempty"`
+
 	// State corresponds to the JSON schema field "state".
 	State SshdState `json:"state"`
-
-	// Url corresponds to the JSON schema field "url".
-	Url *string `json:"url,omitempty"`
 }
 
 // The one flat cross-kind status snapshot (slice 075) — worker output.
@@ -940,6 +940,9 @@ type WorkerEnvConfig struct {
 	// Github corresponds to the JSON schema field "github".
 	Github WorkerGithub `json:"github"`
 
+	// Host corresponds to the JSON schema field "host".
+	Host string `json:"host"`
+
 	// ImageBuilder corresponds to the JSON schema field "imageBuilder".
 	ImageBuilder bool `json:"imageBuilder,omitempty"`
 
@@ -1041,9 +1044,6 @@ type WorkerService struct {
 type WorkerSshd struct {
 	// AuthorizedKeys corresponds to the JSON schema field "authorizedKeys".
 	AuthorizedKeys []string `json:"authorizedKeys"`
-
-	// Host corresponds to the JSON schema field "host".
-	Host string `json:"host"`
 
 	// Port corresponds to the JSON schema field "port".
 	Port int `json:"port"`

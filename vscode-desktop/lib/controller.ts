@@ -710,7 +710,7 @@ const NO_OPEN_LINK =
   'the controller offers no link for it — the transport is not up, or the environment is gone';
 
 // The redirect, read rather than followed. The whole answer is one header: a `307` carries the
-// worker's own deep link in `Location`, and nothing else on the response matters.
+// deep link in `Location`, and nothing else on the response matters.
 function decodeOpenRedirect(
   status: number,
   headers: http.IncomingHttpHeaders,
@@ -734,9 +734,9 @@ function decodeOpenRedirect(
     : outcome;
 }
 
-// The two open routes (R40). Both are UNAUTHENTICATED and both answer `307` with the WORKER's own
-// deep link in `Location` — the only source that is right in every case. The authority carries a
-// worker constant and a controller-minted tunnel name, and the path names the single
+// The two open routes (R40). Both are UNAUTHENTICATED and both answer `307` with the deep link in
+// `Location` — the only source that is right in every case. The authority carries a worker
+// constant and a controller-minted tunnel name, and the path names the single
 // `.code-workspace` file in the project root where there is one, which is an in-pod scan no
 // client can reproduce; nothing here composes either locally.
 //

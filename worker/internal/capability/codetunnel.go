@@ -466,10 +466,10 @@ func (t *CodeTunnel) deepLink() string {
 	return "vscode://vscode-remote/tunnel+" + t.TunnelName() + "/" + deepLinkPath(t.cfg) + "?windowId=_blank"
 }
 
-// deepLinkPath is the workspace-or-folder path both capability deep links carry (the tunnel's and
-// sshd's). It is rooted at the RELATIVE form <work-root-basename>/<project> (e.g. work/proj for the
-// production /work/proj working dir), matching the operator-confirmed example — NOT an absolute
-// filesystem path. The workspace scan runs against the absolute working dir.
+// deepLinkPath is the workspace-or-folder path the tunnel's deep link carries. It is rooted at the
+// RELATIVE form <work-root-basename>/<project> (e.g. work/proj for the production /work/proj working
+// dir), matching the operator-confirmed example — NOT an absolute filesystem path. The workspace
+// scan runs against the absolute working dir.
 func deepLinkPath(cfg *config.Config) string {
 	rel := filepath.Join(filepath.Base(cfg.WorkRoot), cfg.Env.Cwd)
 	if ws := singleWorkspaceFile(cfg.LaunchCwd()); ws != "" {

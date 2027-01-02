@@ -71,10 +71,9 @@ type SettingsOpts struct {
 	FleetAdmin bool
 	// Sshd composes the env's sshd block (the capability-enabled flag both sshd routes gate on).
 	Sshd bool
-	// SshdHost / SshdKeys override the composed block's host and authorized keys; SshdDir OVERRIDES
-	// the produced Config's SshdDir field so a test points the render at a t.TempDir() path instead of
-	// the real /run/kubecoder-sshd.
-	SshdHost string
+	// SshdKeys override the composed block's authorized keys; SshdDir OVERRIDES the produced Config's
+	// SshdDir field so a test points the render at a t.TempDir() path instead of the real
+	// /run/kubecoder-sshd.
 	SshdKeys []string
 	SshdDir  string
 }
@@ -131,15 +130,11 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		env.CodeTunnel = &contracts.WorkerCodeTunnel{AutoStart: opts.AutoStart, TunnelName: opts.TunnelName}
 	}
 	if opts.Sshd {
-		host := opts.SshdHost
-		if host == "" {
-			host = env.EnvId + ".home"
-		}
 		keys := opts.SshdKeys
 		if keys == nil {
 			keys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"}
 		}
-		env.Sshd = &contracts.WorkerSshd{Host: host, Port: 44522, AuthorizedKeys: keys}
+		env.Sshd = &contracts.WorkerSshd{Port: 44522, AuthorizedKeys: keys}
 	}
 
 	return &config.Config{

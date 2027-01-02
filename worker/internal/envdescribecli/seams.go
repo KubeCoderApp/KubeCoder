@@ -42,6 +42,7 @@ func NewDeps() Deps {
 		EnvId:               cfg.Env.EnvId,
 		Instructions:        instructions,
 		InstructionSections: cfg.Env.InstructionSections,
+		Host:                cfg.Env.Host,
 		DNSName:             cfg.Env.DnsName,
 		MemoryLimit:         cfg.Env.MemoryLimit,
 		Ports:               cfg.Env.Ports,

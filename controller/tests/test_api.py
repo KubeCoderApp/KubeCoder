@@ -48,7 +48,7 @@ from kubecoder_controller.config import (
 from kubecoder_controller.constants import CATALOG_IMAGE_VOLUMES_ANNOTATION
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
-from kubecoder_controller.live import DigestPin, LivePod, live_pod_from_obj
+from kubecoder_controller.live import DigestPin, LivePod, LiveService, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.podcomposer import PodComposer
@@ -140,7 +140,11 @@ def test_list_and_get_environments(client: TestClient) -> None:
     assert env["envId"] == "pvginkel-da-abc"
     assert env["status"] == "running"
     assert env["capabilities"]["github"]["level"] == "rw"
-    assert env["endpoints"]["loadBalancerIP"] is None  # no Service in cache yet
+    assert env["endpoints"] == {  # no Service in cache yet
+        "host": f"{env['envId']}.home",
+        "dnsName": f"{env['envId']}.home",
+        "loadBalancerIP": None,
+    }
 
     assert resp.json()["unprojectable"] == []  # a fleet the controller projected whole
 
@@ -3114,18 +3118,24 @@ def test_tunnel_open_location_is_raw_while_surfaced_url_is_https(
 
 # --- slice 170: ssh/open, the second unauthenticated deep-link redirect (D089) ----------
 
-RAW_SSH_URL = f"vscode://vscode-remote/ssh-remote+ubuntu@{ENV_ID}.home/work/DesignAssistant"
+RAW_SSH_URL = (
+    f"vscode://vscode-remote/ssh-remote+ubuntu@{ENV_ID}.home/work/DesignAssistant?windowId=_blank"
+)
 SSH_HTTPS_LINK = f"https://kubecoder.home/environments/{ENV_ID}/ssh/open"
 
 
 def _ssh_ctx(
-    settings: Settings, metadata_store: MetadataStore
+    settings: Settings, metadata_store: MetadataStore, *, dns_suffix: str = "home"
 ) -> tuple[TestClient, ControllerContext]:
     # A running env under a deployment WITH the transport enabled, and a client that does not
     # auto-follow redirects so the 307 Location is assertable. The worker-status cache is left
-    # empty — each test seeds the sshd state it is about.
+    # empty — each test seeds the sshd state it is about. An empty ``dns_suffix`` goes past the
+    # startup check that requires one.
     write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
     config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK})
+    config = config.model_copy(
+        update={"exposure": config.exposure.model_copy(update={"dns_suffix": dns_suffix})}
+    )
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
     context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
     return TestClient(create_app(context), follow_redirects=False), context
@@ -3134,12 +3144,14 @@ def _ssh_ctx(
 def test_ssh_open_redirects_307_to_the_raw_deep_link_no_auth(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # A running sshd → 307 whose Location is EXACTLY the worker's raw vscode:// deep link, with NO
-    # Authorization header (the route is unauthenticated). The redirect target comes off the
-    # worker-status cache, so the raw value never has to reach a consumer.
+    # A running sshd → 307 whose Location is EXACTLY the raw vscode:// deep link: the env's host and
+    # the path the worker reports, with NO Authorization header (the route is unauthenticated).
     client, context = _ssh_ctx(settings, metadata_store)
     seed_worker_status(
-        context.worker_status_cache, ENV_ID, sshd_state="running", sshd_url=RAW_SSH_URL
+        context.worker_status_cache,
+        ENV_ID,
+        sshd_state="running",
+        sshd_opens="/work/DesignAssistant",
     )
     resp = client.get(f"/environments/{ENV_ID}/ssh/open")
     assert resp.status_code == 307
@@ -3154,7 +3166,10 @@ def test_ssh_open_target_is_raw_while_the_surfaced_url_is_this_route(
     # itself, and the operator's tap would loop instead of opening VS Code.
     client, context = _ssh_ctx(settings, metadata_store)
     seed_worker_status(
-        context.worker_status_cache, ENV_ID, sshd_state="running", sshd_url=RAW_SSH_URL
+        context.worker_status_cache,
+        ENV_ID,
+        sshd_state="running",
+        sshd_opens="/work/DesignAssistant",
     )
     redirect = client.get(f"/environments/{ENV_ID}/ssh/open")
     surfaced = client.get(f"/environments/{ENV_ID}", headers=AUTH)
@@ -3172,6 +3187,31 @@ def test_ssh_open_404_when_the_sshd_is_not_running(
     client, context = _ssh_ctx(settings, metadata_store)
     seed_worker_status(context.worker_status_cache, ENV_ID, sshd_state=state)
     _assert_bare_404(client.get(f"/environments/{ENV_ID}/ssh/open"))
+
+
+def test_ssh_open_goes_to_the_address_an_env_without_a_dns_name_has_now(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The host is the controller's own and as old as its watch, never as the pod: an address that
+    # comes late or changes is in the next redirect, with no new word from the worker. Before it
+    # there is nothing to open, and the route answers its bare 404.
+    client, context = _ssh_ctx(settings, metadata_store, dns_suffix="")
+    seed_worker_status(
+        context.worker_status_cache,
+        ENV_ID,
+        sshd_state="running",
+        sshd_opens="/work/DA/DA.code-workspace",
+    )
+    _assert_bare_404(client.get(f"/environments/{ENV_ID}/ssh/open"))
+
+    for address in ("192.0.2.37", "192.0.2.38"):
+        context.cache.set_service(ENV_ID, LiveService(load_balancer_ip=address, ipv4=address))
+        resp = client.get(f"/environments/{ENV_ID}/ssh/open")
+        assert resp.status_code == 307
+        assert resp.headers["location"] == (
+            f"vscode://vscode-remote/ssh-remote+ubuntu@{address}"
+            "/work/DA/DA.code-workspace?windowId=_blank"
+        )
 
 
 def test_ssh_open_404_when_the_env_has_no_worker_status_entry(

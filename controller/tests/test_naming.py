@@ -87,6 +87,10 @@ def test_both_dns_helpers_join_the_configured_suffix() -> None:
     )
 
 
+def test_an_env_without_a_suffix_has_no_dns_name() -> None:
+    assert naming.dns_name("e-abc123", dns_suffix="") is None
+
+
 def test_front_service_name_is_valid_dns_label_at_the_boundary() -> None:
     # TS-03-01: env-id at 57 chars + port-name at 63 chars → a valid RFC 1123 DNS label ≤63,
     # deterministic across calls.

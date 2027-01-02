@@ -26,8 +26,9 @@ const (
 	// sshdBinary is spawned by ABSOLUTE path: sshd re-execs argv[0] on SIGHUP, so a relative one
 	// would break the host-identity re-read.
 	sshdBinary = "/usr/sbin/sshd"
-	// sshdUser is the only login sshd accepts and the authority the Remote-SSH deep link carries. The
-	// daemon runs unprivileged as uid 1000, so it can only spawn sessions as itself anyway.
+	// sshdUser is the only login sshd accepts, and the one the controller names in the Remote-SSH deep
+	// link it builds. The daemon runs unprivileged as uid 1000, so it can only spawn sessions as
+	// itself anyway.
 	sshdUser = "ubuntu"
 	// sshdListeningPrefix is sshd's own `-e` startup banner ("Server listening on 0.0.0.0 port
 	// 44522."), the signal that the daemon is accepting connections. Verified against OpenSSH 10.0p2.
@@ -154,14 +155,14 @@ func (s *Sshd) Status() contracts.SshdStatus {
 	return s.status
 }
 
-// setState publishes a transition. `url` and `certificateNotAfter` are derived here rather than
-// carried by the caller, so the deep link is present exactly while the state is `running` and the
-// expiry always reflects the certificate currently on the volume.
+// setState publishes a transition. `opens` and `certificateNotAfter` are derived here rather than
+// carried by the caller, so the path is present exactly while the state is `running` and the expiry
+// always reflects the certificate currently on the volume. The path follows the web editor's rule.
 func (s *Sshd) setState(state contracts.SshdState) {
 	status := contracts.SshdStatus{State: state}
 	if state == contracts.SshdStateRunning {
-		url := s.deepLink()
-		status.Url = &url
+		_, opens := editorLaunch(s.cfg)
+		status.Opens = &opens
 		status.CertificateNotAfter = s.certNotAfter()
 	}
 	s.mu.Lock()
@@ -171,14 +172,6 @@ func (s *Sshd) setState(state contracts.SshdState) {
 	// the just-set transition. Best-effort and non-blocking, so firing under the lock never stalls
 	// the supervisor.
 	s.statusSignal()
-}
-
-// deepLink builds the Remote-SSH deep link the worker reports as sshd's `url`, over the same
-// single-workspace-else-folder path rule as the tunnel's. Naming the user in the authority is what
-// makes the link work with no client-side `Host` stanza.
-func (s *Sshd) deepLink() string {
-	return "vscode://vscode-remote/ssh-remote+" + sshdUser + "@" + s.cfg.Env.Sshd.Host + "/" +
-		deepLinkPath(s.cfg) + "?windowId=_blank"
 }
 
 func (s *Sshd) path(name string) string { return filepath.Join(s.cfg.SshdDir, name) }
@@ -453,7 +446,7 @@ func (s *Sshd) startProc() (sshdProc, error) {
 	if err := s.renderConfig(); err != nil {
 		return nil, err
 	}
-	slog.Info("starting sshd", "port", s.cfg.Env.Sshd.Port, "host", s.cfg.Env.Sshd.Host)
+	slog.Info("starting sshd", "port", s.cfg.Env.Sshd.Port)
 	proc, err := s.spawn(s.path(sshdConfigFile))
 	if err != nil {
 		return nil, err

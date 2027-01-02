@@ -78,10 +78,11 @@ def env_config_map_name(env_id: str) -> str:
     return f"{env_id}-env"
 
 
-def dns_name(env_id: str, *, dns_suffix: str) -> str:
-    """The env's DNS name: ``<env-id>.<dns-suffix>``. The suffix is the deployment's
-    ``exposure.dnsSuffix``, which carries no dot of its own — the join supplies the one."""
-    return f"{env_id}.{dns_suffix}"
+def dns_name(env_id: str, *, dns_suffix: str) -> str | None:
+    """The env's DNS name: ``<env-id>.<dns-suffix>``, or ``None`` where the suffix is empty. The
+    suffix is the deployment's ``exposure.dnsSuffix``, which carries no dot of its own — the join
+    supplies the one."""
+    return f"{env_id}.{dns_suffix}" if dns_suffix else None
 
 
 def editor_base_path(env_id: str) -> str:

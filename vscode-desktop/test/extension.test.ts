@@ -792,7 +792,7 @@ function snapshot(envId: string, overrides: Partial<Environment> = {}): Environm
       samba: { enabled: false },
       sshd: { enabled: false },
     },
-    endpoints: { dnsName: envId + '.home' },
+    endpoints: { host: envId + '.home', dnsName: envId + '.home' },
     memoryLimit: '8Gi',
     storage: { envFolder: '/envs/' + envId },
     createdAt: '2026-08-01T09:00:00Z',
@@ -3642,8 +3642,8 @@ test('every row verb carries the credential and never echoes it', async () => {
 // Opening an environment, and the window's own attachment (R15, R17-R23, R40)
 // ---------------------------------------------------------------------------------------------
 
-// The two deep links the worker builds and the controller redirects to, verbatim in shape:
-// `windowId=_blank` and all (worker/internal/capability/sshd.go, codetunnel.go).
+// The two deep links the controller redirects to, verbatim in shape: `windowId=_blank` and all
+// (controller/src/kubecoder_controller/store.py, worker/internal/capability/codetunnel.go).
 const SSH_DEEP_LINK =
   'vscode://vscode-remote/ssh-remote+ubuntu@env-a.home/work/proj?windowId=_blank';
 const TUNNEL_DEEP_LINK =
