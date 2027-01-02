@@ -1484,12 +1484,12 @@ def test_final_setup_status_pulls_and_reconciles_without_a_second_worker_call(
     asyncio.run(scenario())
 
 
-def test_refresh_hands_the_ssh_identity_push_the_freshly_seeded_status(
+def test_refresh_hands_both_pushes_the_freshly_seeded_status(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # 170 — the pod-start half of the SSH host-identity push rides this refresh. The sink is
-    # called with the env-id AFTER the pulled status is in the cache, which is the entry it reads
-    # to decide whether the worker is still awaiting an identity.
+    # 170 — the pod-start half of the SSH host-identity push rides this refresh, and the HTTPS
+    # certificate's beside it. Each sink is called with the env-id AFTER the pulled status is in
+    # the cache, which is the entry it reads to decide whether the worker still waits.
     async def scenario() -> None:
         status = _worker_status("e-i")
         worker_client = FakeWorkerClient(status=status)
@@ -1503,15 +1503,16 @@ def test_refresh_hands_the_ssh_identity_push_the_freshly_seeded_status(
             seen.append((env_id, manager._worker_status_cache.get(env_id)))
 
         manager._push_ssh_identity = push
+        manager._push_https_certificate = push
 
         await manager._refresh("e-i")
 
-        assert seen == [("e-i", status)]
+        assert seen == [("e-i", status)] * 2
 
     asyncio.run(scenario())
 
 
-def test_refresh_pushes_no_identity_when_the_status_pull_failed(
+def test_refresh_pushes_neither_when_the_status_pull_failed(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # A failed pull evicts the entry, so there is no status to decide on — the push waits for the
@@ -1528,6 +1529,7 @@ def test_refresh_pushes_no_identity_when_the_status_pull_failed(
             seen.append(env_id)
 
         manager._push_ssh_identity = push
+        manager._push_https_certificate = push
 
         await manager._refresh("e-i")
 

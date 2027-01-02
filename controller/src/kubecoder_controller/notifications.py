@@ -7,10 +7,12 @@ introduced) and acts on the forwards the worker pushes:
 - a ``notification`` forward → hand the message verbatim to surface ①'s fleet-stream
   notification channel, through
   :class:`~kubecoder_controller.change_reconciler.ChangeReconciler`;
-- a ``status-changed`` poke (the worker's status changed — setup / session / tunnel / sshd) →
+- a ``status-changed`` poke (the worker's status changed — setup / session / tunnel / sshd /
+  https) →
   invalidate + re-pull the worker's ``GET /status`` into the in-memory
   :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044)
-  and hand a worker still reporting ``awaiting-identity`` its SSH host identity (slice 170).
+  and hand a worker still reporting ``awaiting-identity`` its SSH host identity (slice 170), and
+  one reporting ``awaiting-certificate`` its HTTPS certificate.
   The pulled session set lands in the cache and nowhere else. The poke is payload-less and is
   never the data source — the data is the ``/status`` pull. The same pull seeds the cache on
   subscriber connect; the entry is evicted on every exit from running-and-reachable (a failed
@@ -99,6 +101,8 @@ EvictSink = Callable[[str], Awaitable[None]]
 # handed its SSH host identity here rather than waiting for the renewal loop's tick. Async, and
 # contained on its own side — ``_refresh`` never raises.
 SshIdentitySink = Callable[[str], Awaitable[None]]
+# The third, on the same terms: a worker that waits for its HTTPS certificate.
+HttpsCertificateSink = Callable[[str], Awaitable[None]]
 
 
 class Backoff:
@@ -312,6 +316,7 @@ class NotificationSubscriptionManager:
         emit: EmitSink,
         reconcile: ReconcileSink,
         push_ssh_identity: SshIdentitySink,
+        push_https_certificate: HttpsCertificateSink,
         *,
         open_stream: StreamSource | None = None,
     ) -> None:
@@ -324,6 +329,7 @@ class NotificationSubscriptionManager:
         self._emit = emit
         self._reconcile = reconcile
         self._push_ssh_identity = push_ssh_identity
+        self._push_https_certificate = push_https_certificate
         self._open_stream = open_stream or open_worker_stream(client)
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._reconcile_tasks: set[asyncio.Task[None]] = set()
@@ -459,8 +465,9 @@ class NotificationSubscriptionManager:
 
     async def _refresh(self, env_id: str) -> None:
         """Invalidate + re-pull the env's worker ``GET /status`` into the cache, reconcile, then
-        push the SSH host identity to a worker still awaiting one (slice 044, slice 170). The async
-        pull runs on the loop; resolve and reconcile each hop off-thread.
+        push the SSH host identity and the HTTPS certificate to a worker still awaiting one
+        (slice 044, slice 170). The async pull runs on the loop; resolve and reconcile each hop
+        off-thread.
 
         A pulled ``activity.lastUsedAt`` is folded into the env's record before the entry is set
         and before the reconcile, so the reconcile reads the record the pull moved.
@@ -492,6 +499,7 @@ class NotificationSubscriptionManager:
         # brought us here is the worker's own ``awaiting-identity`` report, so the identity goes
         # out now. Reads the entry this refresh just seeded.
         await self._push_ssh_identity(env_id)
+        await self._push_https_certificate(env_id)
 
     # --- blocking resolution (always run off-thread; touches k8s/disk) -----------------
 

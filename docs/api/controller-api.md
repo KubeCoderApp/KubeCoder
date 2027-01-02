@@ -255,8 +255,14 @@ true` in the manifest) always has an `https` link. Where the deployment has an H
 **forced `https`, no `:port`**: the edge proxy terminates TLS for that hostname and proxies to the
 plain-HTTP upstream, and `http://<dns-name>:<port>` keeps working. What says that there is one is
 `exposure.frontServiceAnnotations` holding anything, beside a suffix to name the host under.
-Everywhere else the link is `https://<endpoints.host>:<port>`, and nothing answers HTTPS there yet.
-Derivation only — the `Port` field set is the same.
+Everywhere else the link is `https://<endpoints.host>:<port>`, and the env's worker answers there with
+[a certificate that KubeCoder makes](#the-environments-certificates). The link opens without a warning
+on a machine that has KubeCoder's root. It doesn't open where `endpoints.host` is an address outside the
+root's private ranges, nor while the worker has no certificate: nothing of the program goes out on that
+port then, in plain neither. A plain request to it never reaches the program there, and is led on to the
+`https` link where there is a certificate. So `http://<dns-name>:<port>` keeps working with an HTTPS
+proxy alone. The link is there in every case, and an env whose HTTPS is missing or about to end carries
+a warning on `issues`. Derivation only — the `Port` field set is the same.
 
 **Dead-weight repo copies:** the controller detects repo copies on disk that are no longer wired
 into the env — a **shadowed** per-env checkout left behind after the repo became shared, or an
@@ -2401,6 +2407,29 @@ certificate is no secret. It needs no environment.
 - Bare **404**, no problem+json body, iff the deployment has an HTTPS proxy.
 - Bare **503**, no problem+json body, iff the root could not be made or read. The controller's log
   says why, and KubeCoder runs on without it.
+
+### The environments' certificates
+An env with a port that asks for HTTPS (`sslOffload`) has one certificate for all of them, signed by the
+second one. The controller makes it with a key of its own, hands both to the worker
+([worker-api.md](worker-api.md#put-capabilitieshttpscertificate)) and keeps no copy. No route here gives
+one out.
+
+- **It is for `endpoints.host`**, the env's DNS name or its IPv4 address, and for nothing else. An env
+  that is reached at an address outside the three ranges gets none, and neither does one that is reached
+  at nothing.
+- **It runs for seven days.** The controller sends one as soon as a worker says that it waits. Within a
+  minute or so it sends another where `endpoints.host` came or changed, where the one that the worker
+  holds is from another root, and where that one ends within two days. None of this restarts the env.
+- **What is wrong is on `issues`**, as at most one warning, which goes once it is no longer so:
+  - the env is reached at an address outside the three ranges. The warning names the two ways to have
+    HTTPS, such a range for the load balancer and a DNS suffix;
+  - the worker holds no certificate for `endpoints.host`, or one that has ended, two minutes or more after
+    the pod's start. The controller's log says why;
+  - the certificate ends within a day, so that replacing it has been failing.
+
+  The first two also say that such a port opens in plain once `sslOffload` is off it and the env has
+  restarted. An env that is reached at nothing carries the warning on that instead. None of them touches
+  pod readiness or lifecycle.
 
 ---
 

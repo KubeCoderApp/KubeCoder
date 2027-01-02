@@ -47,6 +47,7 @@ from kubecoder_contracts import (
     FleetAdminCapability,
     GithubCapability,
     GithubLevel,
+    HttpsState,
     IssueSeverity,
     Manifest,
     PodInfo,
@@ -68,7 +69,14 @@ from kubecoder_contracts import (
 )
 
 from . import layout, naming
-from .config import ControllerConfig, Settings, SshdConfig, profile_memory_limit
+from .certificate_authority import may_sign_for
+from .config import (
+    ControllerConfig,
+    ExposureConfig,
+    Settings,
+    SshdConfig,
+    profile_memory_limit,
+)
 from .dead_weight import DeadWeightDetector, ProjectShare
 from .env_shape import (
     application_ports,
@@ -628,6 +636,76 @@ def _editor_issue(worker_status: WorkerStatus | None, pod: LivePod | None) -> En
     )
 
 
+# The three HTTPS warnings, of an env with a port that asks for HTTPS and no HTTPS proxy in front of
+# it. All `warning`, on sshd's footing, and none claims a status. Without a certificate such a port
+# gives out nothing of the program, in plain neither, so the first two name the way back to plain.
+_HTTPS_PUBLIC_ADDRESS_TITLE = "The environment's address can't have HTTPS"
+_HTTPS_PUBLIC_ADDRESS_DETAIL = (
+    "The environment's ports that ask for HTTPS don't open: KubeCoder makes certificates for "
+    "private addresses alone. Give the load balancer a range in 10.0.0.0/8, 172.16.0.0/12 or "
+    "192.168.0.0/16, or set a DNS suffix for KubeCoder. To open such a port in plain HTTP instead, "
+    "take sslOffload off it in .kubecoder/config.yaml and restart the environment."
+)
+_HTTPS_NO_CERT_TITLE = "The environment has no HTTPS certificate"
+_HTTPS_NO_CERT_DETAIL = (
+    "The environment's ports that ask for HTTPS don't open until it has one. KubeCoder keeps "
+    "trying, and its own log says what is wrong. To open such a port in plain HTTP instead, take "
+    "sslOffload off it in .kubecoder/config.yaml and restart the environment."
+)
+_HTTPS_STALE_CERT_TITLE = "The environment's HTTPS certificate is about to end"
+_HTTPS_STALE_CERT_DETAIL = (
+    "It ends within a day, so KubeCoder has been failing to replace it. After that the "
+    "environment's ports that ask for HTTPS don't open. KubeCoder keeps trying, and its own log "
+    "says what is wrong."
+)
+# Another one is due two days before the end (`https_certificates.RENEW_BEFORE`) and tried for every
+# minute, so a healthy env never gets here.
+_HTTPS_CERT_STALE_WITHIN = timedelta(hours=24)
+# sshd's grace, on the same anchor: every healthy env waits for its certificate at first.
+_HTTPS_GRACE = timedelta(minutes=2)
+
+
+def _https_issue(
+    exposure: ExposureConfig,
+    host: str | None,
+    worker_status: WorkerStatus | None,
+    pod: LivePod | None,
+) -> EnvIssue | None:
+    """The env's HTTPS warning, or None while its HTTPS is right, or there is none to have.
+
+    At most one. Gated on the worker-status entry like the SSH-transport warning, and on the
+    deployment having no HTTPS proxy. An env without a ``host`` has the no-address warning already.
+    A certificate for another host than that, and one that has ended, count as none."""
+    if exposure.has_https_proxy or host is None or worker_status is None:
+        return None
+    https = worker_status.https
+    if https.state is HttpsState.disabled:
+        return None
+    if not may_sign_for(host):
+        return EnvIssue(
+            severity=IssueSeverity.warning,
+            title=_HTTPS_PUBLIC_ADDRESS_TITLE,
+            detail=_HTTPS_PUBLIC_ADDRESS_DETAIL,
+        )
+    now = datetime.now(UTC)
+    held = https.certificate
+    if held is not None and held.host == host and held.not_after > now:
+        if held.not_after - now >= _HTTPS_CERT_STALE_WITHIN:
+            return None
+        return EnvIssue(
+            severity=IssueSeverity.warning,
+            title=_HTTPS_STALE_CERT_TITLE,
+            detail=_HTTPS_STALE_CERT_DETAIL,
+        )
+    if pod is None or pod.started_at is None or now - pod.started_at < _HTTPS_GRACE:
+        return None
+    return EnvIssue(
+        severity=IssueSeverity.warning,
+        title=_HTTPS_NO_CERT_TITLE,
+        detail=_HTTPS_NO_CERT_DETAIL,
+    )
+
+
 def _editor_capability(
     env_id: str, worker_status: WorkerStatus | None, pod: LivePod | None
 ) -> EditorCapability:
@@ -670,6 +748,7 @@ def _assemble_issues(
     no_address: bool,
     sshd_issue: EnvIssue | None,
     editor_issue: EnvIssue | None,
+    https_issue: EnvIssue | None,
     restarted_tools: list[_RestartedTool],
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
@@ -747,6 +826,9 @@ def _assemble_issues(
 
     A **web-editor warning** joins them for an env whose worker reports an editor that has not
     answered past its grace (:func:`_editor_issue`), on the SSH-transport warning's lifetime.
+
+    An **HTTPS warning** joins them on that lifetime too, for an env with a port that asks for HTTPS
+    whose certificate is missing or about to end (:func:`_https_issue`).
 
     The **error producer** rides in family 2's shape: when the env derives ``error`` and nothing
     recorded it, it files the explaining entry, branching on which live shape fired (a Failed-phase
@@ -938,6 +1020,9 @@ def _assemble_issues(
     # `_editor_issue`, so this site only places it.
     if editor_issue is not None:
         live.append(editor_issue)
+
+    if https_issue is not None:
+        live.append(https_issue)
 
     if dead_weight_copies:
         live.append(
@@ -1219,6 +1304,7 @@ class EnvironmentBuilder:
                 service is not None and host is None,
                 _sshd_issue(self._config.sshd, ws, pod),
                 _editor_issue(ws, pod),
+                _https_issue(self._config.exposure, host, ws, pod),
                 _restarted_tools(manifest, pod),
             ),
             cleanup_pending=bool(dead_weight_copies),

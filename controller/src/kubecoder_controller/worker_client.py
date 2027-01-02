@@ -20,6 +20,7 @@ from kubecoder_contracts import (
     EditorToken,
     HeadlessCreateRequest,
     HeadlessSendRequest,
+    HttpsCertificate,
     ProjectCommandResult,
     SessionListResponse,
     SessionLogResponse,
@@ -133,6 +134,19 @@ class WorkerClient:
             "/capabilities/sshd/host-identity",
             token,
             json_body=identity.model_dump(mode="json", by_alias=True),
+        )
+
+    async def put_https_certificate(
+        self, pod_ip: str, token: str, certificate: HttpsCertificate
+    ) -> None:
+        # The env's HTTPS certificate with its key, whole every time and with no read-back, as the
+        # host identity above.
+        await self._request(
+            "PUT",
+            pod_ip,
+            "/capabilities/https/certificate",
+            token,
+            json_body=certificate.model_dump(mode="json", by_alias=True),
         )
 
     # --- headless drive (slice 075) — the buffered ops; the response SSE is streamed by

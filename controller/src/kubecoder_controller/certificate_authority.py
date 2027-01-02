@@ -27,7 +27,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from ipaddress import IPv4Network
+from ipaddress import IPv4Network, ip_address
 from pathlib import Path
 
 from cryptography import x509
@@ -83,6 +83,16 @@ _SIGNS_CERTIFICATES = x509.KeyUsage(
     encipher_only=False,
     decipher_only=False,
 )
+
+
+def may_sign_for(host: str) -> bool:
+    """Whether the limit takes in ``host``, the one an environment is reached at: every name does,
+    since it is one under the DNS suffix, and of the addresses a private one."""
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return True
+    return any(address in network for network in PRIVATE_NETWORKS)
 
 
 class CertificateAuthorityError(Exception):

@@ -207,6 +207,8 @@ def create_app(context: ControllerContext) -> FastAPI:
         # shared async worker client (ssh_identity.py). Pod-start pushes do not wait for it; the
         # subscriber's /status re-pull carries those.
         context.ssh_identity_loop.start()
+        # The HTTPS certificates' tick, here for the same reasons.
+        context.https_certificate_loop.start()
         # 083 — the boot upgrade roll (D156): restart every env whose live pod was composed by an
         # older deployment, so no env pod runs a stale worker against a newer controller, or
         # started with another value of a secret than the cluster holds now. It is the one startup
@@ -249,6 +251,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             # Ahead of the notification subscribers and the clients below: an in-flight pass holds
             # the worker client this teardown goes on to close.
             await context.ssh_identity_loop.stop()
+            await context.https_certificate_loop.stop()
             if context.notifications is not None:
                 await context.notifications.stop()
             if context.executor is not None:

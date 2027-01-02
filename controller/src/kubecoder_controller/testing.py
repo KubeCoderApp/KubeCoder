@@ -36,6 +36,7 @@ from kubecoder_contracts import (
     EditorState,
     EditorStatus,
     EnvActivity,
+    HeldCertificate,
     HttpsState,
     HttpsStatus,
     RepoItem,
@@ -397,6 +398,8 @@ def seed_worker_status(
     editor_state: str = "starting",
     editor_opens: str | None = None,
     editor_port: int | None = None,
+    https_state: str = "disabled",
+    https_certificate: HeldCertificate | None = None,
     setup: dict[str, Any] | None = None,
     setup_final: bool = False,
     sessions: list[SessionView] | None = None,
@@ -420,7 +423,7 @@ def seed_worker_status(
             certificate_not_after=sshd_certificate_not_after,
         ),
         editor=EditorStatus(state=EditorState(editor_state), opens=editor_opens, port=editor_port),
-        https=HttpsStatus(state=HttpsState.disabled),
+        https=HttpsStatus(state=HttpsState(https_state), certificate=https_certificate),
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
         setup_final=setup_final,
         sessions=sessions or [],
@@ -1124,6 +1127,10 @@ def make_context(
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.file_service import FileService
     from kubecoder_controller.fleet_stream import FleetStreamHub
+    from kubecoder_controller.https_certificates import (
+        HttpsCertificateLoop,
+        HttpsCertificateService,
+    )
     from kubecoder_controller.image_digests import ImageDigestResolver
     from kubecoder_controller.launch_cwds import LaunchCwdService
     from kubecoder_controller.notification_cursors import NotificationCursorStore
@@ -1329,6 +1336,18 @@ def make_context(
     )
     ssh_identity_loop = SshHostIdentityLoop(ssh_identity)
 
+    # The environments' HTTPS certificates, wired as the production root (context.py).
+    certificate_authority = build_certificate_authority(config)
+    https_certificates = HttpsCertificateService(
+        config,
+        cache,
+        worker_status_cache,
+        k8s,
+        worker_client,
+        authority=certificate_authority,
+    )
+    https_certificate_loop = HttpsCertificateLoop(https_certificates)
+
     notifications = NotificationSubscriptionManager(
         store,
         metadata_store,
@@ -1340,6 +1359,7 @@ def make_context(
         emit=reconciler.publish_agent_notification,
         reconcile=reconciler.reconcile,
         push_ssh_identity=ssh_identity.ensure_pushed,
+        push_https_certificate=https_certificates.ensure_pushed,
         open_stream=notifications_stream,
     )
 
@@ -1458,7 +1478,9 @@ def make_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
-        certificate_authority=build_certificate_authority(config),
+        certificate_authority=certificate_authority,
+        https_certificates=https_certificates,
+        https_certificate_loop=https_certificate_loop,
         timers=timers,
         prompt_runner=prompt_runner,
         timer_scheduler=timer_scheduler,

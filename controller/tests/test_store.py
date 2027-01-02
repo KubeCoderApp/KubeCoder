@@ -13,10 +13,12 @@ from kubecoder_contracts import (
     EditorCapability,
     EditorCapabilityState,
     Endpoints,
+    Environment,
     EnvIssue,
     EnvMode,
     EnvStatus,
     GithubLevel,
+    HeldCertificate,
     IssueSeverity,
     PortType,
     SessionMode,
@@ -4551,6 +4553,133 @@ def test_no_address_is_no_warning_with_a_suffix_or_without_a_service(
         cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="node-1"))
         cache.set_service(env_id, service)
         assert _no_address_warnings(store.get(env_id)) == []
+
+
+# --- the HTTPS warnings, of an env whose worker ends the HTTPS of its ports --------------
+
+
+HTTPS_ENV = "e-https"
+PRIVATE_ADDRESS = "192.168.1.20"
+PUBLIC_ADDRESS = "203.0.113.7"
+
+
+def _held(host: str, remaining: timedelta) -> HeldCertificate:
+    return HeldCertificate(host=host, not_after=datetime.now(UTC) + remaining, root="3f9a1c2b")
+
+
+def _https_env(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    exposure: dict[str, Any] | None = None,
+    address: str | None = PRIVATE_ADDRESS,
+    pod_age: timedelta = timedelta(minutes=30),
+    held: HeldCertificate | None = None,
+    **worker: Any,
+) -> Environment:
+    """A running env that is reached at ``address`` where ``exposure`` has no DNS suffix, whose pod
+    started ``pod_age`` ago and whose worker holds the certificate ``held``, or waits for one."""
+    write_env(metadata_store, HTTPS_ENV, "acme/widgets", manifest=SAMPLE_MANIFEST)
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "exposure": exposure or {}})
+    store, cache, wsc = _store(config, settings, metadata_store)
+    started_at = datetime.now(UTC) - pod_age
+    cache.set_pod(
+        HTTPS_ENV, LivePod(phase="Running", ready=True, node_name="node-1", started_at=started_at)
+    )
+    cache.set_service(HTTPS_ENV, LiveService(load_balancer_ip=address, ipv4=address))
+    state = "serving" if held is not None else "awaiting-certificate"
+    seed_worker_status(
+        wsc, HTTPS_ENV, **{"https_state": state, "https_certificate": held, **worker}
+    )
+    env = store.get(HTTPS_ENV)
+    assert env is not None
+    return env
+
+
+def _https_warnings(env: Environment) -> list[str]:
+    # These entries alone name HTTPS in their title. None of them holds the env back.
+    issues = [i for i in env.issues if "HTTPS" in i.title]
+    assert all(i.severity is IssueSeverity.warning and i.time is None for i in issues)
+    assert env.status is EnvStatus.running
+    return [i.title for i in issues]
+
+
+@pytest.mark.parametrize("pod_age", [timedelta(seconds=5), timedelta(minutes=30)])
+@pytest.mark.parametrize("held", [None, _held(PRIVATE_ADDRESS, timedelta(days=7))])
+def test_an_address_that_is_not_private_warns_with_the_ways_to_have_https(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    pod_age: timedelta,
+    held: HeldCertificate | None,
+) -> None:
+    # Whatever the worker holds still from an address before it, and with no grace: this one
+    # doesn't go by itself.
+    env = _https_env(settings, metadata_store, address=PUBLIC_ADDRESS, pod_age=pod_age, held=held)
+    assert _https_warnings(env) == [store_module._HTTPS_PUBLIC_ADDRESS_TITLE]
+    for way in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "DNS suffix", "sslOffload"):
+        assert way in store_module._HTTPS_PUBLIC_ADDRESS_DETAIL
+
+
+def test_a_dns_suffix_makes_the_address_no_matter(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env = _https_env(
+        settings,
+        metadata_store,
+        exposure={"dnsSuffix": "envs.example.com"},
+        address=PUBLIC_ADDRESS,
+        held=_held(f"{HTTPS_ENV}.envs.example.com", timedelta(days=7)),
+    )
+    assert _https_warnings(env) == []
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        None,
+        _held(PRIVATE_ADDRESS, timedelta(minutes=-1)),
+        _held("192.168.1.21", timedelta(days=7)),
+    ],
+    ids=["none", "ended", "for another address"],
+)
+def test_an_env_without_its_https_certificate_warns_past_the_grace(
+    settings: Settings, metadata_store: MetadataStore, held: HeldCertificate | None
+) -> None:
+    fresh = _https_env(settings, metadata_store, pod_age=timedelta(seconds=90), held=held)
+    assert _https_warnings(fresh) == []
+    env = _https_env(settings, metadata_store, pod_age=timedelta(seconds=150), held=held)
+    assert _https_warnings(env) == [store_module._HTTPS_NO_CERT_TITLE]
+    assert "sslOffload" in store_module._HTTPS_NO_CERT_DETAIL
+
+
+def test_an_https_certificate_warns_in_its_last_day_alone(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    for remaining, expected in (
+        (timedelta(days=7), []),
+        (timedelta(hours=25), []),
+        (timedelta(hours=23), [store_module._HTTPS_STALE_CERT_TITLE]),
+    ):
+        env = _https_env(settings, metadata_store, held=_held(PRIVATE_ADDRESS, remaining))
+        assert _https_warnings(env) == expected
+
+
+def test_an_env_that_has_no_https_of_kubecoders_carries_no_https_warning(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # One that is reached at nothing says that, and not these.
+    nowhere = _https_env(settings, metadata_store, address=None)
+    assert _https_warnings(nowhere) == []
+    assert len(_no_address_warnings(nowhere)) == 1
+
+    no_such_port = _https_env(
+        settings, metadata_store, address=PUBLIC_ADDRESS, https_state="disabled"
+    )
+    assert _https_warnings(no_such_port) == []
+
+    # A pod from before the HTTPS proxy was set up still has a worker that waits.
+    proxy = _https_env(settings, metadata_store, exposure=SAMPLE_CONFIG["exposure"])
+    assert _https_warnings(proxy) == []
 
 
 # --- the tool-restart warning (slice 218, #894) -----------------------------------------

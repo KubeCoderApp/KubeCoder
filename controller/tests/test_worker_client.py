@@ -6,7 +6,12 @@ import json
 import httpx
 import pytest
 
-from kubecoder_contracts import HeadlessCreateRequest, SessionStartRequest, SshdHostIdentity
+from kubecoder_contracts import (
+    HeadlessCreateRequest,
+    HttpsCertificate,
+    SessionStartRequest,
+    SshdHostIdentity,
+)
 from kubecoder_controller.worker_client import WorkerClient, WorkerUnreachable
 
 
@@ -435,3 +440,22 @@ def test_put_sshd_host_identity_sends_an_explicit_null_certificate() -> None:
     asyncio.run(_client(handler).put_sshd_host_identity("10.2.0.9", "t", identity))
 
     assert seen["json"] == {"privateKey": "KEY", "certificate": None}
+
+
+def test_put_https_certificate_sends_the_certificate_and_its_key() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["auth"] = request.headers.get("authorization", "")
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(204)
+
+    push = HttpsCertificate(private_key="KEY", certificate_chain="CHAIN")
+    asyncio.run(_client(handler).put_https_certificate("10.2.0.9", "control-tok", push))
+
+    assert seen["url"] == "http://10.2.0.9:44555/capabilities/https/certificate"
+    assert seen["method"] == "PUT"
+    assert seen["auth"] == "Bearer control-tok"
+    assert seen["json"] == {"privateKey": "KEY", "certificateChain": "CHAIN"}

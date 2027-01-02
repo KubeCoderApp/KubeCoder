@@ -28,6 +28,7 @@ from .environment_service import EnvironmentService
 from .file_service import FileService
 from .fleet_stream import FleetStreamHub
 from .gitclient import GitClient
+from .https_certificates import HttpsCertificateLoop, HttpsCertificateService
 from .image_digests import ImageDigestResolver
 from .k8s import K8sClient
 from .launch_cwds import LaunchCwdService
@@ -129,6 +130,9 @@ class ControllerContext:
     ssh_identity_loop: SshHostIdentityLoop
     # KubeCoder as its own CA, or ``None`` where the deployment has an HTTPS proxy.
     certificate_authority: CertificateAuthority | None
+    # What that CA makes for the environments, and the tick that keeps it right.
+    https_certificates: HttpsCertificateService
+    https_certificate_loop: HttpsCertificateLoop
     # 227 — the per-project timers, on the share beside the minted client credentials.
     timers: TimerService
     # 237 — runs a prompt as one headless turn in its project's first available environment; it
@@ -360,6 +364,19 @@ def build_context(
     )
     ssh_identity_loop = SshHostIdentityLoop(ssh_identity)
 
+    # The environments' HTTPS certificates, where there is no HTTPS proxy. Built before the
+    # notification manager for the host identity's reason.
+    certificate_authority = build_certificate_authority(config)
+    https_certificates = HttpsCertificateService(
+        config,
+        cache,
+        worker_status_cache,
+        k8s,
+        worker_client,
+        authority=certificate_authority,
+    )
+    https_certificate_loop = HttpsCertificateLoop(https_certificates)
+
     # 004 — the controller subscribes to each running env's worker /notifications SSE stream.
     # A dedicated streaming client (finite ~60s read, ≈3× the 20s keepalive) keeps a stalled
     # stream from hanging while not killing a healthy idle one (NOT the shared 15s client).
@@ -375,6 +392,7 @@ def build_context(
         emit=reconciler.publish_agent_notification,
         reconcile=reconciler.reconcile,
         push_ssh_identity=ssh_identity.ensure_pushed,
+        push_https_certificate=https_certificates.ensure_pushed,
     )
 
     # 082 — the pod-alive marker: durably records "under the current op, this env's pod was
@@ -501,7 +519,9 @@ def build_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
-        certificate_authority=build_certificate_authority(config),
+        certificate_authority=certificate_authority,
+        https_certificates=https_certificates,
+        https_certificate_loop=https_certificate_loop,
         timers=timers,
         prompt_runner=prompt_runner,
         timer_scheduler=timer_scheduler,
