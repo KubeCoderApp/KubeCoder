@@ -630,7 +630,8 @@ class NodeConfig(ConfigModel):
 
 class StepCaConfig(ConfigModel):
     """The step-ca the controller signs each env's SSH host key against (authoring key
-    ``stepCa``). Absent ⇒ sshd runs on a bare host key and clients TOFU once per env.
+    ``stepCa``). Absent ⇒ every env's sshd runs on one shared bare host key and clients TOFU once
+    per address.
 
     Carries no root PEM: ``step`` has no system-trust fallback and takes the root as an explicit
     ``--root`` flag, and the file it names is deployment material the pod is handed by path

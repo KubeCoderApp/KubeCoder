@@ -779,6 +779,10 @@ const SetupStepStatusSucceeded SetupStepStatus = "succeeded"
 // No partial update and no read-back: the controller owns the key and its
 // certificate and
 // pushes both, so a certificate that arrives after the key is a second full push.
+// The key is the
+// env's own where the deployment configures a “stepCa“, and the one key every
+// env shares where
+// it configures none.
 type SshdHostIdentity struct {
 	// Certificate corresponds to the JSON schema field "certificate".
 	Certificate *string `json:"certificate,omitempty"`

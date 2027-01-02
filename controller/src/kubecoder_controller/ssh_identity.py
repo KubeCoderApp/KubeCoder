@@ -1,11 +1,15 @@
 """SSH host identity — the controller-owned key and step-ca certificate behind each env's sshd
 (slice 170, design §4.2).
 
-The controller owns the whole identity: it generates the env's ed25519 host key once, keeps it
-beside ``metadata.json`` on the share, signs it against the configured step-ca, and PUTs key +
-certificate to the worker over surface ③. Nothing CA-related reaches the pod — no ``step``, no
-provisioner token, no CA url, no root certificate — and one path serves first issuance, pod start,
-renewal and the no-CA mode alike.
+The controller owns the whole identity: it generates the ed25519 host key once, keeps it on the
+share, signs it against the configured step-ca, and PUTs key + certificate to the worker over
+surface ③. Nothing CA-related reaches the pod — no ``step``, no provisioner token, no CA url, no
+root certificate — and one path serves first issuance, pod start, renewal and the no-CA mode alike.
+
+Whose key it is goes by the configuration. With a ``stepCa`` each env has a key of its own, beside
+its ``metadata.json``. Without one every env shows the same key, under ``<zfs>/system/``: a client
+then trusts the address it connected to, and the load balancer gives a deleted env's address to a
+later env.
 
 Two triggers drive that one path:
 
@@ -38,6 +42,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -60,7 +65,7 @@ from kubecoder_contracts import SshdHostIdentity, SshdState
 
 from . import naming
 from .auth import read_control_token
-from .config import ControllerConfig, Settings, StepCaConfig
+from .config import SYSTEM_SUBDIR, ControllerConfig, Settings, StepCaConfig
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
@@ -69,9 +74,10 @@ from .worker_client import WorkerClient
 
 logger = logging.getLogger(__name__)
 
-# The env's durable host identity, beside ``metadata.json`` in its share folder — outside every pod
-# mount, so the private key exists on the share and on the env's own tmpfs and nowhere else. The
-# certificate's name is what ``step ssh certificate --sign`` writes beside the public key it signs
+# The durable host identity: an env's own beside ``metadata.json`` in its share folder, the key that
+# all envs share in ``<zfs>/system/``. Both are outside every pod mount, so a private key exists on
+# the share and on the tmpfs of the envs that show it and nowhere else. The certificate's name is
+# what ``step ssh certificate --sign`` writes beside the public key it signs
 # (``<base>.pub`` → ``<base>-cert.pub``), so the same pair of constants names both ends.
 HOST_KEY_FILENAME = "ssh_host_key"
 HOST_CERT_FILENAME = "ssh_host_key-cert.pub"
@@ -185,10 +191,10 @@ class StepCaClient:
 
 
 def build_step_ca_client(config: ControllerConfig, settings: Settings) -> StepCaClient | None:
-    """The signer for this deployment, or ``None`` when no CA is configured (sshd then runs on a
-    bare host key and clients TOFU once per env). ``config.assert_sshd_config`` refuses startup on
-    a ``stepCa`` block missing either the password or a root certificate, so the three are present
-    together or not at all."""
+    """The signer for this deployment, or ``None`` when no CA is configured (sshd then runs on the
+    bare host key that every env shares and clients TOFU once per address).
+    ``config.assert_sshd_config`` refuses startup on a ``stepCa`` block missing either the password
+    or a root certificate, so the three are present together or not at all."""
     step_ca = config.sshd.step_ca
     password = settings.step_ca_provisioner_password
     root_cert_path = settings.step_ca_root
@@ -248,6 +254,11 @@ class SshHostIdentityService:
         self._worker = worker
         self._ca = ca
         self._clock = clock
+        self._shared_key_lock = threading.Lock()
+
+    @property
+    def shared_key_path(self) -> Path:
+        return self._meta.root / SYSTEM_SUBDIR / HOST_KEY_FILENAME
 
     def key_path(self, env_id: str) -> Path:
         return self._storage.env_dir(env_id) / HOST_KEY_FILENAME
@@ -258,7 +269,7 @@ class SshHostIdentityService:
     # --- the identity (blocking: share IO + a `step` subprocess) ------------------------
 
     def ensure_identity(self, env_id: str) -> SshdHostIdentity:
-        """The env's whole identity — the key, minted on the first call, plus the certificate,
+        """The env's whole identity — the key, minted where none exists yet, plus the certificate,
         signed when none is in hand and re-signed inside :data:`RENEW_BEFORE` of its expiry."""
         private_key = self._ensure_key(env_id)
         return SshdHostIdentity(
@@ -267,18 +278,24 @@ class SshHostIdentityService:
         )
 
     def _ensure_key(self, env_id: str) -> str:
-        """The env's ed25519 host key, generated on first use and stable for the env's life — a
-        stable identity is what keeps a client's TOFU prompt to once per env when no certificate is
-        in play, and what makes a pod recreate prompt-free.
+        """The ed25519 host key the env shows, generated on first use: its own where a ``stepCa`` is
+        configured, stable until a reset clears the env's folder, and otherwise the one every env
+        shares, which outlives them all and is what keeps a client's TOFU prompt to once per
+        address. The CONFIGURATION decides, not the CA's answer: an env whose CA is out of reach
+        keeps showing the key its next certificate is for.
 
         Absence is the ONLY thing that mints. A read that failed for any other reason raises out of
-        here rather than minting over a key the env's clients may already trust — the control
-        Secret's rule. The mint runs under the metadata store's per-env lock so the renewal pass
-        and a pod-start poke cannot both generate one; signing stays outside it, because a
+        here rather than minting over a key that clients may already trust — the control Secret's
+        rule. The mint runs under a lock as wide as the key — the metadata store's per-env one, or
+        this service's for the shared key — so the renewal pass and a pod-start poke, or two envs
+        that come up together, cannot both generate one. Signing stays outside it, because a
         certificate is interchangeable and the lock would otherwise hold an env's metadata for the
         length of a CA call."""
-        path = self.key_path(env_id)
-        with self._meta.locked(env_id):
+        if self._config.sshd.step_ca is None:
+            path, lock = self.shared_key_path, self._shared_key_lock
+        else:
+            path, lock = self.key_path(env_id), self._meta.locked(env_id)
+        with lock:
             try:
                 return path.read_text(encoding="utf-8")
             except FileNotFoundError:
@@ -287,12 +304,12 @@ class SshHostIdentityService:
             pem = key.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()).decode()
             path.parent.mkdir(parents=True, exist_ok=True)
             _write_private(path, pem)
-            logger.info("env %s: generated an ssh host key", env_id)
+            logger.info("env %s: generated an ssh host key at %s", env_id, path)
             return pem
 
     def _ensure_certificate(self, env_id: str, private_key: str) -> str | None:
         if self._ca is None:
-            return None  # no stepCa configured — a bare host key, TOFU once per env
+            return None  # no stepCa configured — a bare host key, TOFU once per address
         current = self._read_certificate(env_id)
         if current is not None and not self._due_for_renewal(current):
             return current

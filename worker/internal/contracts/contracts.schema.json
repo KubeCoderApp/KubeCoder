@@ -842,7 +842,7 @@
     },
     "SshdHostIdentity": {
       "additionalProperties": false,
-      "description": "`PUT /capabilities/sshd/host-identity` \u2014 the env's whole host identity, every time.\n\nNo partial update and no read-back: the controller owns the key and its certificate and\npushes both, so a certificate that arrives after the key is a second full push.",
+      "description": "`PUT /capabilities/sshd/host-identity` \u2014 the env's whole host identity, every time.\n\nNo partial update and no read-back: the controller owns the key and its certificate and\npushes both, so a certificate that arrives after the key is a second full push. The key is the\nenv's own where the deployment configures a ``stepCa``, and the one key every env shares where\nit configures none.",
       "properties": {
         "certificate": {
           "title": "Certificate",

@@ -19,8 +19,8 @@ lease = "scripts/.devlock.lock"
 take_origin = true
 
 # The scan before a push. HelmCharts is public, and what is pushed there can't be taken back, so a push
-# of it is read for secrets and for the names of the homelab. A push of this repository or of
-# KubeCoderDeploy is read for a change of the scan alone.
+# of it is read for secrets and for the names of the homelab. A push of this repository is read for
+# secrets and for a change of the scan, and one of KubeCoderDeploy for a change of the scan alone.
 #
 # Each line is the one in the text of KubeCoderDeploy's scripts/scan-push.py, which says what it does. A
 # commit that changes one of them is a hit itself, which only the operator clears.

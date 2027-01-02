@@ -212,10 +212,12 @@ play: `awaiting-identity` is the state before the controller's first push, and a
 no certificate is a `running` sshd, not a failure.
 
 ### `PUT /capabilities/sshd/host-identity`
-The controller pushes the env's host key, and its certificate when it holds one — the **whole**
-identity every time. There is no partial update and no read-back.
+The controller pushes the host key the env shows, and its certificate when it holds one — the
+**whole** identity every time. There is no partial update and no read-back. Where the deployment
+configures a CA the key is the env's own, and only a reset replaces it; where it configures none,
+every env is pushed the same key, and nothing replaces that one.
 ```jsonc
-{ "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n…",              // the env's stable ed25519 host key; required, non-empty
+{ "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n…",              // the ed25519 host key, the env's own or the one every env shares; required, non-empty
   "certificate": "ssh-ed25519-cert-v01@openssh.com AAAA… host\n" }     // the signed host certificate; null when the controller holds none — no CA configured, or any failure on the signing path (controller/docs/state/ssh-host-identity.md)
 ```
 `204` on success: the worker writes both files 0600 and starts sshd if it is not running, or has the

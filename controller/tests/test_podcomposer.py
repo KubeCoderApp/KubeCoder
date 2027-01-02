@@ -4,7 +4,7 @@ import copy
 import dataclasses
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
@@ -5889,6 +5889,19 @@ def test_sshd_volume_mounted_only_on_the_dev_container() -> None:
         assert all(m["name"] != "sshd" for m in container.get("volumeMounts", [])), container[
             "name"
         ]
+
+
+def test_no_pod_mounts_kubecoders_own_files() -> None:
+    # The host key that every env shares where no CA signs one lives in <zfs-host>/system, beside
+    # the minted client credentials. Of that folder a pod mounts the shared home and nothing else,
+    # so no hostPath is the folder itself or a folder above it.
+    config = {**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK, "samba": SAMBA_CONFIG_BLOCK}
+    volumes = _compose_manifest(SAMPLE_MANIFEST, config_dict=config).pod["spec"]["volumes"]
+    mounted = [PurePosixPath(v["hostPath"]["path"]) for v in volumes if "hostPath" in v]
+
+    system = PurePosixPath("/zpool-dev/system")
+    assert [path for path in mounted if path.is_relative_to(system)] == [system / "home"]
+    assert not [path for path in mounted if system.is_relative_to(path)]
 
 
 def test_sshd_leaves_run_kubecoder_alone() -> None:
