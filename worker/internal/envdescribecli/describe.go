@@ -169,7 +169,7 @@ type capabilitiesView struct {
 }
 
 // stateURLView is the projection the two worker-derived capabilities share: a lifecycle state, plus
-// the controller's https link — the tunnel's access URL, the transport's `ssh/open` redirect — which
+// the controller's link — the tunnel's access URL, the transport's `ssh/open` redirect — which
 // each snapshot carries only while that capability is up.
 type stateURLView struct {
 	State string `json:"state"`
