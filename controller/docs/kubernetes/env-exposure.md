@@ -30,9 +30,9 @@ running environment says on its card that it has no address
 ([issues-channel.md](../state/issues-channel.md)). The address is read off the watch's snapshot at each
 projection, so one that comes late or changes is in the next frame, with no restart.
 
-**An IPv6 address counts as none.** Telegram refuses a whole message for one button that links to one,
-so `LiveService.ipv4` is the first IPv4 address whatever order they come in, where
-`load_balancer_ip` is the first of either family.
+**An IPv6 address counts as none.** By another project's measurement, Telegram refuses a whole
+message for one button that links to one, so `LiveService.ipv4` is the first IPv4 address whatever
+order they come in, where `load_balancer_ip` is the first of either family.
 
 ## The suffix is configured, the names are derived
 

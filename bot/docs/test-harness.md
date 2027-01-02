@@ -87,7 +87,8 @@ typing indicator is pinned, with no harness change.
 
 Per-method canned attributes (`recents`, `matches`, `list_result`, `unprojectable`, `by_id`,
 `create_result`, `tunnel`, `cwds`, `session_op`, `capacity_view`, `delete_returns`,
-`cleanup_returns`, `rename_returns`, `clients`), a `calls` log, and
+`cleanup_returns`, `rename_returns`, `clients`, and `base_url`, KubeCoder's own address, `None` by
+default), a `calls` log, and
 `raise_on[method] = ControllerError(...)` to inject a refusal. `delete_timer` and `run_timer` model
 neither the route's frames nor its state: what a Timers screen shows next comes from the frame a test
 delivers. The `controller` pytest fixture

@@ -40,6 +40,10 @@ to `make_context`.
   out of the real composition. `registry` and `usage_transport` are the exceptions: omitted, the
   digest lookups run against an empty `FakeRegistry` and every call of the usage poll fails as
   unreachable, so no test reaches the network.
+  The `K8sClient`'s waits run on a `VirtualClock`, which only a sleep moves, so a wait that reaches its
+  cap costs no real time. KubeCoder's [own address](architecture/own-address.md) is the sample
+  config's; over a config whose `externalBaseUrl` is empty a test makes it come, change or go with
+  `context.own_address.observe(...)`.
   `timer_clock` is the one clock of the timers, the prompt runner, the timer scheduler and the
   prompt runs: the moment a create stamps, the `now` a pass reads, which a test drives through
   `timer_scheduler.tick_once()`, and a run's `endedAt`. `webhook_transport` is the transport the
@@ -73,7 +77,9 @@ The sample corpus is `SAMPLE_CONFIG` (a `claude-dev` profile, a `postgres`/`mini
 a toolchain, a whitelist, placement, a node cap), `SAMPLE_MANIFEST`, `SAMPLE_CATALOG_KEYS`,
 `CATALOG_SECRET_NAME`, `PLACEMENT_NODE_LABELS` and `SAMPLE_DEPLOYMENT_ID`. Its container `resources`
 blocks deliberately carry **both** shapes the composer's request handling must distinguish —
-limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composition.md)).
+limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composition.md)). Its exposure
+annotations name `{host}`, so a deployment without a DNS suffix is the sample with an empty `exposure`
+block, and the sample less its suffix alone is refused.
 
 ## Seeding state
 
@@ -100,7 +106,7 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   — the shape of a row written before the field existed and of one whose derivation resolved no
   label, both of which the reader falls back to the name for. The state dir is the worker's, so the
   helper creates it; its absence is the fresh-env case, which answers no sessions.
-- **`seed_worker_status(cache, env_id, *, tunnel_state=, tunnel_url=, sshd_state=, sshd_url=,
+- **`seed_worker_status(cache, env_id, *, tunnel_state=, tunnel_url=, sshd_state=, sshd_opens=,
   sshd_certificate_not_after=, setup=, setup_final=, sessions=, in_use=, last_used_at=)`** is that
   seam: it builds
   a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes worker-derived detail
