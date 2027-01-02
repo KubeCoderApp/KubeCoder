@@ -97,7 +97,8 @@ a permission one. A push of HelmCharts is inside it once the scan has passed it,
    over it (the deploy repository's `docs/operations/deploy-hazards.md`).
 
    **HelmCharts goes last** where the plan has no order of its own: once the build is green and dev runs
-   it (step 5), since its push is the one that can't be taken back.
+   it (step 5), since its push is the one that can't be taken back. Where §3 asks for a trial on the
+   test VM, that one has passed first.
 
    **Scan right before each push of HelmCharts, of the deploy repository and of this repository**, after
    the last fetch. It reads every commit of the range, among them those that you or a rebase made, which
@@ -152,8 +153,11 @@ access spine — port-forward, bearer token, env-pod naming — is the deploy re
 **A slice that changes HelmCharts' chart or its install steps, or what that chart installs by
 default, is also tried on the test VM**, beside its checks on dev, which runs the deploy repository's
 chart and shows nothing of this one. The deploy repository's `docs/operations/k3s-trial.md` is the
-procedure. The trial installs HelmCharts' `main` as origin has it, with the images of this slice's
-build, so it comes after the last push.
+procedure. The trial installs the images of this slice's build, so it comes after the green build, and
+before HelmCharts' push (§2 step 4), so that a fault only the VM shows is never public. It takes
+HelmCharts as a directory, the checkout with the very commit that is then pushed; a change to that
+commit takes another trial. Where the slice has nothing to push there, it installs HelmCharts' `main`
+as origin has it.
 
 **Check off `verification.json` as you go**: per item, a verdict with the evidence that earned it.
 
