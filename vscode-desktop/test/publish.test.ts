@@ -28,6 +28,7 @@ const DOCKERFILE = repoFile('manual/Dockerfile');
 const ENTRYPOINT_DIR = 'manual/docker-entrypoint.d/';
 const PUBLISH_SCRIPT = '50-publish-desktop-extension.sh';
 const PUBLISH_SOURCE = repoFile(ENTRYPOINT_DIR + PUBLISH_SCRIPT);
+const NGINX = repoFile('manual/nginx.conf');
 const INGRESS = repoFile('controller/ingress/nginx.conf');
 const JENKINSFILE = repoFile('Jenkinsfile');
 
@@ -76,23 +77,23 @@ test('the version manifest states the packaged version and points at its sibling
 });
 
 test('the manual image serves the published directory next to the site', () => {
-  // The manual's own site COPY names the nginx root; the artifacts are its sibling, so they are
-  // one container's files and reach the operator through one sidecar.
-  const site = /COPY --from=build \/site (\S+)\/help$/m.exec(DOCKERFILE);
-  assert.ok(site, 'manual/Dockerfile no longer copies the site to a nginx root');
+  // The site is served from the same nginx root, so both are one container's files and reach the
+  // operator through one sidecar.
+  const root = /^ +root (\S+);$/m.exec(NGINX);
+  assert.ok(root, 'manual/nginx.conf names no root');
 
   // The stock entrypoint passes no argument, so the script's defaults are what runs in the image.
   const staged = /^staged="\$\{1:-(\S+)\}"$/m.exec(PUBLISH_SOURCE);
   const served = /^served="\$\{2:-(\S+)\}"$/m.exec(PUBLISH_SOURCE);
   assert.ok(staged && served, `${PUBLISH_SCRIPT} declares no default directories`);
 
-  assert.strictEqual(served[1], `${site[1]}/${PUBLISH_DIR}`);
+  assert.strictEqual(served[1], `${root[1]}/${PUBLISH_DIR}`);
   assert.ok(
     DOCKERFILE.includes(`COPY ${STAGE_DIR} ${staged[1]}\n`),
     `manual/Dockerfile does not copy ${STAGE_DIR} to ${staged[1]}`,
   );
   // The staged package holds the example address, so the image offers it nowhere itself.
-  assert.ok(!staged[1].startsWith(site[1] + '/'), 'the staged package is below the nginx root');
+  assert.ok(!staged[1].startsWith(root[1] + '/'), 'the staged package is below the nginx root');
 });
 
 test('the manual image runs the publishing script at its start', () => {
@@ -291,6 +292,30 @@ test('a container started again offers the package again', () => {
   assert.strictEqual(start(ADDRESS, { served }).status, 0);
   assert.deepStrictEqual(fs.readFileSync(path.join(served, VSIX_NAME)), first);
   assert.ok(fs.existsSync(path.join(served, MANIFEST_NAME)));
+});
+
+// An instance whose settings hold no address learns it while it serves, and a load balancer may give
+// it another one later.
+test('another address replaces the package, and a download under way gets the old one whole', () => {
+  const ANOTHER = { KUBECODER_EXTERNAL_BASE_URL: 'http://192.0.2.10' };
+  const { served } = start(ADDRESS);
+  const first = fs.readFileSync(path.join(served, VSIX_NAME));
+  const download = fs.openSync(path.join(served, VSIX_NAME), 'r');
+  try {
+    assert.strictEqual(start(ANOTHER, { served }).status, 0);
+    assert.deepStrictEqual(fs.readFileSync(download), first);
+  } finally {
+    fs.closeSync(download);
+  }
+
+  const fresh = start(ANOTHER).served;
+  for (const name of [VSIX_NAME, MANIFEST_NAME]) {
+    assert.deepStrictEqual(
+      fs.readFileSync(path.join(served, name)),
+      fs.readFileSync(path.join(fresh, name)),
+    );
+  }
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(served)), [PUBLISH_DIR]);
 });
 
 test('an image without python3 offers nothing, and its container starts', () => {

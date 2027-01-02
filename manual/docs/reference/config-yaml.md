@@ -910,9 +910,9 @@ How the port is reached:
 
 - plain `http` → `http://<env-id>.envs.example.com:<port>`
 - `https` (your app serves its own TLS) → `https://<env-id>.envs.example.com:<port>`
-- `http` + `sslOffload: true` → **`https://<name>.<env-id>.envs.example.com`**, no port number: the
-  platform terminates TLS for that hostname and forwards plain HTTP to your app, which needs no
-  certificate
+- `http` + `sslOffload: true` → **`https://<name>.<env-id>.envs.example.com`**: the platform
+  terminates TLS and forwards plain HTTP to your app, which needs no certificate. Where the link has
+  the port's number in it, your KubeCoder has no HTTPS proxy for such a port, and the link doesn't open
 - `tcp` / `udp` / `tcp/udp` → reachable on `<env-id>.envs.example.com:<port>`, but not a URL
 
 The port **number** must be between **1 and 65535**. And no two ports may resolve to the **same

@@ -22,11 +22,9 @@ Two ways to tell, neither of which involves guessing:
 \\<env-id>.envs.example.com\work
 ```
 
-That is the environment's own hostname — the same one its [port links](telegram.md#the-environment-list-and-the-card)
-use — and the share is always named `work`. Copy the line off the card rather than typing it: an
-environment id ends in a short random suffix, and the card has the exact one. Where your deployment has
-no DNS for its environments, use the IP address of the environment's Service in place of the name:
-`kubectl get services` in KubeCoder's namespace lists it under the environment's id.
+That is the environment's own address — the same one its [port links](telegram.md#the-environment-list-and-the-card)
+use — and the share is always named `work`. Copy the line off the card rather than typing it: every
+environment has an address of its own, and the card has the exact one.
 
 On Windows, paste it into Explorer's address bar or map it as a network drive. On macOS, use
 **Go → Connect to Server** with `smb://<env-id>.envs.example.com/work`. On Linux,
@@ -38,9 +36,11 @@ anything the environment generates. If you do not have them, they are the operat
 
 ## Skipping the password prompt on Windows
 
-Each environment has its own hostname, so ticking **Remember my credentials** in the Windows prompt
-saves them for that one environment only, and the next environment asks again. Save them once for
-every environment with a wildcard entry in Windows Credential Manager, from a normal command prompt:
+Each environment has its own address, so ticking **Remember my credentials** in the Windows prompt
+saves them for that one environment only, and the next environment asks again. Where your KubeCoder
+has DNS for its environments, save them once for every environment with a wildcard entry in Windows
+Credential Manager, from a normal command prompt. The entry goes by their names, so it does nothing
+for an environment that is reached at an IP address:
 
 ```
 cmdkey /add:*.envs.example.com /user:<username> /pass

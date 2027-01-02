@@ -27,7 +27,7 @@ RUN uv sync --frozen --only-group manual
 # The origin baked into every absolute URL the build mints (<link rel="canonical">, sitemap.xml, the
 # llms.txt entries), read by mkdocs.yml's !ENV tag into site_url. Nothing passes this arg — CI least
 # of all — so what the site carries is the default, and that default is a PLACEHOLDER: the ship
-# stage's /docker-entrypoint.d script below rewrites it per instance at container start.
+# stage's /docker-entrypoint.d scripts below rewrite it per instance as the container runs.
 ARG MANUAL_URL=https://kubecoder.example.com/help/
 ENV KUBECODER_MANUAL_URL=$MANUAL_URL
 
@@ -38,35 +38,39 @@ FROM nginx:alpine
 
 COPY manual/nginx.conf /etc/nginx/nginx.conf
 
-# The site lands under `help/`, so nginx serves it AT /help/: the ingress proxies the prefix through
-# rather than stripping it (docs/platform/controller-ingress.md).
-COPY --from=build /site /usr/share/nginx/html/help
-
-# The desktop VS Code extension's published artifacts (slice 181): the packaged VSIX and the
-# version manifest its self-update polls, staged into vscode-desktop/build/ by
-# vscode-desktop/scripts/package-extension.sh, which CI runs before this image is built. They stand
-# OUTSIDE the nginx root, since the package still has the example address in it: the second script
-# below writes the one that is served next to the manual, where the ingress routes /desktop/. A
-# build with no prior packaging run fails at this COPY.
+# The site, and the desktop VS Code extension's published artifacts (slice 181): the packaged VSIX and
+# the version manifest its self-update polls, staged into vscode-desktop/build/ by
+# vscode-desktop/scripts/package-extension.sh, which CI runs before this image is built. A build with
+# no prior packaging run fails at its COPY. Both stand OUTSIDE the nginx root, as they were built, with
+# the example names still in them: the scripts below write the ones that are served.
+COPY --from=build /site /usr/share/kubecoder-manual
 COPY vscode-desktop/build /usr/share/kubecoder-desktop
 
-# The instance's own address and DNS suffix are written in at container START, from its
+# The instance's own address and DNS suffix are written in while the container runs, from its
 # externalBaseUrl and exposure.dnsSuffix: one image serves every stage and the artifact a promotion
 # carries to production is the one dev validated (D178).
-# The stock nginx entrypoint runs both scripts before nginx starts, because the image sets no
-# ENTRYPOINT; they need the executable bit to be run rather than skipped. The second one runs the
-# Python file beside it, which the entrypoint itself ignores.
+# The stock nginx entrypoint runs the three *.sh before nginx starts, because the image sets no
+# ENTRYPOINT; they need the executable bit to be run rather than skipped. The first writes the site to
+# `help/` below the nginx root, so nginx serves it AT /help/: the ingress proxies the prefix through
+# rather than stripping it (docs/platform/controller-ingress.md). The second writes the extension to
+# `desktop/` beside it, where the ingress routes /desktop/. The third stays behind on an instance that
+# is given no address, and has the first two write the one that the controller finds. The Python files
+# are the scripts' own, which the entrypoint itself ignores.
 RUN apk add --no-cache python3
 COPY manual/docker-entrypoint.d/40-substitute-manual-origin.sh /docker-entrypoint.d/
 COPY manual/docker-entrypoint.d/50-publish-desktop-extension.sh /docker-entrypoint.d/
 COPY manual/docker-entrypoint.d/publish_desktop_extension.py /docker-entrypoint.d/
+COPY manual/docker-entrypoint.d/60-follow-own-address.sh /docker-entrypoint.d/
+COPY manual/docker-entrypoint.d/follow_own_address.py /docker-entrypoint.d/
 
-# The second script fails quietly at container start, so the build runs it once, into a directory of
-# its own: an image that can't write an address into this package is never pushed.
-RUN KUBECODER_EXTERNAL_BASE_URL=https://kubecoder.example.com \
-        /docker-entrypoint.d/50-publish-desktop-extension.sh /usr/share/kubecoder-desktop /tmp/desktop \
+# The first two fail quietly at container start, so the build runs each once, into a directory of its
+# own: an image that can't write an address into its site or its package is never pushed.
+RUN export KUBECODER_EXTERNAL_BASE_URL=http://192.0.2.10 \
+    && /docker-entrypoint.d/40-substitute-manual-origin.sh /usr/share/kubecoder-manual /tmp/help \
+    && grep -qF 'href="http://192.0.2.10/help/"' /tmp/help/index.html \
+    && /docker-entrypoint.d/50-publish-desktop-extension.sh /usr/share/kubecoder-desktop /tmp/desktop \
     && test -s /tmp/desktop/latest.json \
-    && rm -r /tmp/desktop
+    && rm -r /tmp/help /tmp/desktop
 
 # Fail the image build on a broken nginx config — CI never runs this container, so this is the only
 # automated check the config gets before prd.

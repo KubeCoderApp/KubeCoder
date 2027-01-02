@@ -25,14 +25,12 @@ environment, or it runs one in none. There is no per-repository switch, and noth
 ssh ubuntu@<env-id>.envs.example.com
 ```
 
-That is the environment's own hostname — the same one its [file share](../using/files.md) and its
+That is the environment's own address — the same one its [file share](../using/files.md) and its
 [port links](../using/telegram.md#the-environment-list-and-the-card) use — on the standard port 22.
-The user is always `ubuntu`: the environment's own user, the one the agent runs as. An environment
-id ends in a short random suffix, so copy it off the card rather than typing it out.
-
-The name works where your deployment has DNS for its environments. Where it has none, use the IP address
-of the environment's Service, which has the environment's id for a name: `kubectl get services` in
-KubeCoder's namespace lists it.
+The user is always `ubuntu`: the environment's own user, the one the agent runs as. Every
+environment has an address of its own, so copy it off the card rather than typing it out: where your
+KubeCoder serves the file share, the `Files (SMB):` line carries it. From inside the environment,
+[`kc env describe`](../reference/cli/kc-env-describe.md) gives it as `reached at:`.
 
 ## Setting your workstation up, once
 
@@ -42,15 +40,16 @@ as [`sshd.authorizedKeys`](../reference/controller-yaml.md#sshd) in the deployme
 whoever deployed this KubeCoder. Nothing you write into `~/.ssh/authorized_keys` *inside* an
 environment is read.
 
-**Host trust — where the deployment has a host CA.** A KubeCoder can be configured to sign each
-environment's host key into a host certificate, covering both `<env-id>.envs.example.com` and
-`<env-id>` ([`sshd.stepCa`](../reference/controller-yaml.md#sshd)); it is optional, and without it
-environments serve bare host keys. Whoever deployed this KubeCoder knows which it is — and so does
-the card, since an environment that *should* be certified and is not
-[says so as a warning](#when-you-cannot-get-in).
+**Host trust — where the deployment has a host CA.** A KubeCoder that has DNS for its environments can
+be configured to sign each environment's host key into a host certificate, covering both `<env-id>`
+and its full name, with `.envs.example.com` after it
+([`sshd.stepCa`](../reference/controller-yaml.md#sshd)); it is optional, and without it environments
+serve bare host keys. Whoever deployed this KubeCoder knows which it is — and so does the card, since
+an environment that *should* be certified and is not [says so as a warning](#when-you-cannot-get-in).
 
 Where there is one, a single `@cert-authority` line in your `~/.ssh/known_hosts`, naming that CA's
-public key and the host pattern it may vouch for, trusts every environment there will ever be:
+public key and the host pattern it may vouch for, trusts every environment there will ever be. The
+pattern goes by the environments' names, so it takes DNS for them, as the host CA itself does:
 
 ```
 @cert-authority *.envs.example.com ssh-ed25519 AAAA… host-ca
@@ -67,7 +66,8 @@ deployment's normal behaviour rather than a fault.
 
 **A `~/.ssh/config` stanza is optional.** VS Code needs none: the link it is handed carries the
 user. For plain `ssh`, `sftp` and `scp`, a stanza saves you typing `ubuntu@` and points at the key
-when it is not your default identity:
+when it is not your default identity. It goes by the environments' names, so it works only where your
+KubeCoder has DNS for them:
 
 ```
 Host *.envs.example.com
