@@ -21,6 +21,7 @@ from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataSt
 from kubecoder_controller.store import EnvironmentStore, Projection
 
 from .conftest import (
+    SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     FakeCoreV1,
@@ -190,6 +191,33 @@ def test_a_status_transition_rides_one_frame_carrying_the_whole_environment(
     assert [e.status for e in fleet.published] == [EnvStatus.provisioning, EnvStatus.running]
     assert all(e.env_id == "e-1" for e in fleet.published)
     assert fleet.published[-1].pod is not None  # the whole Environment, not a delta
+
+
+def test_an_address_that_comes_or_changes_rides_a_frame_with_every_link_on_it(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Through the composed hook, from the event the watch delivers to the frame: an env without a
+    # DNS name gets its links, and loses the warning about them, with nothing restarted.
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "exposure": {}})
+    fleet = RecordingFleetHub(metadata_store.root)
+    core = FakeCoreV1()
+    context = make_context(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
+    write_env(metadata_store, "e-1", "acme/widgets", op=EnvOp.create, manifest=SAMPLE_MANIFEST)
+    pod = seed_pod(core, "e-1", deployment_id=SAMPLE_DEPLOYMENT_ID)
+    service = {"metadata": pod["metadata"]}
+    context.watch.on_event("services", {"type": "ADDED", "object": service})
+    context.watch.on_event("pods", {"type": "ADDED", "object": pod})
+
+    def last_frame() -> tuple[str | None, str | None, int]:
+        env = fleet.published[-1]
+        assert env.status is EnvStatus.running
+        return env.endpoints.host, env.ports[0].url, len(env.issues)
+
+    assert last_frame() == (None, None, 1)
+    for address in ("192.0.2.37", "192.0.2.38"):
+        service = {**service, "status": {"load_balancer": {"ingress": [{"ip": address}]}}}
+        context.watch.on_event("services", {"type": "MODIFIED", "object": service})
+        assert last_frame() == (address, f"http://{address}:5000", 0)
 
 
 def test_an_unchanged_projection_is_handed_over_and_rides_no_frame(

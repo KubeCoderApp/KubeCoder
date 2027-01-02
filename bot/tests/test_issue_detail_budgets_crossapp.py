@@ -71,7 +71,7 @@ _CONSTRUCTION_SITES = {
     "departure.py": 4,
     "environment_service.py": 3,
     "metadata.py": 1,
-    "store.py": 16,
+    "store.py": 17,
     "stuck_env.py": 2,
     "tunnel_reservations.py": 1,
     "upgrade_roll.py": 2,
@@ -116,6 +116,7 @@ DETAIL_CASES: list[DetailCase] = [
     DetailCase("store._IMAGE_BUILDER_UNAVAILABLE_DETAIL", store._IMAGE_BUILDER_UNAVAILABLE_DETAIL),
     DetailCase("store._FLEET_ADMIN_UNAVAILABLE_DETAIL", store._FLEET_ADMIN_UNAVAILABLE_DETAIL),
     DetailCase("store._STALE_WORKER_DETAIL", store._STALE_WORKER_DETAIL),
+    DetailCase("store._NO_ADDRESS_DETAIL", store._NO_ADDRESS_DETAIL),
     DetailCase("store._setup_failed_detail", store._setup_failed_detail([]), headroom=135),
     DetailCase("store._tool_restarted_detail", store._tool_restarted_detail([]), headroom=230),
     # The out-of-memory regime closes on a longer instruction, and only a restarted tool selects

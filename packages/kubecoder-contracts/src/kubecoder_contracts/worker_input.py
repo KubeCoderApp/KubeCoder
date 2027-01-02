@@ -134,7 +134,7 @@ class WorkerEnvConfig(CamelModel):
     # (nothing to render); omitted on the wire when empty. wire: instructionSections
     instruction_sections: list[InstructionSection] = Field(default_factory=list)
     # The env's application ports as the POD was composed with them (the manifest's `ports`), each
-    # carrying the URL its type — and, for an offloaded http port, the https edge host — derives,
+    # carrying the URL its type — and, for an offloaded http port, its https link — derives,
     # in the :class:`Port` shape surface ① projects. Empty when the manifest declares none.
     ports: list[Port] = Field(default_factory=list)
     # The service sidecars the pod carries, in manifest order, with the ports each publishes.

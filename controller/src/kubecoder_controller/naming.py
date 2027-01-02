@@ -94,10 +94,11 @@ def editor_base_path(env_id: str) -> str:
 # HTTP->HTTPS edge offload (D086, slice 026). The offloaded host is the single source of truth
 # shared by BOTH the front-Service ``server-name`` annotation and the read-model ``Port.url`` —
 # derived once here so the cert/routing host and the URL can never drift (C2).
-def offload_host(env_id: str, port_name: str, *, dns_suffix: str) -> str:
+def offload_host(env_id: str, port_name: str, *, dns_suffix: str) -> str | None:
     """The offloaded port's edge host: ``<port-name>.<env-id>.<dns-suffix>`` (the dotted DNS name
-    the edge terminates TLS for). Not length-bound — it's a dotted name, not a single label."""
-    return f"{port_name}.{env_id}.{dns_suffix}"
+    the edge terminates TLS for), or ``None`` where the suffix is empty. Not length-bound — it's a
+    dotted name, not a single label."""
+    return f"{port_name}.{env_id}.{dns_suffix}" if dns_suffix else None
 
 
 def front_service_name(env_id: str, port_name: str) -> str:

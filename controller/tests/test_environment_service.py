@@ -42,7 +42,11 @@ from kubecoder_controller.environment_service import (
 from kubecoder_controller.errors import CAUSE_UNKNOWN, ProblemException
 from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.image_digests import CACHE_CONFIG_MAP, CACHE_KEY, ImageDigestResolver
-from kubecoder_controller.k8s import K8sClient
+from kubecoder_controller.k8s import (
+    SERVICE_ADDRESS_POLL_SECONDS,
+    SERVICE_ADDRESS_WAIT_SECONDS,
+    K8sClient,
+)
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.podcomposer import (
@@ -68,6 +72,7 @@ from .conftest import (
     InlineExecutor,
     RecordingFleetHub,
     RecordingReclaimClient,
+    VirtualClock,
     make_store,
     sample_digest,
     seed_secret_catalog,
@@ -160,9 +165,12 @@ class Harness:
         )
         self.config = config
         self.core = core
-        # sleep=no-op so the teardown pod-gone wait (and any create_pod terminating-retry) runs
-        # instantly against FakeCoreV1's linger mode — mirrors make_context + every test_k8s test.
-        self.k8s = K8sClient("kubecoder-prd", core, None, sleep=lambda _s: None)
+        # A clock only a sleep moves, so the teardown pod-gone wait, a create_pod terminating-retry
+        # and the wait for a Service's address run instantly — mirrors make_context.
+        self.k8s_clock = VirtualClock()
+        self.k8s = K8sClient(
+            "kubecoder-prd", core, None, clock=self.k8s_clock.now, sleep=self.k8s_clock.sleep
+        )
         # The composer's admissible-name source rides THIS harness's cluster, exactly as production
         # wires it off the one K8sClient — so a test can make the catalog unreadable (pop it) or
         # incomplete (reseed it) through ``h.core`` and the composer sees the change.
@@ -2633,6 +2641,163 @@ def test_env_config_map_holds_what_the_pod_was_composed_from(tmp_path: Path) -> 
 
     h.service.restart(env_id)
     assert [p["name"] for p in _env_json(h, env_id)["ports"]] == ["api"]
+
+
+# --- the address an env without a DNS name is reached at -----------------------------------
+
+
+def _give_address(h: Harness, env_id: str, address: str) -> None:
+    """What a load balancer does to the env's Service, in its own time."""
+    h.core.services_named[env_id]["status"] = {"load_balancer": {"ingress": [{"ip": address}]}}
+
+
+def _address_arrives_at_poll(h: Harness, poll: int, address: str) -> list[float]:
+    """Give the env's Service ``address`` at the ``poll``-th time the bring-up finds none. Hands
+    back the clock's reading at every poll."""
+    polls: list[float] = []
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        if safe_point is SafePoint.awaiting_address:
+            polls.append(h.k8s_clock.now())
+            if len(polls) == poll:
+                _give_address(h, env_id, address)
+
+    h.service.gate.on_safe_point = hook
+    return polls
+
+
+def test_the_first_start_waits_for_the_address_and_the_env_file_has_it(tmp_path: Path) -> None:
+    # The Service comes first and the load balancer answers in its own time, so the file is composed
+    # only then — and still right before its pod. The port the env asks HTTPS for is in it as well.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http"},
+            {"name": "camera", "port": 5001, "type": "http", "sslOffload": True},
+        ],
+    }
+    h = _harness(tmp_path, git=WritingGit(manifest), overrides={"exposure": {}})
+    writes = _configmap_and_pod_writes(h)
+    _address_arrives_at_poll(h, 3, "192.0.2.37")
+
+    env_id = h.service.create(REPO).env_id
+
+    env = _env_json(h, env_id)
+    assert (env["host"], env["dnsName"]) == ("192.0.2.37", None)
+    assert [p["url"] for p in env["ports"]] == ["http://192.0.2.37:5000", "https://192.0.2.37:5001"]
+    assert writes == [f"config-map {env_id}-env", f"pod {env_id}"]
+    assert 0 < h.k8s_clock.now() < SERVICE_ADDRESS_WAIT_SECONDS
+
+
+def test_an_env_the_load_balancer_gives_no_address_starts_without_one(tmp_path: Path) -> None:
+    # The wait has an end, and the env comes up all the same: no host and no link in its file, and
+    # nothing recorded against it. The address it has by its next start is in that start's file.
+    h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST), overrides={"exposure": {}})
+    env_id = h.service.create(REPO).env_id
+
+    assert env_id in h.core.pods_named
+    assert h.meta.read(env_id).issues == []
+    env = _env_json(h, env_id)
+    assert env["host"] is None
+    assert [p["url"] for p in env["ports"]] == [None]
+    waited = h.k8s_clock.now()
+    assert waited == SERVICE_ADDRESS_WAIT_SECONDS
+
+    _give_address(h, env_id, "192.0.2.37")
+    h.service.stop(env_id)
+    h.service.start(env_id)
+    assert _env_json(h, env_id)["host"] == "192.0.2.37"
+    assert h.k8s_clock.now() == waited  # an address that is there already is waited for by nobody
+
+
+@pytest.mark.parametrize(
+    ("overrides", "manifest"),
+    [({}, _PORTED_MANIFEST), ({"exposure": {}}, {"cwd": "DesignAssistant"})],
+    ids=["a suffix", "no Service"],
+)
+def test_nobody_waits_for_an_address_that_would_change_nothing(
+    tmp_path: Path, overrides: dict[str, Any], manifest: dict[str, Any]
+) -> None:
+    h = _harness(tmp_path, git=WritingGit(manifest), overrides=overrides)
+    polls = _address_arrives_at_poll(h, 1, "192.0.2.37")
+    env_id = h.service.create(REPO).env_id
+    assert env_id in h.core.pods_named
+    assert polls == []
+    assert h.k8s_clock.now() == 0
+
+
+def test_a_stop_during_the_wait_for_the_address_ends_it(tmp_path: Path) -> None:
+    # The bring-up is overtaken while it waits: it gives up at that poll and not at the cap, and
+    # writes no file for a pod it will not create. The Service stays, as on any stopped env.
+    h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST), overrides={"exposure": {}})
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        if safe_point is SafePoint.awaiting_address and h.k8s_clock.now() > 0:
+            h.service.gate.on_safe_point = None
+            h.service.stop(env_id)
+
+    h.service.gate.on_safe_point = hook
+    env_id = h.service.create(REPO).env_id
+
+    assert h.k8s_clock.now() == SERVICE_ADDRESS_POLL_SECONDS
+    assert f"{env_id}-env" not in h.core.config_maps
+    assert env_id not in h.core.pods_named
+    assert env_id in h.core.services_named
+    assert h.store.get(env_id).status == EnvStatus.stopped
+    assert h.meta.read(env_id).issues == []
+
+
+def test_an_address_that_comes_with_the_stop_starts_no_pod(tmp_path: Path) -> None:
+    # The wait ends with an address in hand, and the env was stopped at that same moment.
+    h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST), overrides={"exposure": {}})
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        if safe_point is SafePoint.awaiting_address:
+            if h.core.services_named[env_id].get("status") is None:
+                _give_address(h, env_id, "192.0.2.37")
+            else:
+                h.service.stop(env_id)
+
+    h.service.gate.on_safe_point = hook
+    env_id = h.service.create(REPO).env_id
+
+    assert f"{env_id}-env" not in h.core.config_maps
+    assert env_id not in h.core.pods_named
+
+
+def test_a_delete_during_the_wait_for_the_address_leaves_nothing(tmp_path: Path) -> None:
+    # The teardown waits for the bring-up's slot, which the wait gives up at its next poll; what it
+    # reaps then is the Service, the one object there is.
+    executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        h = _harness(
+            tmp_path,
+            git=WritingGit(_PORTED_MANIFEST),
+            executor=executor,
+            overrides={"exposure": {}},
+        )
+        reached, park = threading.Event(), threading.Event()
+
+        def hook(safe_point: SafePoint, _env_id: str) -> None:
+            if safe_point is SafePoint.awaiting_address:
+                reached.set()
+                park.wait(timeout=5)
+
+        h.service.gate.on_safe_point = hook
+        env_id = h.service.create(REPO).env_id
+        assert reached.wait(timeout=5)
+        assert env_id in h.core.services_named
+
+        h.service.delete(env_id)
+        park.set()
+        executor.shutdown(wait=True)
+
+        assert env_id not in h.core.services_named
+        assert env_id not in h.core.pods_named
+        assert f"{env_id}-env" not in h.core.config_maps
+        assert not h.meta.env_dir(env_id).exists()
+    finally:
+        executor.shutdown(wait=True)
 
 
 # --- lifecycle gate: seam-1 safe-point interleavings (slice 062; CT-A1/A2/A6/A12) ------

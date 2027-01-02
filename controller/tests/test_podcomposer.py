@@ -164,8 +164,8 @@ def test_short_tunnel_name() -> None:
 
 def test_env_config_map_is_worker_contract() -> None:
     composed = _compose()
-    assert composed.config_map["metadata"]["name"] == f"{ENV_ID}-env"
-    env = json.loads(composed.config_map["data"]["env.json"])
+    assert composed.config_map(None)["metadata"]["name"] == f"{ENV_ID}-env"
+    env = json.loads(composed.config_map(None)["data"]["env.json"])
     assert env["envId"] == ENV_ID
     assert env["cwd"] == "DesignAssistant"
     assert env["github"]["level"] == "rw"
@@ -176,7 +176,7 @@ def test_env_config_map_carries_the_pods_host_name_and_memory_limit() -> None:
     # What the env is reached at, its DNS name, and the limit the PROFILE this compose sized the dev
     # container with, so the file states what the pod runs under rather than what its manifest asks
     # for today.
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert env["host"] == f"{ENV_ID}.home"
     assert env["dnsName"] == f"{ENV_ID}.home"
     assert env["memoryLimit"] == "8Gi"
@@ -185,7 +185,7 @@ def test_env_config_map_carries_the_pods_host_name_and_memory_limit() -> None:
 def test_env_config_map_carries_the_composed_ports_and_services() -> None:
     # The manifest's application ports and its service sidecars, each with the ports it publishes
     # typed from the catalog entry — a service exposing nothing carries an empty list.
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert env["ports"] == [
         {
             "name": "web",
@@ -228,7 +228,7 @@ def test_env_config_map_service_memory_limit_is_the_composed_sidecars() -> None:
         },
         config_dict=config_dict,
     )
-    services = json.loads(composed.config_map["data"]["env.json"])["services"]
+    services = json.loads(composed.config_map(None)["data"]["env.json"])["services"]
     limits = {service["name"]: service["memoryLimit"] for service in services}
     assert limits == {"postgres": "4Gi", "edge": "256Mi", "minio": "512Mi"}
     containers = {"postgres": "postgres", "edge": "edge-proxy", "minio": "minio"}
@@ -247,7 +247,7 @@ def test_env_config_map_port_urls_come_from_the_projections_derivation() -> None
             {"name": "raw", "port": 6000, "type": "tcp"},
         ],
     }
-    env = json.loads(_compose_manifest(manifest_dict).config_map["data"]["env.json"])
+    env = json.loads(_compose_manifest(manifest_dict).config_map(None)["data"]["env.json"])
     by_name = {p["name"]: p for p in env["ports"]}
     assert (
         by_name["web"]["url"] == f"https://{naming.offload_host(ENV_ID, 'web', dns_suffix='home')}"
@@ -258,12 +258,12 @@ def test_env_config_map_port_urls_come_from_the_projections_derivation() -> None
 def test_env_config_map_samba_flag_follows_the_deployment_block() -> None:
     # Deployment-wide (D139): the flag is true exactly where the block that composes the sidecar
     # is present, so an env file never claims a share its pod does not carry.
-    assert json.loads(_compose().config_map["data"]["env.json"])["samba"] is False
+    assert json.loads(_compose().config_map(None)["data"]["env.json"])["samba"] is False
     composed = _compose_manifest(
         SAMPLE_MANIFEST,
         config_dict={**copy.deepcopy(SAMPLE_CONFIG), "samba": SAMBA_CONFIG_BLOCK},
     )
-    assert json.loads(composed.config_map["data"]["env.json"])["samba"] is True
+    assert json.loads(composed.config_map(None)["data"]["env.json"])["samba"] is True
 
 
 def test_env_config_map_carries_no_tunnel_where_the_deployment_disabled_it() -> None:
@@ -271,7 +271,7 @@ def test_env_config_map_carries_no_tunnel_where_the_deployment_disabled_it() -> 
     # on — no `codeTunnel` block is composed. The absent block is the wire signal the worker reads
     # for "capability not composed" (409 on the tunnel routes, both setup steps skipped), and it
     # composes as null exactly like the sshd block's absence.
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert env["codeTunnel"] is None
 
 
@@ -284,7 +284,7 @@ def test_env_config_map_composes_the_tunnel_whatever_the_profile_carries() -> No
     bare = {"mainContainer": config_dict["profiles"]["claude-dev"]["mainContainer"]}
     config_dict["profiles"]["claude-dev"] = bare
     composed = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
-    env = json.loads(composed.config_map["data"]["env.json"])
+    env = json.loads(composed.config_map(None)["data"]["env.json"])
     assert env["codeTunnel"] == {"autoStart": False, "tunnelName": "kubecoder-abc123"}
 
 
@@ -294,7 +294,7 @@ def test_env_config_map_tunnel_auto_start_comes_from_the_deployment_block() -> N
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["codeTunnel"] = {"enabled": True, "autoStart": True}
     composed = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
-    env = json.loads(composed.config_map["data"]["env.json"])
+    env = json.loads(composed.config_map(None)["data"]["env.json"])
     assert env["codeTunnel"]["autoStart"] is True
     assert env["codeTunnel"]["tunnelName"] == "kubecoder-abc123"
 
@@ -302,14 +302,14 @@ def test_env_config_map_tunnel_auto_start_comes_from_the_deployment_block() -> N
 def test_env_config_map_carries_no_claude_code_block() -> None:
     # The default-session seed left the product: the composer emits no `claudeCode` key at all,
     # so nothing in env.json can ask an environment to auto-seed a `claude` session.
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert "claudeCode" not in env
 
 
 def test_env_config_map_repo_dirs_primary_only() -> None:
     # CT-03: with no extra repos, repoDirs is just the primary repo's dir name (the last segment
     # of owner/Name — the single source the controller actually clones into).
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert env["repoDirs"] == ["DesignAssistant"]
 
 
@@ -322,7 +322,7 @@ def test_env_config_map_repo_dirs_with_extras_in_order() -> None:
             {"url": "https://github.com/netide/Thing.git", "path": "thing"},
         ],
     }
-    env = json.loads(_compose_manifest(manifest_dict).config_map["data"]["env.json"])
+    env = json.loads(_compose_manifest(manifest_dict).config_map(None)["data"]["env.json"])
     assert env["repoDirs"] == ["DesignAssistant", "libs/other", "thing"]
 
 
@@ -342,13 +342,13 @@ def test_env_config_map_carries_packages() -> None:
         None,
         catalog_names=composer.catalog_names(),
     )
-    env = json.loads(composed.config_map["data"]["env.json"])
+    env = json.loads(composed.config_map(None)["data"]["env.json"])
     assert env["packages"] == ["cowsay"]
 
 
 def test_env_config_map_packages_empty_by_default() -> None:
     # A manifest with no packages yields an empty list (unchanged behaviour).
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert env["packages"] == []
 
 
@@ -383,20 +383,20 @@ def test_env_config_map_projects_preamble_instructions() -> None:
         **SAMPLE_MANIFEST,
         "preamble": {"instructions": "Use the web port for the UI."},
     }
-    env = json.loads(_compose_manifest(manifest_dict).config_map["data"]["env.json"])
+    env = json.loads(_compose_manifest(manifest_dict).config_map(None)["data"]["env.json"])
     assert env["preamble"]["instructions"] == "Use the web port for the UI."
 
 
 def test_env_config_map_preamble_instructions_empty_by_default() -> None:
     # An env with no preamble carries the empty-string default.
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert env["preamble"]["instructions"] == ""
 
 
 def test_env_config_map_instruction_sections_empty_by_default() -> None:
     # An env whose catalog services/tools carry no instructions anywhere → instructionSections is []
     # and preamble.instructions is "".
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert env["instructionSections"] == []
     assert env["preamble"]["instructions"] == ""
 
@@ -417,7 +417,9 @@ def test_env_config_map_instruction_sections_pinned_order() -> None:
         ],
     }
     env = json.loads(
-        _compose_manifest(manifest_dict, config_dict=_instr_config()).config_map["data"]["env.json"]
+        _compose_manifest(manifest_dict, config_dict=_instr_config()).config_map(None)["data"][
+            "env.json"
+        ]
     )
     assert [(s["name"], s["instructions"]) for s in env["instructionSections"]] == [
         ("minio", "MinIO on :9000."),
@@ -441,7 +443,9 @@ def test_env_config_map_instruction_sections_omit_empty() -> None:
         "tools": [_inline_tool("quiet-tool"), {"use": "esp-idf"}],
     }
     env = json.loads(
-        _compose_manifest(manifest_dict, config_dict=config_dict).config_map["data"]["env.json"]
+        _compose_manifest(manifest_dict, config_dict=config_dict).config_map(None)["data"][
+            "env.json"
+        ]
     )
     assert [s["name"] for s in env["instructionSections"]] == ["minio"]
 
@@ -464,7 +468,7 @@ def test_description_is_not_projected_into_the_pod() -> None:
     serialized = json.dumps(dataclasses.asdict(composed), default=str)
     assert blurb not in serialized
     # And specifically nowhere in the instructionSections it DOES project (they carry instructions).
-    env = json.loads(composed.config_map["data"]["env.json"])
+    env = json.loads(composed.config_map(None)["data"]["env.json"])
     assert all(blurb not in s["instructions"] for s in env["instructionSections"])
 
 
@@ -488,7 +492,7 @@ def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
                 "checksum-key",
                 None,
                 catalog_names=composer.catalog_names(),
-            ).config_map["data"]["env.json"]
+            ).config_map(None)["data"]["env.json"]
         )
         return next(
             s["instructions"] for s in env["instructionSections"] if s["name"] == "postgres"
@@ -533,7 +537,7 @@ def test_no_container_receives_the_checksum_key() -> None:
     )
     spec = composed.pod["spec"]
     assert "checksumKey" not in json.dumps(composed.pod)
-    assert "checksum-key" not in json.dumps([composed.pod, composed.config_map])
+    assert "checksum-key" not in json.dumps([composed.pod, composed.config_map(None)])
     # …nor the Secret whole, which would bring the key along unnamed.
     control = f"{ENV_ID}-control"
     assert control not in json.dumps(spec["volumes"])
@@ -2424,14 +2428,15 @@ def test_service_selector_resources_change_nothing_but_that_sidecars_resources()
         "requests": {"memory": "256Mi"},
     }
     _sidecar(composed, "minio")["resources"] = _sidecar(plain, "minio")["resources"]
-    env_file = json.loads(composed.config_map["data"]["env.json"])
-    plain_env_file = json.loads(plain.config_map["data"]["env.json"])
+    config_map, plain_config_map = composed.config_map(None), plain.config_map(None)
+    env_file = json.loads(config_map["data"].pop("env.json"))
+    plain_env_file = json.loads(plain_config_map["data"].pop("env.json"))
     minio = next(s for s in env_file["services"] if s["name"] == "minio")
     assert minio["memoryLimit"] == "2Gi"
     minio["memoryLimit"] = "512Mi"
     assert env_file == plain_env_file
-    composed.config_map["data"]["env.json"] = plain.config_map["data"]["env.json"]
-    assert composed == plain
+    assert config_map == plain_config_map
+    assert dataclasses.replace(composed, config_map=plain.config_map) == plain
 
 
 def test_toolchain_and_inline_converge_on_parity_stack() -> None:
@@ -2874,7 +2879,7 @@ def test_shm_only_on_declaring_sidecar_and_not_on_dev() -> None:
 
 
 def _activation_map(composed) -> dict:
-    return json.loads(composed.config_map["data"][TOOL_ACTIVATION_CONFIG_KEY])
+    return json.loads(composed.config_map(None)["data"][TOOL_ACTIVATION_CONFIG_KEY])
 
 
 def test_activation_map_object_keyed_by_container_name_with_wrappers() -> None:
@@ -2938,7 +2943,7 @@ def test_activation_map_is_empty_object_when_no_tool_sidecar_is_composed() -> No
         }
     }
     # a no-tools manifest → the key is ALWAYS present and equals {}
-    assert _compose().config_map["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
+    assert _compose().config_map(None)["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
 
 
 def test_activation_map_run_properties_reach_channel() -> None:
@@ -2979,7 +2984,7 @@ def test_activation_map_stays_off_worker_env_json() -> None:
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
     )
-    env_json = json.loads(composed.config_map["data"]["env.json"])
+    env_json = json.loads(composed.config_map(None)["data"]["env.json"])
     keys = " ".join(env_json).lower()
     assert "activation" not in keys
     assert "toolActivation" not in env_json and "tool_activation" not in env_json
@@ -3607,7 +3612,7 @@ def test_no_write_kubeconfig_without_grant() -> None:
 
 
 def _env_json(composed) -> dict:
-    return json.loads(composed.config_map["data"]["env.json"])
+    return json.loads(composed.config_map(None)["data"]["env.json"])
 
 
 def _env_kube_files(composed) -> list[str]:
@@ -4233,14 +4238,16 @@ def test_no_image_builder_unless_both_halves_are_present(
     assert not any(v["name"].startswith("execsock-") for v in composed.pod["spec"]["volumes"]), why
     assert not any(name.startswith("execsock-") for name in _dev_mounts(composed)), why
     assert IMAGE_BUILDER_SOCKET_ENV_VAR not in _dev_env_names(composed), why
-    assert json.loads(composed.config_map["data"]["env.json"]).get("imageBuilder") is not True, why
+    assert (
+        json.loads(composed.config_map(None)["data"]["env.json"]).get("imageBuilder") is not True
+    ), why
 
 
 def test_image_builder_worker_flag_follows_the_composed_builder() -> None:
     # R25's plumbing: the worker gates its rendered CLAUDE.md guidance off this flag, so it must be
     # true exactly where a builder container exists — never off the manifest key alone (the
     # negative half of that is the parametrized test above).
-    env = json.loads(_compose_builder().config_map["data"]["env.json"])
+    env = json.loads(_compose_builder().config_map(None)["data"]["env.json"])
     assert env["imageBuilder"] is True
 
 
@@ -4273,7 +4280,7 @@ def test_a_tool_named_kaniko_is_not_an_image_builder() -> None:
         {**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "kaniko"}]},
         config_dict=_builder_config_dict(),
     )
-    assert json.loads(composed.config_map["data"]["env.json"]).get("imageBuilder") is not True
+    assert json.loads(composed.config_map(None)["data"]["env.json"]).get("imageBuilder") is not True
     assert not any(v["name"].startswith("execsock-") for v in composed.pod["spec"]["volumes"])
     assert IMAGE_BUILDER_SOCKET_ENV_VAR not in _dev_env_names(composed)
 
@@ -4477,7 +4484,7 @@ def test_deployment_stamp_is_on_the_pod_only() -> None:
         }
     )
     others = [
-        composed.config_map,
+        composed.config_map(None),
         composed.secret,
         composed.service,
         *composed.front_services,
@@ -4517,7 +4524,7 @@ def test_an_overflow_lease_is_annotated_on_the_pod_and_the_recovery_pod_alike() 
     )
     for pod in (composed.pod, recovery.pod):
         assert pod["metadata"]["annotations"][OVERFLOW_LEASE_ANNOTATION] == "t-nightly"
-    for obj in (composed.config_map, composed.secret):
+    for obj in (composed.config_map(None), composed.secret):
         assert OVERFLOW_LEASE_ANNOTATION not in (obj["metadata"].get("annotations") or {})
 
 
@@ -5679,7 +5686,7 @@ def test_the_recovery_pod_is_the_floor_and_nothing_else() -> None:
     # no cluster access it does not carry.
     assert "kubeconfig" not in vols
     assert [m for m in mounts if m.startswith("kubeconfig")] == []
-    worker_env = json.loads(composed.config_map["data"]["env.json"])
+    worker_env = json.loads(composed.config_map(None)["data"]["env.json"])
     assert worker_env["kubeconfigs"] == []
     # the env's own declarations reach nothing: no service/tool sidecars, no Service, no ports
     assert composed.service is None
@@ -5696,7 +5703,7 @@ def test_the_recovery_pod_carries_the_tunnel_where_the_deployment_enabled_it() -
     # The other half of slice 171 on the floor: nothing about recovery mode opts an env out, so an
     # enabled deployment composes the block there exactly as on a normal env.
     composed = _compose_recovery(config_dict={**SAMPLE_CONFIG, "codeTunnel": {"enabled": True}})
-    worker_env = json.loads(composed.config_map["data"]["env.json"])
+    worker_env = json.loads(composed.config_map(None)["data"]["env.json"])
     assert worker_env["codeTunnel"]["tunnelName"] == short_tunnel_name(ENV_ID)
 
 
@@ -5705,7 +5712,7 @@ def test_the_recovery_pod_carries_the_envs_identity_but_no_configuration() -> No
     # catalog — not the env's own identity. The dev still lands in their checkout, and the card
     # still names the environment.
     composed = _compose_recovery(name="My Env")
-    worker_env = json.loads(composed.config_map["data"]["env.json"])
+    worker_env = json.loads(composed.config_map(None)["data"]["env.json"])
     dev_env = {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
 
     assert worker_env["cwd"] == "DesignAssistant"
@@ -5728,7 +5735,7 @@ def test_the_recovery_pod_names_no_catalog_key_and_is_the_same_pod_without_one()
 
     assert CATALOG_SECRET_NAME not in json.dumps(readable.pod)
     assert unreadable.pod == readable.pod
-    assert unreadable.config_map == readable.config_map
+    assert unreadable.config_map(None) == readable.config_map(None)
 
 
 def test_the_floor_is_unrefusable_by_the_catalog_validator() -> None:
@@ -5781,7 +5788,7 @@ def test_sshd_block_composed_into_env_json() -> None:
     # V12/V06: an enabled deployment composes the worker's sshd block on EVERY env — the IN-POD
     # listener (never the 22 the Service publishes) and the configured keys verbatim. No host: the
     # controller builds the deep link, on the one it has when the link is followed.
-    env = json.loads(_compose_sshd().config_map["data"]["env.json"])
+    env = json.loads(_compose_sshd().config_map(None)["data"]["env.json"])
     assert env["sshd"] == {
         "port": 44522,
         "authorizedKeys": SSHD_CONFIG_BLOCK["authorizedKeys"],
@@ -5796,7 +5803,7 @@ def test_sshd_authorized_keys_pass_through_verbatim() -> None:
         "ssh-rsa AAAAB3NzaC1yc2Esecond  pvginkel@laptop",
     ]
     env = json.loads(
-        _compose_sshd(config_block={**SSHD_CONFIG_BLOCK, "authorizedKeys": keys}).config_map[
+        _compose_sshd(config_block={**SSHD_CONFIG_BLOCK, "authorizedKeys": keys}).config_map(None)[
             "data"
         ]["env.json"]
     )
@@ -5806,7 +5813,7 @@ def test_sshd_authorized_keys_pass_through_verbatim() -> None:
 def test_no_sshd_block_in_env_json_when_disabled() -> None:
     # The absent block is the wire signal the worker reads for "capability not composed" (409 on
     # both routes, state disabled). The stock sshd-less SAMPLE_CONFIG composes it as null.
-    env = json.loads(_compose().config_map["data"]["env.json"])
+    env = json.loads(_compose().config_map(None)["data"]["env.json"])
     assert env["sshd"] is None
 
 
@@ -5945,7 +5952,7 @@ def test_configured_dns_suffix_reaches_every_composed_name() -> None:
     host = f"{ENV_ID}.envs.example.test"
 
     assert composed.service["metadata"]["annotations"] == {"dns.webathome.org/hostname": host}
-    env = json.loads(composed.config_map["data"]["env.json"])
+    env = json.loads(composed.config_map(None)["data"]["env.json"])
     assert (env["host"], env["dnsName"]) == (host, host)
     assert (
         composed.front_services[0]["metadata"]["annotations"]["nginx.webathome.org/server-name"]
@@ -6002,6 +6009,70 @@ def test_an_exposure_block_naming_no_annotations_mints_annotation_free_services(
     assert composed.front_services[0]["metadata"]["annotations"] == {}
 
 
+# --- no DNS suffix: the env is reached at its address --------------------------------------
+
+
+@pytest.mark.parametrize("address", ["192.0.2.37", None])
+def test_without_a_suffix_the_env_file_states_the_address_it_is_composed_for(
+    address: str | None,
+) -> None:
+    # The pod's own picture of itself: the host and every link at the address, and no name. Without
+    # an address the host and the links are null. With a suffix the address changes nothing.
+    manifest = {
+        **SAMPLE_MANIFEST,
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http"},
+            {"name": "app", "port": 5443, "type": "https"},
+            {"name": "camera", "port": 5001, "type": "http", "sslOffload": True},
+            {"name": "raw", "port": 6000, "type": "tcp"},
+        ],
+    }
+
+    def env_file(exposure: dict) -> dict:
+        composed = _compose_manifest(manifest, config_dict={**SAMPLE_CONFIG, "exposure": exposure})
+        return json.loads(composed.config_map(address)["data"]["env.json"])
+
+    def links(env: dict) -> dict[str, str | None]:
+        minio = next(s for s in env["services"] if s["name"] == "minio")
+        return {
+            **{p["name"]: p["url"] for p in env["ports"]},
+            "minio": minio["exposedPorts"][0]["url"],
+        }
+
+    env = env_file({})
+    assert (env["host"], env["dnsName"]) == (address, None)
+    assert links(env) == {
+        "web": address and f"http://{address}:5000",
+        "app": address and f"https://{address}:5443",
+        "camera": address and f"https://{address}:5001",
+        "raw": None,
+        "minio": address and f"http://{address}:9000",
+    }
+
+    named = env_file({**SAMPLE_CONFIG["exposure"], "dnsSuffix": "envs.example.com"})
+    name = f"{ENV_ID}.envs.example.com"
+    assert (named["host"], named["dnsName"]) == (name, name)
+    assert links(named)["camera"] == f"https://camera.{name}"
+
+
+def test_without_a_suffix_an_annotation_that_names_no_host_is_still_stamped() -> None:
+    # The front Service an offloaded port gets is there as ever, and both maps reach their Services.
+    composed = _compose_manifest(
+        _offloaded_manifest([{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]),
+        config_dict={
+            **SAMPLE_CONFIG,
+            "exposure": {
+                "serviceAnnotations": {"example.com/pool": "envs"},
+                "frontServiceAnnotations": {"example.com/target-port": "{port}"},
+            },
+        },
+    )
+    assert composed.service["metadata"]["annotations"] == {"example.com/pool": "envs"}
+    assert [s["metadata"]["annotations"] for s in composed.front_services] == [
+        {"example.com/target-port": "5000"}
+    ]
+
+
 # --- slice 213: the fleetAdmin capability (R1) -------------------------------------------
 #
 # The two-key switch on the image builder's footing: the DEPLOYMENT half is what the chart passed
@@ -6034,7 +6105,7 @@ def test_fleet_admin_is_a_built_in_not_a_deployment_grant() -> None:
     manifest = Manifest.model_validate(_FLEET_MANIFEST)
     assert manifest.capabilities.fleet_admin is True
     assert "fleetAdmin" not in manifest.capabilities.grants
-    assert _compose_manifest(_FLEET_MANIFEST).config_map is not None
+    assert _compose_manifest(_FLEET_MANIFEST).config_map(None) is not None
 
 
 def test_fleet_admin_is_off_by_default() -> None:
@@ -6088,7 +6159,7 @@ def test_fleet_reach_hands_the_policy_render_the_endpoint_and_never_the_bearer()
 def test_fleet_admin_worker_flag_follows_the_composed_variables() -> None:
     # The worker gates its adapter registration off this flag, so it must be true exactly where the
     # dev container carries the credential to reach the adapter.
-    env = json.loads(_compose_fleet().config_map["data"]["env.json"])
+    env = json.loads(_compose_fleet().config_map(None)["data"]["env.json"])
     assert env["fleetAdmin"] is True
 
 
@@ -6116,7 +6187,9 @@ def test_no_fleet_reach_unless_both_halves_are_present(manifest_dict, fleet_adap
     assert FLEET_ADAPTER_TOKEN_ENV_VAR not in _dev_env_names(composed), why
     render_env = {e["name"] for e in _sidecar(composed, POLICY_RENDER_NAME)["env"]}
     assert render_env == {"KUBECODER_MANUAL_URL"}, why
-    assert json.loads(composed.config_map["data"]["env.json"]).get("fleetAdmin") is not True, why
+    assert (
+        json.loads(composed.config_map(None)["data"]["env.json"]).get("fleetAdmin") is not True
+    ), why
 
 
 def test_fleet_reach_refuses_nothing() -> None:
@@ -6451,7 +6524,7 @@ def test_a_secret_files_key_sets_no_variable_and_tells_the_worker_nothing() -> N
 
     assert envs(with_files) == envs(bare)
     assert _VAULT_KEY not in json.dumps(envs(with_files))
-    assert with_files.config_map == bare.config_map
+    assert with_files.config_map(None) == bare.config_map(None)
 
 
 def test_a_manifest_without_secret_files_composes_no_secret_files_volume() -> None:
@@ -6524,7 +6597,7 @@ def _app_armor_carriers(composed) -> dict[str, dict]:
 
 
 def _env_json(composed) -> dict:
-    return json.loads(composed.config_map["data"]["env.json"])
+    return json.loads(composed.config_map(None)["data"]["env.json"])
 
 
 def test_the_sandbox_profile_is_stamped_on_the_dev_container_and_cexec_targets_only() -> None:

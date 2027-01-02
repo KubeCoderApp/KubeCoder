@@ -4,9 +4,9 @@ at, and the ports it publishes.
 Derived ONCE for the two places that state it: the env file the composer bakes into the pod
 (``podcomposer._worker_env``) and the env card the store projects
 (:class:`~kubecoder_controller.store.EnvironmentBuilder`) — the export-not-copy rule (D134). A
-port's URL follows from its type, and an offloaded http port's from the very
-:func:`naming.offload_host` the front Service's server-name is built from (D086), so the picture a
-pod carries of its own ports and the one the fleet reads cannot disagree.
+port's URL follows from its type, and an offloaded http port's, where an HTTPS proxy serves it, from
+the very :func:`naming.offload_host` the front Service's server-name is built from (D086), so the
+picture a pod carries of its own ports and the one the fleet reads cannot disagree.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 from kubecoder_contracts import (
     ExposedPort,
     Manifest,
+    ManifestPort,
     Port,
     PortType,
     ServiceSelector,
@@ -21,7 +22,7 @@ from kubecoder_contracts import (
 )
 
 from . import naming
-from .config import ServiceConfig
+from .config import ExposureConfig, ServiceConfig
 
 
 def normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
@@ -66,37 +67,42 @@ def reached_at(env_id: str, *, dns_suffix: str, address: str | None) -> str | No
 
 
 def application_ports(
-    manifest: Manifest, env_id: str, *, host: str | None, dns_suffix: str
+    manifest: Manifest, env_id: str, *, host: str | None, exposure: ExposureConfig
 ) -> list[Port]:
-    """The manifest's application ports, each with the URL its type derives on ``host``, the env's
-    :func:`reached_at` — and, for an ``sslOffload`` http port, the https edge host with no ``:port``
-    (D086)."""
+    """The manifest's application ports, each with the URL it derives on ``host``, the env's
+    :func:`reached_at`."""
     return [
         Port(
             name=p.name,
             port=p.port,
             type=p.type,
-            url=_port_url(
-                host,
-                p.port,
-                p.type,
-                offload_host=(
-                    naming.offload_host(env_id, p.name, dns_suffix=dns_suffix)
-                    if p.ssl_offload
-                    else None
-                ),
+            url=(
+                _offloaded_port_url(p, env_id, host=host, exposure=exposure)
+                if p.ssl_offload
+                else _port_url(host, p.port, p.type)
             ),
         )
         for p in manifest.ports
     ]
 
 
+def _offloaded_port_url(
+    port: ManifestPort, env_id: str, *, host: str | None, exposure: ExposureConfig
+) -> str | None:
+    """An ``sslOffload`` http port's URL, always https (D086): the edge host with no ``:port`` where
+    an HTTPS proxy serves one, which takes a suffix to name it under and the annotations the proxy
+    reads; else ``host`` with the port's own number."""
+    if exposure.dns_suffix and exposure.front_service_annotations:
+        edge_host = naming.offload_host(env_id, port.name, dns_suffix=exposure.dns_suffix)
+        return f"https://{edge_host}"
+    return _port_url(host, port.port, PortType.https)
+
+
 def service_exposed_ports(
     service: ServiceConfig, expose: list[int], host: str | None
 ) -> list[ExposedPort]:
     """The ports one ``services`` entry publishes, typed from the catalog entry's own ``ports`` —
-    an exposed port the catalog does not declare is ``tcp``. A catalog port is never offloadable,
-    so no offload host reaches the URL here."""
+    an exposed port the catalog does not declare is ``tcp``. A catalog port is never offloadable."""
     port_types = {sp.port: sp.type for sp in service.ports}
     return [
         ExposedPort(
@@ -108,18 +114,9 @@ def service_exposed_ports(
     ]
 
 
-def _port_url(
-    host: str | None, port: int, type_: PortType, offload_host: str | None = None
-) -> str | None:
+def _port_url(host: str | None, port: int, type_: PortType) -> str | None:
     if host is None:
         return None
-    # HTTPS edge offload (D086, slice 026): an offloaded http port's URL is the https edge
-    # hostname with NO ``:port`` — a NEW branch that shares only the ``if host is None`` presence
-    # guard above (C2), never the ``:{port}`` formatter below. ``offload_host`` is supplied only
-    # by application_ports for an offloaded port; it defaults None so the service-catalog call
-    # site (catalog exposed ports are never offloadable) is unaffected.
-    if offload_host is not None:
-        return f"https://{offload_host}"
     if type_ == PortType.http:
         return f"http://{host}:{port}"
     if type_ == PortType.https:

@@ -579,7 +579,7 @@ class EnvironmentService:
 
         Runs holding the env's job slot (``gate.job``), so a bring-up and a teardown never mutate
         the env's objects concurrently (I2). ``generation`` is the value captured at *submit* time;
-        the bring-up re-checks it against the gate at three safe points and aborts (applying /
+        the bring-up re-checks it against the gate at its safe points and aborts (applying /
         creating nothing further) if a stop/kill/delete has superseded it since (I3).
 
         When ``reset`` is True, clear the env folder down to ``metadata.json`` first (the reset
@@ -591,7 +591,7 @@ class EnvironmentService:
 
         **The attempt owns the stored issue list.** It clears it as its first act (rule 2, below),
         appends to it as it runs, and on success drops the errors while keeping the warnings
-        (:meth:`_clear_error_on_success`, rule 3). An abort at one of the three safe points does
+        (:meth:`_clear_error_on_success`, rule 3). An abort at a safe point does
         **neither**: it leaves the warnings it appended since its own clear standing, deliberately —
         a supersede says the operator changed their mind, not that a warning this attempt recorded
         was wrong — and the next attempt begins by clearing. Its **failure** it does not record at
@@ -822,16 +822,38 @@ class EnvironmentService:
                         images=images,
                         overflow_lease=overflow_lease,
                     )
-                # Read ahead of the create, so a value that changes before the containers resolve it
-                # leaves the pod with the older checksum: behind, never wrongly current.
-                stamp_secret_checksums(self._k8s, env_id, composed.pod, checksum_key)
-                self._k8s.apply_config_map(composed.config_map)
-                self._k8s.apply_secret(composed.secret)
+                address: str | None = None
                 if composed.service is not None:  # port-less envs get no Service (PodComposer)
                     # Reconcile the Service in place: create when absent, else update its ports to
                     # the composed set while preserving the allocated LB IP / clusterIP (D8) — so a
                     # /start or restart applies ports/expose deltas without a delete.
                     self._k8s.create_service(composed.service)
+                    if not self._config.exposure.dns_suffix:
+                        # Without a name the env is reached at its address alone, and its own file
+                        # states it — so the file is composed once the load balancer gave one. An
+                        # env that gets none starts without.
+                        def superseded() -> bool:
+                            return not self._gate.is_current(
+                                env_id, generation, SafePoint.awaiting_address
+                            )
+
+                        address = self._k8s.wait_for_service_address(
+                            naming.service_name(env_id), cancelled=superseded
+                        )
+                        # Ahead of the ConfigMap, which is written only for a pod that is about to
+                        # mount it (D260).
+                        if superseded():
+                            logger.warning(
+                                "env %s bring-up superseded while it waited for its address; "
+                                "aborting",
+                                env_id,
+                            )
+                            return
+                # Read ahead of the create, so a value that changes before the containers resolve it
+                # leaves the pod with the older checksum: behind, never wrongly current.
+                stamp_secret_checksums(self._k8s, env_id, composed.pod, checksum_key)
+                self._k8s.apply_config_map(composed.config_map(address))
+                self._k8s.apply_secret(composed.secret)
 
                 # Safe point 2 (immediately before create_pod): narrows the window in which a
                 # supersede can slip between the decision and the pod actually existing.
@@ -1129,7 +1151,7 @@ class EnvironmentService:
         """Record a failed bring-up's error — unless a stop/kill/delete superseded the attempt, in
         which case it records nothing.
 
-        The three safe points abort without recording; between them lies the slow
+        The safe points abort without recording; between them lies the slow
         clone/manifest/chown region, and a Kill during a hanging clone is precisely what the manual
         tells the operator to reach for there. Such an attempt raising afterwards would append its
         entry *behind* the clear that Kill just ran (rule 4), leaving a deliberately stopped env

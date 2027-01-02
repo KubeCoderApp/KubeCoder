@@ -3129,12 +3129,10 @@ def _ssh_ctx(
 ) -> tuple[TestClient, ControllerContext]:
     # A running env under a deployment WITH the transport enabled, and a client that does not
     # auto-follow redirects so the 307 Location is assertable. The worker-status cache is left
-    # empty — each test seeds the sshd state it is about. An empty ``dns_suffix`` goes past the
-    # startup check that requires one.
+    # empty — each test seeds the sshd state it is about.
     write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
-    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK})
-    config = config.model_copy(
-        update={"exposure": config.exposure.model_copy(update={"dns_suffix": dns_suffix})}
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK, "exposure": {"dnsSuffix": dns_suffix}}
     )
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
     context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))

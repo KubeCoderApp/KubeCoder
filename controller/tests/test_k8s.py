@@ -41,6 +41,8 @@ from kubecoder_controller.k8s import (
     IMPERATIVE_REQUEST_TIMEOUT_SECONDS,
     K8S_VERIFY_SSL_ENV,
     POD_DELETE_WAIT_SECONDS,
+    SERVICE_ADDRESS_POLL_SECONDS,
+    SERVICE_ADDRESS_WAIT_SECONDS,
     K8sClient,
     PodNameStillTaken,
     verify_api_certificate,
@@ -49,7 +51,7 @@ from kubecoder_controller.live import PodLiveness
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.watch import WATCH_TIMEOUT_SECONDS
 
-from .conftest import FakeCoreV1, FakeMetricsV1, make_context, now, write_env
+from .conftest import FakeCoreV1, FakeMetricsV1, VirtualClock, make_context, now, write_env
 
 POD = {"metadata": {"name": "env-pod"}}
 
@@ -190,6 +192,67 @@ def test_wait_for_pod_gone_returns_false_on_timeout() -> None:
 
     client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
     assert client.wait_for_pod_gone("env-pod") is False
+
+
+# --- wait_for_service_address: the address a new Service gets in the load balancer's time --
+
+
+class AnsweringCore:
+    """Answers each read of a Service with the next of ``ingresses``, and then with the last one,
+    in the model-object shape the real client hands back."""
+
+    def __init__(self, *ingresses: list[str]) -> None:
+        self._ingresses = list(ingresses)
+        self.reads = 0
+
+    def read_namespaced_service(self, _name: str, _ns: str, **_kw: Any) -> Any:
+        self.reads += 1
+        ips = self._ingresses.pop(0) if len(self._ingresses) > 1 else self._ingresses[0]
+        ingress = [SimpleNamespace(ip=ip) for ip in ips] or None
+        return SimpleNamespace(
+            status=SimpleNamespace(load_balancer=SimpleNamespace(ingress=ingress))
+        )
+
+
+def test_wait_for_service_address_polls_until_there_is_an_ipv4_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # An IPv6 address is none, so the wait goes on until the other one is beside it. How long it
+    # took is worth a line; an address that was there from the start is not.
+    clock = VirtualClock()
+    core = AnsweringCore([], ["2001:db8::37"], ["2001:db8::37", "192.0.2.37"])
+    client = K8sClient("ns", core, None, clock=clock.now, sleep=clock.sleep)
+
+    with caplog.at_level(logging.INFO, logger=k8s_module.logger.name):
+        assert client.wait_for_service_address("env", cancelled=lambda: False) == "192.0.2.37"
+    assert core.reads == 3
+    assert clock.now() == 2 * SERVICE_ADDRESS_POLL_SECONDS
+    assert len(caplog.records) == 1
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger=k8s_module.logger.name):
+        assert client.wait_for_service_address("env", cancelled=lambda: False) == "192.0.2.37"
+    assert core.reads == 4
+    assert caplog.records == []
+
+
+def test_wait_for_service_address_gives_up_at_its_cap(caplog: pytest.LogCaptureFixture) -> None:
+    clock = VirtualClock()
+    client = K8sClient("ns", AnsweringCore([]), None, clock=clock.now, sleep=clock.sleep)
+
+    with caplog.at_level(logging.WARNING, logger=k8s_module.logger.name):
+        assert client.wait_for_service_address("env", cancelled=lambda: False) is None
+    assert clock.now() == SERVICE_ADDRESS_WAIT_SECONDS
+    assert len(caplog.records) == 1
+
+
+def test_wait_for_service_address_ends_as_soon_as_it_is_cancelled() -> None:
+    clock = VirtualClock()
+    core = AnsweringCore([])
+    client = K8sClient("ns", core, None, clock=clock.now, sleep=clock.sleep)
+
+    assert client.wait_for_service_address("env", cancelled=lambda: core.reads == 2) is None
+    assert clock.now() == SERVICE_ADDRESS_POLL_SECONDS
 
 
 # --- create_pod idempotency through the shared FakeCoreV1 (slice 023, D7) --------------

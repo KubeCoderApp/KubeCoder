@@ -211,7 +211,9 @@ never off issue prose. *Live migration:* none is performed and none is owed — 
 write after the deploy rewrites the record with the field present.
 
 **Port `type` (D084):** the enum on `ports[].type` and `services[].exposedPorts[].type` is `http |
-https | tcp | udp | tcp/udp`. `http`/`https` carry an application `url` (`http(s)://dns:port`);
+https | tcp | udp | tcp/udp`. `http`/`https` carry an application `url`, the type's own scheme on
+`endpoints.host` with the port's number, and `url: null` while that host is `null`; `https` is a
+program that speaks HTTPS itself, so its link is `https` on a name and on an IP address alike.
 `tcp`, `udp` and `tcp/udp` carry `url: null` and are addressed as a bare `host:port`. The composed
 env LoadBalancer Service derives its k8s ports from the type: `http`/`https`/`tcp` → one port,
 protocol `TCP`; `udp` → one port, protocol `UDP`; `tcp/udp` → **two** entries on the same port
@@ -225,13 +227,31 @@ env's DNS name where the deployment configures a suffix (`exposure.dnsSuffix`), 
 host, since Telegram refuses a whole message for one button that links to one, so an env that has no
 other reads `null` beside its `loadBalancerIP`. Read at each projection, off what the controller
 watches: an address that comes or changes is in the next frame, with no restart. `host` and
-`dnsName` are both **always present**, and a client links to nothing where `host` is `null`.
+`dnsName` are both **always present**, and a client links to nothing where `host` is `null`: every
+port's `url` and `capabilities.sshd.url` are then `null`, and there is no share to show. An env that
+is `running` with a LoadBalancer Service and no host carries a warning on `issues` that says so, and
+it goes once the address is there.
+
+One env's links in both setups, for a port `web` on 5000 and an `https` port on 5443:
+
+| | `exposure.dnsSuffix` is `envs.example.com` | no suffix |
+|---|---|---|
+| `endpoints.host` | `acme-widgets-a3efb1.envs.example.com` | `192.0.2.37` |
+| `endpoints.dnsName` | `acme-widgets-a3efb1.envs.example.com` | `null` |
+| `http` port | `http://acme-widgets-a3efb1.envs.example.com:5000` | `http://192.0.2.37:5000` |
+| `https` port | `https://acme-widgets-a3efb1.envs.example.com:5443` | `https://192.0.2.37:5443` |
+| `sslOffload` port, an HTTPS proxy set up | `https://web.acme-widgets-a3efb1.envs.example.com` | `https://192.0.2.37:5000` |
+| `sslOffload` port, no HTTPS proxy | `https://acme-widgets-a3efb1.envs.example.com:5000` | `https://192.0.2.37:5000` |
+| `ssh/open` redirects to | `…/ssh-remote+ubuntu@acme-widgets-a3efb1.envs.example.com/…` | `…/ssh-remote+ubuntu@192.0.2.37/…` |
 
 **Offloaded-port `url` (D086):** an `http` port that opts into HTTPS edge offload (`sslOffload:
-true` in the manifest) has `url = https://<port-name>.<dns-name>` (e.g.
-`https://web.acme-widgets-a3efb1.envs.example.com`) — **forced `https`, no `:port`** — instead of
-`http://<dns-name>:<port>`, which keeps working (the edge proxy terminates TLS for that hostname and
-proxies to the plain-HTTP upstream). Derivation only — the `Port` field set is unchanged.
+true` in the manifest) always has an `https` link. Where the deployment has an HTTPS proxy it is
+`https://<port-name>.<dns-name>` (e.g. `https://web.acme-widgets-a3efb1.envs.example.com`) —
+**forced `https`, no `:port`**: the edge proxy terminates TLS for that hostname and proxies to the
+plain-HTTP upstream, and `http://<dns-name>:<port>` keeps working. What says that there is one is
+`exposure.frontServiceAnnotations` holding anything, beside a suffix to name the host under.
+Everywhere else the link is `https://<endpoints.host>:<port>`, and nothing answers HTTPS there yet.
+Derivation only — the `Port` field set is the same.
 
 **Dead-weight repo copies:** the controller detects repo copies on disk that are no longer wired
 into the env — a **shadowed** per-env checkout left behind after the repo became shared, or an

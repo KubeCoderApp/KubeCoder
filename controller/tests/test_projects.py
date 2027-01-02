@@ -123,7 +123,7 @@ def _service(
                 None,
                 catalog_names=composer.catalog_names(),
             )
-            core.config_maps[naming.env_config_map_name(ENV_ID)] = built.config_map
+            core.config_maps[naming.env_config_map_name(ENV_ID)] = built.config_map(None)
             pod = dataclasses.replace(
                 live_pod_from_obj(built.pod), phase="Running", ready=True, pod_ip=pod_ip
             )

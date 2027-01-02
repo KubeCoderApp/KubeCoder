@@ -328,10 +328,11 @@ class ManifestPort(ManifestBase):
     name: str
     port: int
     type: PortType = PortType.http
-    # HTTP->HTTPS edge offload opt-in (D086): when true the edge proxy terminates TLS for
-    # `<name>.<env-id>.<dnsSuffix>`. Only valid on a `type: http` port — the platform only
-    # edge-terminates plain-HTTP upstreams (`type: https` already means the app serves its
-    # own TLS — D084). Multi-word camelCase authoring key (cf. `workingDir`, `homeOverlays`).
+    # HTTP->HTTPS edge offload opt-in (D086): when true the deployment's edge proxy, where it
+    # has one, terminates TLS for `<name>.<env-id>.<dnsSuffix>`. Only valid on a `type: http`
+    # port — the platform only edge-terminates plain-HTTP upstreams (`type: https` already means
+    # the app serves its own TLS — D084). Multi-word camelCase authoring key (cf. `workingDir`,
+    # `homeOverlays`).
     ssl_offload: bool = Field(default=False, alias="sslOffload")
 
     @model_validator(mode="after")

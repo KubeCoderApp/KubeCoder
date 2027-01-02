@@ -784,6 +784,20 @@ class FakeCoreV1:
         self.config_maps.pop(name, None)
 
 
+class VirtualClock:
+    """The clock a :class:`K8sClient`'s waits run on in a test: a sleep returns at once and moves
+    the clock on by as much, so a wait that reaches its cap costs no real time."""
+
+    def __init__(self) -> None:
+        self._now = 0.0
+
+    def now(self) -> float:
+        return self._now
+
+    def sleep(self, seconds: float) -> None:
+        self._now += seconds
+
+
 class FakeMetricsV1:
     """A stand-in for ``CustomObjectsApi`` narrowed to the two ``metrics.k8s.io/v1beta1`` reads the
     capacity view takes (slice 086): the named node's ``NodeMetrics`` and the namespace's
@@ -1133,7 +1147,8 @@ def make_context(
     metrics = metrics_v1 or FakeMetricsV1()
     # The create_pod retry's inter-poll sleep is a no-op in tests (the get_pod polls themselves
     # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
-    k8s = K8sClient(settings.namespace, core, metrics, sleep=lambda _seconds: None)
+    k8s_clock = VirtualClock()
+    k8s = K8sClient(settings.namespace, core, metrics, clock=k8s_clock.now, sleep=k8s_clock.sleep)
     # A deployment whose catalog Secret is there — the normal state. A test that wants the
     # unreadable-catalog branch pops it back off ``core.secrets``. Seeded only when the caller has
     # not already provided one, so a test can seed a narrower key set through ``core_v1``.

@@ -273,6 +273,18 @@ test('a setting can only take a pair away, never add one', () => {
   assert.deepStrictEqual(openTokens(composing({}), { ssh: true, tunnel: true }), []);
 });
 
+// An environment reached at no host has no SSH link to open. The tunnel's relay needs no host.
+test('the ssh pair takes a host and the tunnel pair does not', () => {
+  const both = composing({ sshd: true, codeTunnel: true });
+  const at = (host: string | null): Environment => ({
+    ...both,
+    endpoints: { host, dnsName: null },
+  });
+
+  assert.deepStrictEqual(openTokens(at(null), OPEN_ON), [TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN]);
+  assert.deepStrictEqual(openTokens(at('192.0.2.37'), OPEN_ON), openTokens(both, OPEN_ON));
+});
+
 // R18: liveness is what the buttons ACT on, never what hides them. A pair on a running environment
 // whose transport is down is the same pair as one on a running environment whose transport is up.
 test('transport liveness gates nothing', () => {

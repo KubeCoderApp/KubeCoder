@@ -77,8 +77,9 @@ The env home is split into **three storage tiers** mounted over a single shared 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from kubecoder_contracts import (
@@ -405,7 +406,10 @@ class _KubeconfigProjection:
 
 @dataclass(frozen=True)
 class ComposedEnv:
-    config_map: dict[str, Any]
+    # Composes the env's ConfigMap for the IPv4 address its load balancer gave it, ``None`` while it
+    # gave none. Composed after the rest: the address comes only once ``service`` has been applied,
+    # and an env without a DNS name is reached at nothing else.
+    config_map: Callable[[str | None], dict[str, Any]]
     secret: dict[str, Any]
     # None when the env exposes no ports — a LoadBalancer Service with no ``spec.ports`` is
     # invalid, and a port-less env (e.g. a bare claude-dev env reached only via the tunnel)
@@ -1063,7 +1067,7 @@ class PodComposer:
         kubeconfigs = self._kubeconfig_projections(manifest, catalog_names)
         deployment_secrets = self._deployment_secrets(manifest, catalog_names)
         return ComposedEnv(
-            config_map=self._env_config_map(env_id, repo, manifest, profile, kubeconfigs),
+            config_map=partial(self._env_config_map, env_id, repo, manifest, profile, kubeconfigs),
             secret=self._control_secret(env_id, control_token, self_action_token, checksum_key),
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
@@ -1124,6 +1128,7 @@ class PodComposer:
         manifest: Manifest,
         profile: ProfileConfig,
         kubeconfigs: list[_KubeconfigProjection],
+        address: str | None,
     ) -> WorkerEnvConfig:
         # The tunnel block is composed iff the DEPLOYMENT enabled it (slice 171) — neither the
         # manifest nor the profile carries a tunnel setting, and ``autoStart`` comes from that same
@@ -1138,9 +1143,8 @@ class PodComposer:
             if self._config.code_tunnel.enabled
             else None
         )
-        dns_suffix = self._config.exposure.dns_suffix
-        # Composition is handed no address of the env's Service, so the name is its whole answer.
-        host = reached_at(env_id, dns_suffix=dns_suffix, address=None)
+        exposure = self._config.exposure
+        host = reached_at(env_id, dns_suffix=exposure.dns_suffix, address=address)
         # The sshd block (slice 170) is composed iff the DEPLOYMENT enables the transport — there is
         # no per-env override and no start/stop. Absence is the wire signal for "capability not
         # composed": the worker then answers 409 capability-unavailable on both sshd routes and
@@ -1169,7 +1173,7 @@ class PodComposer:
             env_id=env_id,
             cwd=manifest.cwd,
             host=host,
-            dns_name=naming.dns_name(env_id, dns_suffix=dns_suffix),
+            dns_name=naming.dns_name(env_id, dns_suffix=exposure.dns_suffix),
             # The profile this very compose sized the dev container with, so the pod's own file
             # states the limit the pod runs under rather than the one its manifest asks for today.
             memory_limit=profile_memory_limit(profile),
@@ -1182,7 +1186,7 @@ class PodComposer:
             # The ports and services THIS pod is composed with, out of the same fold and the same
             # URL derivation the env card is projected from (D134), so the file the pod reads and
             # the card the fleet reads cannot disagree about a port.
-            ports=application_ports(manifest, env_id, host=host, dns_suffix=dns_suffix),
+            ports=application_ports(manifest, env_id, host=host, exposure=exposure),
             services=[
                 WorkerService(
                     name=name,
@@ -1258,10 +1262,11 @@ class PodComposer:
         manifest: Manifest,
         profile: ProfileConfig,
         kubeconfigs: list[_KubeconfigProjection],
+        address: str | None,
     ) -> dict[str, Any]:
-        env_json = self._worker_env(env_id, repo, manifest, profile, kubeconfigs).model_dump_json(
-            by_alias=True
-        )
+        env_json = self._worker_env(
+            env_id, repo, manifest, profile, kubeconfigs, address
+        ).model_dump_json(by_alias=True)
         # The per-tool activation map rides alongside env.json as a sibling raw-JSON data key
         # (D117/D144/A2), NOT a WorkerEnvConfig field, so it stays off the Go-codegen closure.
         # Always present ({} only when the manifest declares no tools).
@@ -2683,10 +2688,11 @@ class PodComposer:
         }
 
 
-def _render_annotations(templates: dict[str, str], **values: str) -> dict[str, str]:
+def _render_annotations(templates: dict[str, str], **values: str | None) -> dict[str, str]:
     """Substitute an exposure annotation map's placeholders (``{host}``, and ``{port}`` on a front
     Service). ``load_config`` trial-renders every template against this same placeholder set, so
-    each ``format`` here has its substitutions in hand."""
+    each ``format`` here has its substitutions in hand; ``host`` is ``None`` only without a
+    ``dnsSuffix``, where the load refuses a template that names it."""
     return {key: template.format(**values) for key, template in templates.items()}
 
 

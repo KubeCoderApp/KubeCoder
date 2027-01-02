@@ -29,10 +29,10 @@ in an environment on that profile (see :func:`assert_profile_home_overlays`), an
 whose container ``env`` or ``secrets`` names a ``KUBECODER_`` variable — or whose container ``env``
 holds a non-mapping entry (see :func:`assert_service_secret_env_names`), and a deployment-wide
 ``env`` or ``secrets`` name that is non-POSIX, platform-owned, a profile ``env`` name or declared by
-both maps (see :func:`assert_deployment_env_names`). The SSH transport adds the last three: an
-enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block missing either
-``KUBECODER_STEP_CA_PROVISIONER_PASSWORD`` or a ``KUBECODER_STEP_CA_ROOT`` naming a readable file
-(see :func:`assert_sshd_config`).
+both maps (see :func:`assert_deployment_env_names`). The SSH transport adds the last four: an
+enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block missing
+``exposure.dnsSuffix``, ``KUBECODER_STEP_CA_PROVISIONER_PASSWORD`` or a ``KUBECODER_STEP_CA_ROOT``
+naming a readable file (see :func:`assert_sshd_config`).
 """
 
 from __future__ import annotations
@@ -391,11 +391,11 @@ def _annotation_key_problem(key: str) -> str | None:
 
 
 # The placeholders an exposure annotation template may name, substituted at compose time
-# (``podcomposer``): ``{host}`` is the Service's own DNS name, ``{port}`` the offloaded port
-# number, which only a front Service has. Each map's templates are trial-rendered against its own
-# set at load, so any template that cannot render — an unknown placeholder, a replacement field
-# nested in a format spec, an unbalanced brace — fails the deploy instead of every pod
-# composition.
+# (``podcomposer``): ``{host}`` is the Service's own DNS name, which there is only under a
+# ``dnsSuffix``, ``{port}`` the offloaded port number, which only a front Service has. Each map's
+# templates are trial-rendered against its own set at load, so any template that cannot render — an
+# unknown placeholder, a replacement field nested in a format spec, an unbalanced brace — fails the
+# deploy instead of every pod composition.
 _SERVICE_ANNOTATION_PLACEHOLDERS = frozenset({"host"})
 _FRONT_SERVICE_ANNOTATION_PLACEHOLDERS = frozenset({"host", "port"})
 
@@ -430,24 +430,37 @@ def _validate_annotation_templates(
     return templates
 
 
+def _names_host(template: str) -> bool:
+    """Whether ``template`` names ``{host}``, read off a render without it."""
+    try:
+        template.format(port=_ANNOTATION_RENDER_SENTINEL)
+    except KeyError:
+        return True
+    return False
+
+
 class ExposureConfig(ConfigModel):
     # The DNS suffix every naming site joins the env-id onto: the env Service's DNS name
     # ``<env-id>.<suffix>``, an offloaded port's edge host ``<port-name>.<env-id>.<suffix>``, the
     # read model's ``dnsName`` and the SSH host certificate's key-id and principals. Authored
-    # without the joining dot — ``naming`` supplies it. REQUIRED, no default: a domain is the
-    # deployment's own, so a missing key refuses startup rather than minting names under a guess.
-    dns_suffix: str
+    # without the joining dot — ``naming`` supplies it. Empty ⇒ no env has a DNS name, and each is
+    # reached at the IPv4 address its load balancer gave it (``env_shape.reached_at``).
+    dns_suffix: str = ""
 
     # The annotations the controller stamps on the env LoadBalancer Service, and on each
     # ``sslOffload`` front Service, as ``annotation-key: value-template``. The exposure provider's
     # vocabulary is the deployment's: an external-dns key set, or none at all, costs config rather
-    # than code. Default-empty: a deployment that names none stamps none.
+    # than code. Default-empty: a deployment that names none stamps none. A front map that holds
+    # anything is also what says an HTTPS proxy reads it, so an offloaded port's URL is its edge
+    # host's only then (``env_shape``).
     service_annotations: dict[str, str] = Field(default_factory=dict)
     front_service_annotations: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("dns_suffix")
     @classmethod
     def _validate_dns_suffix(cls, value: str) -> str:
+        if not value:
+            return value
         # Validated like external_base_url rather than passed through like timezone: the suffix
         # reaches SSH host-certificate principals and edge hostnames, so a value carrying the
         # joining dot itself (".example.com"), one that is no DNS name at all, or one past RFC
@@ -471,6 +484,25 @@ class ExposureConfig(ConfigModel):
         return _validate_annotation_templates(
             value, "frontServiceAnnotations", _FRONT_SERVICE_ANNOTATION_PLACEHOLDERS
         )
+
+    @model_validator(mode="after")
+    def _validate_host_has_a_name(self) -> ExposureConfig:
+        # ``{host}`` is a DNS name, so a template that names it has nothing to render without a
+        # suffix. An address is no stand-in: what reads the annotation publishes or routes a name.
+        if self.dns_suffix:
+            return self
+        for key, templates in (
+            ("serviceAnnotations", self.service_annotations),
+            ("frontServiceAnnotations", self.front_service_annotations),
+        ):
+            for name, template in templates.items():
+                if _names_host(template):
+                    raise ValueError(
+                        f"exposure.{key} template for {name!r} names {{host}}, the DNS name that "
+                        f"only exposure.dnsSuffix gives an environment: {template!r}; set "
+                        "exposure.dnsSuffix, or take the annotation out"
+                    )
+        return self
 
 
 class StorageConfig(ConfigModel):
@@ -783,10 +815,9 @@ class ControllerConfig(ConfigModel):
     toolchains: dict[str, ToolchainConfig] = Field(default_factory=dict)
     whitelist: list[WhitelistNamespace] = Field(default_factory=list)
     placement: PlacementConfig = Field(default_factory=PlacementConfig)
-    # How an env is reachable from outside the cluster. REQUIRED through its ``dnsSuffix``: an
-    # absent block is validated as an empty one, so the refusal names ``exposure.dnsSuffix``, the
-    # key a deployment has to add, rather than the block.
-    exposure: ExposureConfig = Field(default_factory=dict, validate_default=True)
+    # How an env is reachable from outside the cluster. Default-empty: a deployment without DNS of
+    # its own needs none of it, and its envs are reached at their IP addresses.
+    exposure: ExposureConfig = Field(default_factory=ExposureConfig)
     storage: StorageConfig
     github: GithubConfig = Field(default_factory=GithubConfig)
     images: ImagesConfig
@@ -1320,7 +1351,7 @@ def assert_deployment_env_names(config: ControllerConfig) -> None:
 
 def assert_sshd_config(config: ControllerConfig, environ: Mapping[str, str]) -> None:
     """Startup guards on the SSH transport (slice 170): an ENABLED ``sshd`` must carry at least one
-    ``authorizedKeys`` line, and a ``stepCa`` block must be matched by BOTH
+    ``authorizedKeys`` line, and a ``stepCa`` block must be matched by ``exposure.dnsSuffix``,
     :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` and a :data:`STEP_CA_ROOT_ENV` naming a readable file.
     Every violation refuses startup with a single :class:`ConfigError`.
 
@@ -1328,7 +1359,8 @@ def assert_sshd_config(config: ControllerConfig, environ: Mapping[str, str]) -> 
     quietly: an enabled sshd with no keys composes a listener nobody can authenticate to, and a
     ``stepCa`` missing either half of the signing call would fall back to the bare-host-key path
     (§4.2 step 4) that exists for a CA OUTAGE — the operator would see a working transport and
-    never learn the certificate was never even requested. The root is checked on the filesystem
+    never learn the certificate was never even requested. Without a suffix there is no name for a
+    certificate to hold. The root is checked on the filesystem
     because a chart that renders the variable empty is byte-identical to a deliberate unset, so
     only the file itself distinguishes a deployment that named its CA from one that did not. Every
     offence is reported together, like the guards above."""
@@ -1339,6 +1371,11 @@ def assert_sshd_config(config: ControllerConfig, environ: Mapping[str, str]) -> 
             "keys accepts no one)"
         )
     if config.sshd.step_ca is not None:
+        if not config.exposure.dns_suffix:
+            problems.append(
+                "sshd.stepCa requires exposure.dnsSuffix (an SSH host certificate holds the "
+                "environment's DNS name, and an environment has none without a suffix)"
+            )
         if not environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV):
             problems.append(
                 f"sshd.stepCa requires {STEP_CA_PROVISIONER_PASSWORD_ENV} in the controller's "

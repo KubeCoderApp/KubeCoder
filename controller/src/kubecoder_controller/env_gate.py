@@ -9,7 +9,7 @@ between the two halves (Option D of ``design_lifecycle_serialization.md``):
 
 - a per-env **generation** counter — cooperative cancellation. create/start/reset capture the
   generation at *submit* time; stop/kill/delete bump it (``supersede``); a bring-up applies /
-  creates only while its captured generation is still current (checked at three safe points).
+  creates only while its captured generation is still current (checked at its safe points).
 - a short per-env **critical-section lock** — makes the in-memory generation compare/bump
   atomic. It guards ONLY that; per the §6.6 lock-ordering rule it is NEVER held across a
   ``MetadataStore`` write, a ``reconcile``, a ``delete_pod``, or any k8s/IO.
@@ -65,9 +65,10 @@ class TreeBusy(Exception):
 
 
 class SafePoint(StrEnum):
-    """The three points at which a bring-up re-checks its captured generation (§5.3)."""
+    """The points at which a bring-up re-checks its captured generation (§5.3)."""
 
     before_apply = "before_apply"  # before the object-apply block (nothing applied on abort)
+    awaiting_address = "awaiting_address"  # at every poll for the address (the Service, no more)
     before_pod = "before_pod"  # immediately before create_pod (objects applied, no pod)
     after_pod = "after_pod"  # immediately after create_pod (compensating delete on abort)
 
@@ -152,7 +153,7 @@ class EnvGate:
 
     def is_current(self, env_id: str, gen: int, safe_point: SafePoint) -> bool:
         """Fire the safe-point hook (NO lock held), then under the short lock report whether
-        ``gen`` is still the env's current generation. Called by ``_bring_up`` at its three safe
+        ``gen`` is still the env's current generation. Called by ``_bring_up`` at its safe
         points; ``False`` means the bring-up was superseded and must abort."""
         hook = self.on_safe_point
         if hook is not None:

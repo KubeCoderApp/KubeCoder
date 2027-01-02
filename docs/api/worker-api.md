@@ -935,7 +935,7 @@ is, without a fetch (D003). Exact paths/format are the implementer's call; this 
 {
   "envId": "acme-widgets-a3efb1",
   "cwd": "Widgets",                         // ALWAYS present (the controller defaults the optional manifest key to the repo's dir name); always /work-relative (D134) — see the launch-dir rule below
-  "host": "acme-widgets-a3efb1.envs.example.com",      // the one host the env is reached at, surface ①'s `endpoints.host` as THIS pod was composed with it — the authority every URL below is built on. ALWAYS present; null where the env had none then, and the http and https ports below then carry no url
+  "host": "acme-widgets-a3efb1.envs.example.com",      // the one host the env is reached at, surface ①'s `endpoints.host` as THIS pod was composed with it — the authority every URL below is built on: the DNS name, or without a suffix the IPv4 address the env's load balancer had given it. ALWAYS present; null where the env had neither then, and the http and https ports below then carry no url
   "dnsName": "acme-widgets-a3efb1.envs.example.com",   // the env's DNS name (`<env-id>.<deployment dnsSuffix>`). ALWAYS present; null where the deployment configures no suffix
   "memoryLimit": "9Gi",                     // the dev container's memory limit, verbatim from the profile THIS pod was composed with
   "github": { "level": "rw" },              // none | rw
@@ -947,7 +947,7 @@ is, without a fetch (D003). Exact paths/format are the implementer's call; this 
   "instructionSections": [                  // per-service/per-tool instruction blocks (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a controller-chosen deterministic order. `kc env describe` renders `name` as a heading, `instructions` as the body. default [] (omitted when empty)
     { "name": "postgres", "instructions": "Postgres listens on :5432; connect with psql." }
   ],
-  "ports": [                                // the env's application ports as the POD was composed with them (the manifest's `ports`), each with the URL its type derives — an `sslOffload` http port's is the https edge host with NO `:port` (D086), an L4 port has none. The `Port` shape surface ① projects, from the same derivation. default []
+  "ports": [                                // the env's application ports as the POD was composed with them (the manifest's `ports`), each with the URL its type derives on `host` — an `sslOffload` http port's is always https: the edge host with NO `:port` where the deployment has an HTTPS proxy (D086), else `host` with the port's number — and an L4 port has none. The `Port` shape surface ① projects, from the same derivation. default []
     { "name": "web", "port": 5000, "type": "http", "url": "http://acme-widgets-a3efb1.envs.example.com:5000" }
   ],
   "services": [                             // the service sidecars the pod carries, in manifest order: the catalog service's own name (the key `instructionSections` uses), the ports it publishes, typed from the catalog entry, and `memoryLimit`, the limit its container was composed with — the catalog container's, or the manifest selector's `resources` override (a Kubernetes quantity; REQUIRED on every entry). A service exposing nothing carries []. default []
@@ -977,7 +977,11 @@ immediately before creating the pod that mounts it**, so what a pod reads is wha
 composed from: an edit to the repo's `.kubecoder/config.yaml` reaches the projection on surface ①
 at once (D045) and this file on the **next** bring-up, never behind a running pod's back. That is
 what makes `host`, `dnsName`, `memoryLimit`, `ports`, `services`, the capability flags and the blurbs a
-uniform picture of the running pod rather than of the file on disk.
+uniform picture of the running pod rather than of the file on disk. An address is a snapshot with the
+rest. Where the deployment configures no suffix, the controller applies the env's Service first and
+waits briefly for the load balancer's address, so that a first start has it in the file; an env that
+is given none in that time starts without one. An address that comes or changes later reaches
+surface ① at once, and this file at the next bring-up.
 
 **Not here:** **no `repo`/`ref`/`repos`** — the controller clones the repos under `/work` before
 composing the pod (D045), so the worker still **never clones** and `repoDirs` carries directory

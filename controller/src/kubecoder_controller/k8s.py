@@ -11,10 +11,11 @@ local) config and builds the real clients; the constructor just holds them.
 
 **Every mutating operation leaves exactly one log line** — kind, object name, outcome, from one
 settled vocabulary (:func:`_log_mutation`) — plus the handful of **reads whose result changes the
-branch taken** (``create_pod``'s existing-pod classify, ``wait_for_pod_gone``'s poll; the two
-confirming reads live at their own call sites, ``pod_alive.py`` / ``departure.py``). Routine reads
-stay silent — except the tolerant metrics reads, which follow the opposite rule and log on
-**failure**, not on a branch, because a failure is the whole of what they report to their caller.
+branch taken** (``create_pod``'s existing-pod classify, ``wait_for_pod_gone``'s poll,
+``wait_for_service_address``'s; the two confirming reads live at their own call sites,
+``pod_alive.py`` / ``departure.py``). Routine reads stay silent — except the tolerant metrics reads,
+which follow the opposite rule and log on **failure**, not on a branch, because a failure is the
+whole of what they report to their caller.
 Because this module is the only place that touches the ``kubernetes`` client, nothing
 can mutate the cluster unlogged — which is what lets the log answer *"did the controller delete that
 pod?"* after an incident (slice 082; ``docs/kubernetes/imperative-client.md``).
@@ -29,7 +30,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from .constants import MANAGED_SELECTOR, front_service_selector
-from .live import PodLiveness, pod_liveness_from_obj
+from .live import PodLiveness, live_service_from_obj, pod_liveness_from_obj
 from .quantity import parse_quantity
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,12 @@ logger = logging.getLogger(__name__)
 # landing the env in ``error`` (slice 006 LV-01, #67).
 POD_DELETE_WAIT_SECONDS = 60.0
 POD_DELETE_POLL_SECONDS = 0.5
+
+# How long a bring-up waits for the load balancer to give a new Service its address. One that has an
+# address to give does so within a second or so; one that has none costs the env this wait on every
+# start, and the env then starts without.
+SERVICE_ADDRESS_WAIT_SECONDS = 10.0
+SERVICE_ADDRESS_POLL_SECONDS = 0.25
 
 # The deployment's opt-out from verifying the Kubernetes API server's certificate, rendered by the
 # chart from ``controller.verifyApiCertificate``.
@@ -652,6 +659,37 @@ class K8sClient:
                 polls,
             )
         return True
+
+    def wait_for_service_address(self, name: str, *, cancelled: Callable[[], bool]) -> str | None:
+        """The IPv4 address the load balancer gave the Service, polled for until it is there, capped
+        at ``SERVICE_ADDRESS_WAIT_SECONDS``. ``None`` at the cap, and as soon as ``cancelled`` says
+        that nobody waits for it any more. A Service that holds one already answers on the first
+        read; a wait that had to poll logs how it ended."""
+        start = self._clock()
+        polls = 0
+        while True:
+            address = live_service_from_obj(self.get_service(name)).ipv4
+            if address is not None:
+                if polls:
+                    logger.info(
+                        "k8s service %s: waited %.1fs for the load balancer's address (%d poll(s))",
+                        name,
+                        self._clock() - start,
+                        polls,
+                    )
+                return address
+            if cancelled():
+                return None
+            if self._clock() - start >= SERVICE_ADDRESS_WAIT_SECONDS:
+                logger.warning(
+                    "k8s service %s: the load balancer gave no IPv4 address within %.0fs; giving "
+                    "up on the wait",
+                    name,
+                    SERVICE_ADDRESS_WAIT_SECONDS,
+                )
+                return None
+            polls += 1
+            self._sleep(SERVICE_ADDRESS_POLL_SECONDS)
 
     def delete_front_services(self, env_id: str) -> None:
         """Delete all of the env's HTTPS-offload front Services by marker (slice 026, CT-06):

@@ -351,6 +351,17 @@ _STALE_WORKER_DETAIL = (
     "then start it again to move it onto the current one."
 )
 
+# The no-address warning: the env is up, its Service holds no IPv4 address and there is no DNS name
+# to reach it at instead, so its card has no link and no share. `warning`, not `error`: the env
+# starts and runs. It names the cause there is on a load balancer that works, a full address range.
+_NO_ADDRESS_TITLE = "The environment has no IP address"
+_NO_ADDRESS_DETAIL = (
+    "The load balancer gave this environment no IPv4 address, so nothing outside the cluster can "
+    "reach its ports, SSH or file share. Check that the load balancer is running and that its "
+    "address range has a free address: each environment holds one until it is deleted, also while "
+    "it is stopped."
+)
+
 # The tool-restart warning (slice 218, #894): a tool sidecar that has restarted came back from its
 # image, so whatever the advisory setup sequence apt-installed into it is gone — and nothing puts it
 # back, because setup runs once per pod (`RunAdvisorySetup` launches at worker start) and this
@@ -655,6 +666,7 @@ def _assemble_issues(
     dead_weight_copies: list[DeadWeightCopy],
     deployment_id: str,
     setup: SetupStatus | None,
+    no_address: bool,
     sshd_issue: EnvIssue | None,
     editor_issue: EnvIssue | None,
     restarted_tools: list[_RestartedTool],
@@ -708,6 +720,11 @@ def _assemble_issues(
     the stamp, it catches any stale pod and self-clears the moment the pod is recreated under the
     current id (Stop → Start, or the next roll). Gated on ``running`` so the pod is present and
     Ready and its "still running…" prose is true.
+
+    A **no-address warning** joins them on a **running** env that has a Service and is reached at
+    nothing (``no_address``): no DNS name, and no IPv4 address from the load balancer. Gated on
+    ``running`` because an env still starting may yet be given one. Derived off the live Service, so
+    it clears the moment the address is there.
 
     A **tool-restart warning** joins them for an env whose live pod has a tool sidecar with a
     restart count above zero (``restarted_tools``, slice 218): that container came back from its
@@ -868,6 +885,15 @@ def _assemble_issues(
                 severity=IssueSeverity.warning,
                 title=_STALE_WORKER_TITLE,
                 detail=_STALE_WORKER_DETAIL,
+            )
+        )
+
+    if status is EnvStatus.running and no_address:
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.warning,
+                title=_NO_ADDRESS_TITLE,
+                detail=_NO_ADDRESS_DETAIL,
             )
         )
 
@@ -1186,6 +1212,7 @@ class EnvironmentBuilder:
                 dead_weight_copies,
                 self._settings.deployment_id,
                 setup,
+                service is not None and host is None,
                 _sshd_issue(self._config.sshd, ws, pod),
                 _editor_issue(ws, pod),
                 _restarted_tools(manifest, pod),
@@ -1266,9 +1293,7 @@ class EnvironmentBuilder:
     def _build_ports(self, manifest: Manifest | None, env_id: str, host: str | None) -> list[Port]:
         if manifest is None:
             return []
-        return application_ports(
-            manifest, env_id, host=host, dns_suffix=self._config.exposure.dns_suffix
-        )
+        return application_ports(manifest, env_id, host=host, exposure=self._config.exposure)
 
 
 def _registry_row_view(row: SessionEntry) -> SessionView:

@@ -20,6 +20,7 @@ from kubecoder_controller.config import (
     STEP_CA_ROOT_ENV,
     ConfigError,
     ControllerConfig,
+    ExposureConfig,
     FleetAdapter,
     ImageBuilderConfig,
     SambaConfig,
@@ -1914,16 +1915,15 @@ def test_registered_clients_are_logged_by_name_and_never_by_credential(
 # --- slice 201: the exposure DNS suffix -------------------------------------------------
 
 
-@pytest.mark.parametrize("exposure", [None, {}, {"serviceAnnotations": {"dns/hostname": "{host}"}}])
-def test_missing_dns_suffix_refuses_start(tmp_path: Path, exposure: dict | None) -> None:
-    # No default: the suffix is the deployment's own domain. The refusal names the key to add
-    # whether the block lacks it or the block itself (``None`` here) is absent.
+@pytest.mark.parametrize("exposure", [None, {}, {"dnsSuffix": ""}])
+def test_a_missing_dns_suffix_is_an_empty_one(tmp_path: Path, exposure: dict | None) -> None:
+    # A deployment without DNS of its own: whether the key is empty, is not there or the block
+    # itself (``None`` here) is not, the controller starts and no env has a name.
     data = copy.deepcopy(SAMPLE_CONFIG)
     del data["exposure"]
     if exposure is not None:
         data["exposure"] = exposure
-    with pytest.raises(ConfigError, match=r"(?m)^exposure\.dnsSuffix\n\s+Field required"):
-        load_config(_write(tmp_path, data))
+    assert load_config(_write(tmp_path, data)).exposure == ExposureConfig(dns_suffix="")
 
 
 def test_dns_suffix_honored_when_set(tmp_path: Path) -> None:
@@ -1935,7 +1935,7 @@ def test_dns_suffix_honored_when_set(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "suffix",
-    ["", ".home", "home.", "HOME", "ho me", "a..b", "a" * 64, ".".join(["a" * 62] * 5)],
+    [" ", ".home", "home.", "HOME", "ho me", "a..b", "a" * 64, ".".join(["a" * 62] * 5)],
 )
 def test_malformed_dns_suffix_refuses_start(tmp_path: Path, suffix: str) -> None:
     # The externalBaseUrl posture, not the timezone one: the suffix reaches SSH host-certificate
@@ -2072,6 +2072,56 @@ def test_legal_annotation_keys_are_accepted(tmp_path: Path, key: str) -> None:
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["exposure"]["serviceAnnotations"] = {key: "{host}"}
     assert load_config(_write(tmp_path, data)).exposure.service_annotations == {key: "{host}"}
+
+
+# --- what needs DNS is refused without a suffix -------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", [{}, {"dnsSuffix": ""}])
+@pytest.mark.parametrize(
+    ("map_key", "template"),
+    [
+        ("serviceAnnotations", "{host}"),
+        ("frontServiceAnnotations", "{host}"),
+        ("frontServiceAnnotations", "Host(`{host!s}`) at {port}"),
+    ],
+)
+def test_an_annotation_that_names_the_host_refuses_start_without_a_suffix(
+    tmp_path: Path, suffix: dict, map_key: str, template: str
+) -> None:
+    # It would publish or route a name that no env has. The message names the annotation's key and
+    # the one that gives it a name.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {**suffix, map_key: {"example.com/ttl": "60", "dns/hostname": template}}
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data))
+    message = str(exc.value)
+    assert f"exposure.{map_key} template for 'dns/hostname'" in message
+    assert "exposure.dnsSuffix" in message
+
+
+def test_an_annotation_that_names_no_host_needs_no_suffix(tmp_path: Path) -> None:
+    # A doubled brace is the text ``{host}``, and no placeholder.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {
+        "serviceAnnotations": {"example.com/pool": "envs", "example.com/note": "{{host}}"},
+        "frontServiceAnnotations": {"example.com/target-port": "{port}"},
+    }
+    config = load_config(_write(tmp_path, data))
+    assert config.exposure.service_annotations == data["exposure"]["serviceAnnotations"]
+    assert config.exposure.front_service_annotations == {"example.com/target-port": "{port}"}
+
+
+def test_step_ca_without_a_suffix_refuses_start(tmp_path: Path) -> None:
+    # A certificate holds the env's name, and the rest of what signing takes is in place here.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    data["exposure"] = {}
+    with pytest.raises(ConfigError, match=r"sshd\.stepCa requires exposure\.dnsSuffix"):
+        load_config(_write(tmp_path, data), _step_ca_env(tmp_path))
+
+    del data["sshd"]["stepCa"]
+    assert load_config(_write(tmp_path, data), {}).sshd.enabled is True
 
 
 # --- slice 249: sandboxAppArmorProfile ------------------------------------------------------

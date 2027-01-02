@@ -85,6 +85,9 @@ export interface OpenActions {
 // that errored may still have one up, which is exactly what Kill exists for above. It is that
 // `running` is the only status this extension offers to open a window on.
 //
+// The SSH pair also needs the host its link would name. The tunnel reaches the environment through
+// its own relay and needs none.
+//
 // The WHOLE pair comes off where this window is already attached to this environment over that
 // same transport: the arrow opens the folder the window already holds, and the new-window button
 // only focuses the window that is already there. The OTHER transport's pair stays — it reaches the
@@ -99,7 +102,12 @@ export function openTokens(env: Environment, open: OpenActions): OpenToken[] {
     return [];
   }
   const tokens: OpenToken[] = [];
-  if (open.ssh && env.capabilities.sshd.enabled && open.attachedOver !== 'ssh') {
+  if (
+    open.ssh &&
+    env.capabilities.sshd.enabled &&
+    env.endpoints.host !== null &&
+    open.attachedOver !== 'ssh'
+  ) {
     tokens.push(SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN);
   }
   if (open.tunnel && env.capabilities.codeTunnel.enabled && open.attachedOver !== 'tunnel') {

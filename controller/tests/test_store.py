@@ -4325,7 +4325,10 @@ def test_configured_dns_suffix_reaches_the_read_model(
     # ``dnsName`` (derived, no Service in the cache) and an offloaded port's https edge URL, which
     # still shares the naming helper the front-Service server-name uses (C2).
     config = ControllerConfig.model_validate(
-        {**SAMPLE_CONFIG, "exposure": {"dnsSuffix": "envs.example.test"}}
+        {
+            **SAMPLE_CONFIG,
+            "exposure": {**SAMPLE_CONFIG["exposure"], "dnsSuffix": "envs.example.test"},
+        }
     )
     env_id = "e-suffix"
     manifest = {
@@ -4367,11 +4370,8 @@ def test_read_model_dns_name_is_derived_not_read_back(
 
 
 def _without_suffix(**overrides: Any) -> ControllerConfig:
-    """SAMPLE_CONFIG with no DNS suffix, past the startup check that requires one."""
-    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, **overrides})
-    return config.model_copy(
-        update={"exposure": config.exposure.model_copy(update={"dns_suffix": ""})}
-    )
+    """SAMPLE_CONFIG with no DNS suffix, nor the annotations that need one."""
+    return ControllerConfig.model_validate({**SAMPLE_CONFIG, "exposure": {}, **overrides})
 
 
 def test_an_env_without_a_dns_name_is_reached_at_its_ipv4_address(
@@ -4420,6 +4420,93 @@ def test_the_ssh_link_is_offered_only_while_the_env_is_reached_at_a_host(
     env = store.get(env_id)
     assert env is not None
     assert env.capabilities.sshd.url == config.ssh_open_url(env_id)
+
+
+def test_without_a_suffix_every_link_is_at_the_address_the_env_has_now(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # No address, no link; an address that comes or changes moves every link on the next read. What
+    # the program behind a port speaks decides the scheme: an `https` one keeps https, and so does
+    # one that asks for HTTPS.
+    env_id = "e-links"
+    manifest = {
+        **SAMPLE_MANIFEST,
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http"},
+            {"name": "app", "port": 5443, "type": "https"},
+            {"name": "camera", "port": 5001, "type": "http", "sslOffload": True},
+        ],
+    }
+    write_env(metadata_store, env_id, "acme/widgets", manifest=manifest)
+    store, cache, _wsc = _store(_without_suffix(), settings, metadata_store)
+
+    def links() -> list[str | None]:
+        env = store.get(env_id)
+        assert env is not None
+        minio = next(s for s in env.services if s.name == "minio")
+        return [p.url for p in env.ports] + [p.url for p in minio.exposed_ports]
+
+    assert links() == [None] * 4
+    for address in ("192.0.2.37", "192.0.2.38"):
+        cache.set_service(env_id, LiveService(load_balancer_ip=address, ipv4=address))
+        assert links() == [
+            f"http://{address}:5000",
+            f"https://{address}:5443",
+            f"https://{address}:5001",
+            f"http://{address}:9000",
+        ]
+
+
+def _no_address_warnings(env: Any) -> list[EnvIssue]:
+    assert env is not None
+    return [i for i in env.issues if i.title == store_module._NO_ADDRESS_TITLE]
+
+
+@pytest.mark.parametrize(
+    "service", [LiveService(), LiveService(load_balancer_ip="2001:db8::37")], ids=["none", "ipv6"]
+)
+def test_a_running_env_the_load_balancer_gave_no_ipv4_address_warns(
+    settings: Settings, metadata_store: MetadataStore, service: LiveService
+) -> None:
+    # Only once it runs: the address of an env that is still starting may be on its way. The entry
+    # goes by itself when the address is there.
+    env_id = "e-noaddress"
+    write_env(metadata_store, env_id, "acme/widgets", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(_without_suffix(), settings, metadata_store)
+    cache.set_service(env_id, service)
+    assert _no_address_warnings(store.get(env_id)) == []
+
+    cache.set_pod(env_id, LivePod(phase="Pending", ready=False, node_name="node-1"))
+    assert _no_address_warnings(store.get(env_id)) == []
+
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="node-1"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status is EnvStatus.running
+    assert _no_address_warnings(env) == [
+        EnvIssue(
+            severity=IssueSeverity.warning,
+            title=store_module._NO_ADDRESS_TITLE,
+            detail=store_module._NO_ADDRESS_DETAIL,
+        )
+    ]
+
+    cache.set_service(env_id, LiveService(load_balancer_ip="192.0.2.37", ipv4="192.0.2.37"))
+    assert _no_address_warnings(store.get(env_id)) == []
+
+
+def test_no_address_is_no_warning_with_a_suffix_or_without_a_service(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A name is what the env is reached at, whatever its load balancer gave it, and an env that
+    # publishes nothing has nothing to reach.
+    env_id = "e-named"
+    write_env(metadata_store, env_id, "acme/widgets", manifest=SAMPLE_MANIFEST)
+    for deployment, service in ((config, LiveService()), (_without_suffix(), None)):
+        store, cache, _wsc = _store(deployment, settings, metadata_store)
+        cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="node-1"))
+        cache.set_service(env_id, service)
+        assert _no_address_warnings(store.get(env_id)) == []
 
 
 # --- the tool-restart warning (slice 218, #894) -----------------------------------------
