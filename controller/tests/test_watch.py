@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,6 +21,7 @@ from kubecoder_controller.constants import (
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.own_address import OwnAddress
 from kubecoder_controller.watch import (
     STALENESS_DEADLINE_SECONDS,
     WATCH_REQUEST_TIMEOUT_SECONDS,
@@ -30,6 +32,7 @@ from kubecoder_controller.watch import (
 
 from . import conftest
 from .conftest import (
+    SAMPLE_CONFIG,
     SAMPLE_MANIFEST,
     FakeCoreV1,
     RecordingFleetHub,
@@ -508,6 +511,166 @@ def test_a_port_less_env_whose_pod_vanished_in_the_gap_reconciles_to_stopped(
     ctx.watch._resync_and_replay("pods")
 
     assert [(e.env_id, e.status) for e in fleet.published] == [(env_id, EnvStatus.stopped)]
+
+
+# --- KubeCoder's own Service ------------------------------------------------------------
+
+OWN_SERVICE = "kubecoder-external"
+
+
+def _own_service(*addresses: str) -> dict:
+    """KubeCoder's own Service as its chart makes it: none of the labels an env's objects carry."""
+    return {
+        "metadata": {"name": OWN_SERVICE},
+        "status": {"load_balancer": {"ingress": [{"ip": a} for a in addresses]}},
+    }
+
+
+def _addressless(**overrides: Any) -> ControllerConfig:
+    return ControllerConfig.model_validate({**SAMPLE_CONFIG, "externalBaseUrl": "", **overrides})
+
+
+def test_kubecoders_own_service_is_watched_by_its_name() -> None:
+    # The chart puts none of the managed labels on it, so the envs' selector would never match.
+    fake = FakeStream()
+    own = OwnAddress(_addressless(), OWN_SERVICE)
+    loop = WatchLoop(
+        K8sClient("ns", FakeCoreV1(), None),
+        LiveCache(),
+        own_address=own,
+        watch_factory=lambda: fake,
+    )
+    original_stream = fake.stream
+
+    def stopping_stream(*args: Any, **kwargs: Any):
+        loop._stop.set()
+        yield from original_stream(*args, **kwargs)
+
+    fake.stream = stopping_stream  # type: ignore[method-assign]
+    loop._run("own-service")
+
+    assert fake.stream_kwargs["field_selector"] == f"metadata.name={OWN_SERVICE}"
+    assert "label_selector" not in fake.stream_kwargs
+
+
+@pytest.mark.parametrize(
+    ("config", "service_name", "why"),
+    [
+        (_addressless(), None, "no Service is named"),
+        (
+            _addressless(externalBaseUrl="https://kc.example.com"),
+            OWN_SERVICE,
+            "the deployment sets an address",
+        ),
+    ],
+)
+def test_nobody_looks_at_the_service_where_its_address_is_not_needed(
+    config: ControllerConfig, service_name: str | None, why: str
+) -> None:
+    core = FakeCoreV1()
+    core.services_named[OWN_SERVICE] = _own_service("192.0.2.10")
+    own = OwnAddress(config, service_name)
+    before = own.base_url
+    loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), own_address=own)
+    with parked_watch(loop):
+        loop.start()
+        assert [t.name for t in loop._threads] == ["watch-pods", "watch-services"], why
+    assert own.base_url == before, why
+
+
+def test_the_start_reads_kubecoders_own_service_and_survives_one_without_an_address() -> None:
+    # The Service is there before the controller and may have its address already, or none yet, or
+    # may be missing outright: the watch starts and reads healthy whichever it is.
+    for seeded, expected in (
+        (_own_service("192.0.2.10"), "http://192.0.2.10"),
+        (_own_service("2001:db8::10", "192.0.2.10"), "http://192.0.2.10"),
+        (_own_service("2001:db8::10"), None),
+        (_own_service(), None),
+        (None, None),
+    ):
+        core = FakeCoreV1()
+        if seeded is not None:
+            core.services_named[OWN_SERVICE] = seeded
+        own = OwnAddress(_addressless(), OWN_SERVICE)
+        loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), own_address=own)
+        with parked_watch(loop):
+            loop.start()
+            assert loop.is_alive()
+            assert [t.name for t in loop._threads][-1] == "watch-own-service"
+        assert own.base_url == expected
+
+
+def test_a_wedged_own_service_stream_reads_unhealthy() -> None:
+    # The third stream is held to the other two's freshness, or a hung one would leave every link on
+    # an address KubeCoder no longer has.
+    clock = FakeClock()
+    own = OwnAddress(_addressless(), OWN_SERVICE)
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), LiveCache(), own_address=own, clock=clock)
+    with parked_watch(loop):
+        loop.start()
+        clock.advance(STALENESS_DEADLINE_SECONDS + 1)
+        loop._mark_fresh("pods")
+        loop._mark_fresh("services")
+        assert loop._unhealthy_kind() == "own-service"
+        loop._mark_fresh("own-service")
+        assert loop._unhealthy_kind() is None
+
+
+def test_an_address_that_comes_late_or_changes_reaches_every_env_on_the_stream(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Through the composed hook: an env with a pod and one without both carry a link to KubeCoder,
+    # and each gets a frame when the address comes, changes or goes. An event that leaves the
+    # address alone, as most of a Service's are, pushes nothing and drives nothing.
+    fleet = RecordingFleetHub(metadata_store.root)
+    core = FakeCoreV1()
+    ctx = make_context(
+        _addressless(headlampLogsUrl="https://headlamp.example.com/{env_id}"),
+        replace(settings, external_service=OWN_SERVICE),
+        metadata_store,
+        core_v1=core,
+        fleet_hub=fleet,
+    )
+    for env_id, op in (("e-running", EnvOp.start), ("e-stopped", EnvOp.stop)):
+        write_env(metadata_store, env_id, "acme/widgets", op=op, manifest=SAMPLE_MANIFEST)
+    seed_pod(core, "e-running")
+    # Pre-armed, so the warm-up and the baseline run and no stream opens.
+    ctx.watch.stop()
+    ctx.watch.start()
+    assert {env.logs_url for env in fleet.published} == {None}
+
+    def frames(event: str, service: dict) -> dict[str, str | None]:
+        fleet.published.clear()
+        fleet.handed.clear()
+        ctx.watch.on_event("own-service", {"type": event, "object": service})
+        return {env.env_id: env.logs_url for env in fleet.published}
+
+    for address in ("192.0.2.10", "192.0.2.11"):
+        assert frames("MODIFIED", _own_service(address)) == {
+            env_id: f"http://{address}/logs/{env_id}" for env_id in ("e-running", "e-stopped")
+        }
+        assert frames("MODIFIED", _own_service(address)) == {}
+        assert fleet.handed == []
+    assert frames("DELETED", _own_service("192.0.2.11")) == {"e-running": None, "e-stopped": None}
+
+
+def test_an_address_that_moved_in_a_stream_gap_reaches_every_env_on_the_reconnect() -> None:
+    core = FakeCoreV1()
+    own = OwnAddress(_addressless(), OWN_SERVICE)
+    changed: list[str] = []
+    loop = WatchLoop(
+        K8sClient("ns", core, None),
+        LiveCache(),
+        on_change=changed.append,
+        known_env_ids=lambda: ["e1", "e2"],
+        own_address=own,
+    )
+    core.services_named[OWN_SERVICE] = _own_service("192.0.2.10")
+
+    loop._resync_and_replay("own-service")
+
+    assert own.base_url == "http://192.0.2.10"
+    assert set(changed) == {"e1", "e2"}
 
 
 def test_cache_carries_the_deployment_stamp_through_resync_and_events() -> None:

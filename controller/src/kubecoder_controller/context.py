@@ -34,6 +34,7 @@ from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
 from .notification_cursors import NotificationCursorStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
+from .own_address import OwnAddress
 from .pod_alive import PodAliveObserver
 from .podcomposer import PodComposer, SecretCatalog, deployment_facility_images
 from .projects import ProjectService
@@ -95,6 +96,9 @@ class ControllerContext:
     # durable.
     enrollments: PendingEnrollments
     cache: LiveCache
+    # Where KubeCoder itself is reached, and every link to it. One instance: the watch feeds it, and
+    # the projection, the pod composer and the routes read it.
+    own_address: OwnAddress
     worker_status_cache: WorkerStatusCache
     store: EnvironmentStore
     env_state_hub: EnvStateHub
@@ -179,6 +183,7 @@ def build_context(
     settings: Settings, config: ControllerConfig, k8s: K8sClient
 ) -> ControllerContext:
     cache = LiveCache()
+    own_address = OwnAddress(config, settings.external_service)
     # The single in-memory worker-status cache: written by the SSE subscriber's /status pull
     # (wired into the notification manager below) and read by the store's projection. ONE
     # instance shared by both so the projection reads exactly what the SSE path writes (D044).
@@ -194,7 +199,9 @@ def build_context(
     # projection derives its dead-weight warning and `cleanup_pending` from a fresh detection, and
     # reused by the cleanup service (fail-safe union).
     detector = DeadWeightDetector(metadata_store, storage, config.github.clone_host)
-    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache, detector)
+    store = EnvironmentStore(
+        config, settings, metadata_store, cache, worker_status_cache, detector, own_address
+    )
 
     http_client = httpx.AsyncClient(
         base_url=config.github.api_base_url, timeout=GITHUB_TIMEOUT_SECONDS
@@ -238,6 +245,7 @@ def build_context(
         settings.deployment_id,
         settings.fleet_adapter,
         settings.node_name,
+        own_address,
     )
     git = GitClient(settings.github_token, config.github.clone_host)
     # 105 — tunnel reservation reclaim: the pod-loopback sidecar actuator + the reclaim brain over
@@ -406,6 +414,7 @@ def build_context(
         on_change=on_change,
         on_synced=reconciler.baseline,
         known_env_ids=metadata_store.list_env_ids,
+        own_address=own_address,
     )
 
     # 023 — the stuck-env backstop: a startup kick (after the watch warms the cache)
@@ -467,6 +476,7 @@ def build_context(
         client_credentials=client_credentials,
         enrollments=enrollments,
         cache=cache,
+        own_address=own_address,
         worker_status_cache=worker_status_cache,
         store=store,
         env_state_hub=env_state_hub,

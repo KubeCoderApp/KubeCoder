@@ -327,14 +327,16 @@ def parked_watch(watch: WatchLoop) -> Iterator[WatchLoop]:
 # guard below enforces the invariant rather than the code shape (operator ruling 2026-08-10), so a
 # site that starts a real loop by another correct idiom keeps passing.
 
-# The three threads ``WatchLoop.start()`` spawns (``watch.py``), matched exactly. What the exact
+# The threads ``WatchLoop.start()`` spawns (``watch.py``), matched exactly. What the exact
 # set keeps out is the suite's test-local threads named ``watch`` (``test_pod_alive``,
 # ``test_departure``) and the pooled AnyIO / ``ThreadPoolExecutor`` workers the process carries,
 # which legitimately outlive a single test — a prefix match or a whole-process diff would fail on
-# those. A test-local thread that borrows one of these three names (``test_watch.py`` starts a
+# those. A test-local thread that borrows one of these names (``test_watch.py`` starts a
 # ``watch-pods``) is NOT kept out by the name set and is judged like every other: it passes because
 # its own test joins it, so it is finished before the diff below is taken.
-WATCH_THREAD_NAMES = frozenset({"watch-pods", "watch-services", "watch-watchdog"})
+WATCH_THREAD_NAMES = frozenset(
+    {"watch-pods", "watch-services", "watch-own-service", "watch-watchdog"}
+)
 
 # Bounds the join of a doomed thread (below), so one that never exits fails fast and loudly
 # instead of stalling the suite. It is never a grace period for a thread that could still be
@@ -376,7 +378,7 @@ def watch_thread_leak_guard() -> Iterator[None]:
     below wraps this and adds nothing.
 
     A teardown sample alone cannot separate a leak from a site that pre-arms the stop flag
-    (``stop()`` before ``start()``): that site spawns all three threads too — ``start()`` has no
+    (``stop()`` before ``start()``): that site spawns every thread too — ``start()`` has no
     early return on the flag — and joins none of them. Intercepting ``start()`` separates them
     exactly. Threads from a start whose flag was already set never open a stream (``_run`` returns
     at its first flag check, ``_watchdog_loop``'s wait returns at once), so they cannot replay and

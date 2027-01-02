@@ -4,14 +4,11 @@ import pytest
 
 from kubecoder_bot.config import SettingsError, load_settings
 
-# The two variables startup cannot do without besides what it defaults.
-_REQUIRED = {
-    "KUBECODER_ALERT_CHAT_IDS": "-5386349851",
-    "KUBECODER_MANUAL_URL": "https://kc.example/help/",
-}
+# The one variable startup cannot do without besides what it defaults.
+_REQUIRED = {"KUBECODER_ALERT_CHAT_IDS": "-5386349851"}
 
 
-def test_defaults_when_only_the_required_variables_are_set() -> None:
+def test_defaults_when_only_the_required_variable_is_set() -> None:
     s = load_settings(_REQUIRED)
     assert s.bot_token is None
     assert s.client_token is None
@@ -19,7 +16,7 @@ def test_defaults_when_only_the_required_variables_are_set() -> None:
     assert s.alert_chat_ids == frozenset({-5386349851})
     assert s.controller_url == "http://kubecoder-controller:8080"
     assert s.telegram_api_base == "https://api.telegram.org"
-    assert s.manual_url == "https://kc.example/help/"
+    assert s.manual_url is None
 
 
 class _Reads(dict):
@@ -54,24 +51,22 @@ def test_the_bot_reads_exactly_seven_variables() -> None:
 
 @pytest.mark.parametrize("value", [None, "", " , ,"])
 def test_an_empty_alerts_list_refuses_startup(value: str | None) -> None:
-    environ = {"KUBECODER_MANUAL_URL": "https://kc.example/help/"}
-    if value is not None:
-        environ["KUBECODER_ALERT_CHAT_IDS"] = value
+    environ = {} if value is None else {"KUBECODER_ALERT_CHAT_IDS": value}
     with pytest.raises(SettingsError, match="KUBECODER_ALERT_CHAT_IDS is empty"):
         load_settings(environ)
 
 
 @pytest.mark.parametrize("value", [None, "", "  "])
-def test_an_unset_or_blank_manual_link_refuses_startup(value: str | None) -> None:
-    # The /start welcome's signed-off copy has no wording without the link.
-    environ = {"KUBECODER_ALERT_CHAT_IDS": "-5386349851"}
-    if value is not None:
-        environ["KUBECODER_MANUAL_URL"] = value
-    with pytest.raises(SettingsError) as raised:
-        load_settings(environ)
-    assert str(raised.value) == (
-        "KUBECODER_MANUAL_URL is empty: the /start welcome links the manual"
-    )
+def test_an_unset_or_blank_manual_link_starts_and_leaves_it_to_the_controller(
+    value: str | None,
+) -> None:
+    environ = _REQUIRED if value is None else _REQUIRED | {"KUBECODER_MANUAL_URL": value}
+    assert load_settings(environ).manual_url is None
+
+
+def test_a_manual_link_the_deployment_sets_is_carried() -> None:
+    s = load_settings(_REQUIRED | {"KUBECODER_MANUAL_URL": " https://kc.example.com/help/ "})
+    assert s.manual_url == "https://kc.example.com/help/"
 
 
 def test_both_lists_parse_as_csv_skipping_blanks() -> None:

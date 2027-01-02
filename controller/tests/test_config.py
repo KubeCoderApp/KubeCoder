@@ -14,6 +14,7 @@ from kubecoder_controller.config import (
     _RESERVED_GRANT_NAMES,
     CLIENT_TOKEN_ENV_PREFIX,
     DEPLOYMENT_ID_ENV,
+    EXTERNAL_SERVICE_ENV,
     FLEET_ADAPTER_SECRET_ENV,
     FLEET_ADAPTER_URL_ENV,
     STEP_CA_PROVISIONER_PASSWORD_ENV,
@@ -1319,46 +1320,10 @@ def test_default_max_environments_may_not_be_negative() -> None:
 def test_headlamp_logs_url_defaults_to_unset() -> None:
     # An absent key (SAMPLE_CONFIG omits it) parses fine and yields no link — the pre-chart state
     # the code ships in, where GET /logs/{envId} 404s. Optional is forced: a required key would
-    # refuse startup until the chart delivers the value. BOTH ends of the redirect go None
-    # together: no target to resolve ⇒ nothing to surface (the snapshot never advertises a 404).
+    # refuse startup until the chart delivers the value.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     assert config.headlamp_logs_url is None
     assert config.headlamp_logs_link("env-x") is None
-    assert config.logs_redirect_url("env-x") is None
-
-
-def test_logs_redirect_url_builds_our_own_route() -> None:
-    # The SOURCE link the controller surfaces is derived from externalBaseUrl plus the route this
-    # codebase owns — never declared by an operator, so nothing can point it somewhere that 404s.
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    data["headlampLogsUrl"] = "https://headlamp.home/c/main/pods/ns/{env_id}?tab=logs"
-    config = ControllerConfig.model_validate(data)
-    assert config.logs_redirect_url("env-x") == "https://kubecoder.home/logs/env-x"
-
-
-def test_logs_redirect_url_trailing_slash_safe() -> None:
-    # Same rstrip("/") safety as tunnel_open_url: a trailing slash on externalBaseUrl never
-    # produces a // before /logs/.
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    data["externalBaseUrl"] = "https://kubecoder.home/"
-    data["headlampLogsUrl"] = "https://headlamp.home/pods/{env_id}"
-    config = ControllerConfig.model_validate(data)
-    assert config.logs_redirect_url("env-x") == "https://kubecoder.home/logs/env-x"
-
-
-def test_logs_redirect_url_is_our_route_never_the_headlamp_target() -> None:
-    # The anti-regression that matters (mirroring the tunnel's own invariant): the SURFACED link is
-    # the controller's short route; the operator's long Headlamp deep link stays server-side behind
-    # the 307 and must never leak into the value handed to consumers. Swapping the two builders at
-    # the projection seam would render the very URL D171 exists to keep out of the message.
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    data["headlampLogsUrl"] = "https://headlamp.home/c/main/pods/ns/{env_id}?tab=logs"
-    config = ControllerConfig.model_validate(data)
-    source = config.logs_redirect_url("env-x")
-    assert source is not None
-    assert not source.startswith("https://headlamp.home")
-    assert "headlamp" not in source
-    assert source != config.headlamp_logs_link("env-x")
 
 
 def test_headlamp_logs_url_parses_and_substitutes_token() -> None:
@@ -1392,70 +1357,40 @@ def test_headlamp_logs_url_substitutes_every_occurrence() -> None:
     assert config.headlamp_logs_link("env-x") == "https://headlamp.home/pods/env-x?container=env-x"
 
 
-# --- slice 027: externalBaseUrl + the tunnel-open link builder (D089) -------------------
+# --- externalBaseUrl, what KubeCoder's links to itself start with ------------------------
 
 
-def test_external_base_url_parses_and_builds_link() -> None:
-    # TS-04-01: externalBaseUrl decodes from the camelCase key and the builder yields the https
-    # link the controller surfaces (which 307-redirects to the worker's raw vscode:// deep link).
-    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    assert config.external_base_url == "https://kubecoder.home"
-    assert (
-        config.tunnel_open_url("env-x") == "https://kubecoder.home/environments/env-x/tunnel/open"
+def test_external_base_url_parses_verbatim() -> None:
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "externalBaseUrl": "https://kc.example.com/"}
     )
+    assert config.external_base_url == "https://kc.example.com/"
 
 
-def test_external_base_url_trailing_slash_safe() -> None:
-    # TS-04-02: a trailing slash on externalBaseUrl never produces a // before /environments/.
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    data["externalBaseUrl"] = "https://kubecoder.home/"
-    config = ControllerConfig.model_validate(data)
-    assert (
-        config.tunnel_open_url("env-x") == "https://kubecoder.home/environments/env-x/tunnel/open"
+@pytest.mark.parametrize("empty", [{}, {"externalBaseUrl": ""}], ids=["missing", "empty"])
+def test_a_missing_external_base_url_is_an_empty_one(tmp_path: Path, empty: dict[str, str]) -> None:
+    # A deployment without an address of its own choosing: the controller starts, and its links to
+    # itself go by its Service's address (test_own_address.py).
+    data = {**copy.deepcopy(SAMPLE_CONFIG), **empty}
+    if not empty:
+        del data["externalBaseUrl"]
+    assert load_config(_write(tmp_path, data)).external_base_url == ""
+
+
+def test_the_external_service_is_carried_on_settings() -> None:
+    # Blank reads like unset: a chart that renders the variable from an empty value names nothing.
+    assert load_settings({EXTERNAL_SERVICE_ENV: "kubecoder-external"}).external_service == (
+        "kubecoder-external"
     )
-
-
-def test_ssh_open_url_is_the_second_redirect_under_the_same_origin() -> None:
-    # The ssh link is minted beside the tunnel's, off the same externalBaseUrl and with the same
-    # rstrip("/") safety — a trailing slash never produces a // before /environments/.
-    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    assert config.ssh_open_url("env-x") == "https://kubecoder.home/environments/env-x/ssh/open"
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    data["externalBaseUrl"] = "https://kubecoder.home/"
-    assert (
-        ControllerConfig.model_validate(data).ssh_open_url("env-x")
-        == "https://kubecoder.home/environments/env-x/ssh/open"
-    )
-
-
-def test_manual_url_derives_from_the_external_base_url() -> None:
-    # slice 201: the manual's public address is DERIVED, not a key of its own — the manual sidecar
-    # serves it under /help/ on the same origin — and it carries the siblings' rstrip("/") safety,
-    # so a trailing slash never produces a // before /help/.
-    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    assert config.manual_url == "https://kubecoder.home/help/"
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    data["externalBaseUrl"] = "https://kc.example/"
-    assert ControllerConfig.model_validate(data).manual_url == "https://kc.example/help/"
-
-
-def test_external_base_url_is_required_refuses_start(tmp_path: Path) -> None:
-    # TS-04-03: externalBaseUrl has NO default — removing it refuses startup (distinct from
-    # kubeconfigs, which defaults to empty). The missing required field surfaces as a ConfigError.
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    del data["externalBaseUrl"]
-    with pytest.raises(ConfigError):
-        load_config(_write(tmp_path, data))
-    # And the underlying model rejection is a ValidationError (required, not defaulted).
-    with pytest.raises(ValidationError):
-        ControllerConfig.model_validate(data)
+    assert load_settings({}).external_service is None
+    assert load_settings({EXTERNAL_SERVICE_ENV: "  "}).external_service is None
 
 
 def test_external_base_url_scheme_less_refuses_start(tmp_path: Path) -> None:
-    # A scheme-less / host-less externalBaseUrl (e.g. "kubecoder.home") would mint a broken,
+    # A scheme-less / host-less externalBaseUrl (e.g. "kc.example.com") would mint a broken,
     # non-tappable link, so the validator refuses startup (aligned with D5's intent).
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["externalBaseUrl"] = "kubecoder.home"
+    data["externalBaseUrl"] = "kc.example.com"
     with pytest.raises(ConfigError):
         load_config(_write(tmp_path, data))
 

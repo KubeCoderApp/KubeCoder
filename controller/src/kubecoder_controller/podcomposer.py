@@ -136,6 +136,7 @@ from .gitclient import repo_slug
 from .image_digests import PinnedImage
 from .k8s import K8sClient
 from .manifest_reader import ManifestInvalid, is_primary_checkout_dir, repo_dir_name
+from .own_address import OwnAddress
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
 # with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
@@ -949,6 +950,7 @@ class PodComposer:
         deployment_id: str,
         fleet_adapter: FleetAdapter | None = None,
         node_name: str | None = None,
+        own_address: OwnAddress | None = None,
     ) -> None:
         # ``deployment_id`` is this controller deployment's identity (``Settings.deployment_id``,
         # D156) — a per-process constant like the namespace and the catalog Secret name, so it is
@@ -970,6 +972,9 @@ class PodComposer:
         # ``node_name`` is ``Settings.node_name``, the node an empty placement means
         # (:meth:`_affinity`). None is a controller that was not told its node, which composes no
         # pod under an empty placement and every pod under a labelled one.
+        #
+        # ``own_address`` is where the pod's manual pointer comes from, read at each compose. None
+        # goes by ``externalBaseUrl`` alone. Both composition roots pass theirs.
         self._config = config
         self._namespace = namespace
         self._catalog = catalog
@@ -977,6 +982,7 @@ class PodComposer:
         self._deployment_id = deployment_id
         self._fleet_adapter = fleet_adapter
         self._node_name = node_name
+        self._own_address = own_address or OwnAddress(config)
 
     def catalog_names(self) -> frozenset[str]:
         """Resolve the live admissible catalog key set — a cluster read, not a free call. Raises
@@ -1711,10 +1717,7 @@ class PodComposer:
                 "KUBECODER_ENV_TOKEN", naming.control_secret_name(env_id), "selfActionToken"
             ),
             {"name": "KUBECODER_CONTROLLER_URL", "value": self._config.internal_base_url},
-            # The operator manual's public address, derived from externalBaseUrl (no key of its
-            # own). Always stamped — externalBaseUrl is required — but a consumer treats its
-            # absence as "no pointer", so a pod composed by an older controller still starts.
-            {"name": "KUBECODER_MANUAL_URL", "value": self._config.manual_url},
+            *self._manual_env(),
         ]
         # Where the ``kaniko`` client finds the builder's socket (slice 140). OMITTED entirely when
         # the environment composes no builder — the client reads its ABSENCE as "this environment
@@ -2148,14 +2151,18 @@ class PodComposer:
             ],
         }
 
+    def _manual_env(self) -> list[dict[str, Any]]:
+        """The operator manual's address, as it stands when the pod is composed. No variable while
+        KubeCoder has no address of its own: its readers take the absence as "no pointer"."""
+        url = self._own_address.manual_url
+        return [{"name": "KUBECODER_MANUAL_URL", "value": url}] if url is not None else []
+
     def _policy_render_env(self, manifest: Manifest) -> list[dict[str, Any]]:
         """The pod variables the render reads, each the value the dev container carries under the
         same name: the manual's address and, in an environment with fleet reach, the adapter's
         endpoint — which the render writes into the registration. The adapter's bearer is not
         among them: the registration names its variable, and only ``claude`` expands it."""
-        env: list[dict[str, Any]] = [
-            {"name": "KUBECODER_MANUAL_URL", "value": self._config.manual_url},
-        ]
+        env = self._manual_env()
         fleet_adapter = self._fleet_admin(manifest)
         if fleet_adapter is not None:
             env.append({"name": FLEET_ADAPTER_URL_ENV, "value": fleet_adapter.url})

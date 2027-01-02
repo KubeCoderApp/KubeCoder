@@ -32,6 +32,7 @@ from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.image_digests import PinnedImage
 from kubecoder_controller.layout import shared_repo_rel_path
 from kubecoder_controller.manifest_reader import ManifestInvalid
+from kubecoder_controller.own_address import OwnAddress
 from kubecoder_controller.podcomposer import (
     CATALOG_UNAVAILABLE_TITLE,
     CONTROL_PORT,
@@ -1186,17 +1187,39 @@ def test_dev_env_has_self_action_token_and_controller_url() -> None:
     }
 
 
-def test_dev_env_carries_the_manual_url_derived_from_the_external_base_url() -> None:
-    # slice 201: the manual's address reaches the env pod as one more KUBECODER_ platform var,
-    # DERIVED from externalBaseUrl (no key of its own) and stamped unconditionally — that key is
-    # required, so every composed pod carries the pointer the worker's help footer renders.
-    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    env = _dev_env_map(_compose())
-    assert env["KUBECODER_MANUAL_URL"] == {
-        "name": "KUBECODER_MANUAL_URL",
-        "value": config.manual_url,
-    }
-    assert config.manual_url == "https://kubecoder.home/help/"
+def test_the_pod_carries_the_manuals_address_as_it_is_when_it_is_composed() -> None:
+    # The manual's address reaches the dev container and the policy render as one more KUBECODER_
+    # platform var, under KubeCoder's own address. While there is none, neither has the variable,
+    # which its readers take as "no pointer"; an empty one they would render.
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "externalBaseUrl": ""})
+    own = OwnAddress(config, "kubecoder-external")
+    composer = PodComposer(
+        config,
+        "kubecoder-prd",
+        fake_secret_catalog(),
+        SAMPLE_DEPLOYMENT_ID,
+        own_address=own,
+    )
+
+    def _manual_entries() -> list[list[dict]]:
+        composed = composer.compose(
+            ENV_ID,
+            "acme/widgets",
+            Manifest.model_validate(SAMPLE_MANIFEST),
+            "tok",
+            f"{ENV_ID}.self-tok",
+            "checksum-key",
+            None,
+            catalog_names=composer.catalog_names(),
+        )
+        dev = _dev_env_map(composed).values()
+        render = _sidecar(composed, POLICY_RENDER_NAME)["env"]
+        return [[e for e in env if e["name"] == "KUBECODER_MANUAL_URL"] for env in (dev, render)]
+
+    assert _manual_entries() == [[], []]
+    own.observe("192.0.2.10")
+    entry = {"name": "KUBECODER_MANUAL_URL", "value": "http://192.0.2.10/help/"}
+    assert _manual_entries() == [[entry], [entry]]
 
 
 def _compose_with_name(name):

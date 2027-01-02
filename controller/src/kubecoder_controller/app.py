@@ -4,15 +4,15 @@ Every route is declared here against a :class:`~kubecoder_controller.context.Con
 the environment reads and mutations, repo discovery, profiles, capacity, the tunnel proxy, the
 editor-token proxy, the client-credential lifecycle, the catalog and the health probes.
 
-This module declares eight unauthenticated routes — the two k8s probes (``/healthz``,
+This module declares nine unauthenticated routes — the two k8s probes (``/healthz``,
 ``/readyz``), the three browser-followed redirects (``/environments/{env_id}/tunnel/open`` and
 ``/environments/{env_id}/ssh/open``, D089; ``/logs/{env_id}``, D171), the in-pod-facing catalog
-read (``/catalog``, D182), and the two client-enrollment routes a machine holding no credential has
-no bearer to call anything else with (``POST /clients/enrollments`` and
-``GET /clients/enrollments/{request_id}``, 187 — neither mints, an operator approves every
-credential); every other route declared here requires the surface ① bearer token. This list is the
-one enumeration of the open set in this module: the routes themselves point back at it rather than
-each naming the others.
+read (``/catalog``, D182), KubeCoder's own address (``/address``), and the two client-enrollment
+routes a machine holding no credential has no bearer to call anything else with
+(``POST /clients/enrollments`` and ``GET /clients/enrollments/{request_id}``, 187 — neither mints,
+an operator approves every credential); every other route declared here requires the surface ①
+bearer token. This list is the one enumeration of the open set in this module: the routes
+themselves point back at it rather than each naming the others.
 FastAPI additionally serves ``/openapi.json``, ``/docs`` and ``/redoc`` without a bearer (not
 overridden below) — see ``controller/docs/architecture/auth.md`` for the full open surface.
 
@@ -46,6 +46,7 @@ from kubecoder_contracts import (
     ClientEnrollmentTicket,
     ClientItem,
     ClientSource,
+    ControllerAddress,
     CreateEnvironmentRequest,
     CreateEnvironmentTimerRequest,
     CreatePromptRunRequest,
@@ -600,12 +601,13 @@ def create_app(context: ControllerContext) -> FastAPI:
     # --- code-tunnel (per-env proxy to the worker) -------------------------------------
 
     def _surface_tunnel_url(env_id: str, status: TunnelStatus) -> TunnelStatus:
-        # Rewrite the surfaced url to the https redirect link (D089) when the worker reports a raw
-        # vscode:// deep link; leave it null when there is no raw url. model_copy preserves
+        # Rewrite the surfaced url to the redirect link (D089) when the worker reports a raw
+        # vscode:// deep link; leave it null when there is no raw url, and make it null while
+        # KubeCoder has no address to put in a link. model_copy preserves
         # state/verification_uri/user_code/expires_at. The service stays RAW (no-loop, D4) — the
         # rewrite lives only here at the route layer.
         if status.url:
-            return status.model_copy(update={"url": context.config.tunnel_open_url(env_id)})
+            return status.model_copy(update={"url": context.own_address.tunnel_open_url(env_id)})
         return status
 
     @app.post(
@@ -628,7 +630,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.get("/environments/{env_id}/tunnel/open")
     async def tunnel_open(env_id: str) -> Response:
         # UNAUTHENTICATED (no auth dependency; the module docstring holds the open set): a
-        # tappable https link that 307-redirects to the worker's RAW vscode:// deep
+        # tappable link that 307-redirects to the worker's RAW vscode:// deep
         # link (D089). The live path stays RAW (no-loop, D4) — TunnelService.status returns the
         # vscode:// value, so the redirect target is the deep link, never this route. Every
         # non-redirect outcome collapses to a BARE 404 with no body so an unauthenticated caller
@@ -1220,6 +1222,17 @@ def create_app(context: ControllerContext) -> FastAPI:
             secrets=secrets,
             deployment_secrets=deployment_secrets,
             profiles=list(context.config.profiles),
+        )
+
+    # --- KubeCoder's own address ---------------------------------------------------------
+
+    @app.get("/address", response_model=ControllerAddress)
+    async def own_address() -> ControllerAddress:
+        # UNAUTHENTICATED (no auth dependency; the module docstring holds the open set): the
+        # `manual` container beside this one asks it and holds no credential. It gives away nothing:
+        # whoever can call this reaches KubeCoder already.
+        return ControllerAddress(
+            base_url=context.own_address.base_url, manual_url=context.own_address.manual_url
         )
 
     return app

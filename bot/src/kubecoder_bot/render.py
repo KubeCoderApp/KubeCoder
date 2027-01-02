@@ -321,14 +321,17 @@ def action_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
-def keyboard_carrier(manual_url: str) -> RenderedMessage:
+def keyboard_carrier(manual_url: str | None) -> RenderedMessage:
     """The welcome that installs the action bar, linking the manual at ``manual_url``: what
-    ``/start`` sends above Home and leaves in the chat. It never becomes the live message, since a
-    message sent with a reply keyboard cannot be edited (#301)."""
-    url = esc(manual_url)
+    ``/start`` sends above Home and leaves in the chat. Without an address its sentence on the
+    manual is left out. It never becomes the live message, since a message sent with a reply
+    keyboard cannot be edited (#301)."""
+    manual = ""
+    if manual_url is not None:
+        url = esc(manual_url)
+        manual = f' If you\'re new to KubeCoder, please see the manual (<a href="{url}">{url}</a>).'
     text = (
-        "I can help you create and manage your KubeCoder environments. If you're new to "
-        f'KubeCoder, please see the manual (<a href="{url}">{url}</a>).\n\n'
+        f"I can help you create and manage your KubeCoder environments.{manual}\n\n"
         "You can use the bar below to get around."
     )
     return RenderedMessage(text, reply_keyboard=action_keyboard())
@@ -914,13 +917,13 @@ def _tunnel_control(env: Environment) -> InlineKeyboardButton | None:
 
 def _sshd_control(env: Environment) -> InlineKeyboardButton | None:
     """The **Open** control on a running env's detail keyboard (slice 170) — a URL button on the
-    controller's https ``ssh/open`` link, which 307-redirects to that env's Remote-SSH deep link
+    controller's ``ssh/open`` link, which 307-redirects to that env's Remote-SSH deep link
     (D089, the tunnel button's shape). No callback and no start/stop: the transport is
     deployment-wide and always on.
 
     The gate is the surfaced ``capabilities.sshd.url`` alone — the controller projects it exactly
-    while the in-pod sshd is running and the env is reached at a host, so there is nothing to open
-    without it and no second state to read."""
+    while the in-pod sshd is running, the env is reached at a host and KubeCoder itself at an
+    address, so there is nothing to open without it and no second state to read."""
     url = env.capabilities.sshd.url
     if not url:
         return None

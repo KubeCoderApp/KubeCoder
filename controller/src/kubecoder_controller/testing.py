@@ -67,6 +67,7 @@ from .dead_weight import DeadWeightDetector
 from .k8s import K8sClient
 from .live import DISRUPTION_TARGET_CONDITION, LiveCache, WorkerStatusCache
 from .metadata import EnvOp, MetadataStore, new_metadata
+from .own_address import OwnAddress
 from .podcomposer import SecretCatalog, deployment_facility_images
 from .repos import RepoService
 from .shutdown import ShutdownMark
@@ -1055,15 +1056,25 @@ def make_store(
     metadata_store: MetadataStore,
     cache: LiveCache,
     worker_status_cache: WorkerStatusCache,
+    own_address: OwnAddress | None = None,
 ) -> EnvironmentStore:
     """Build an :class:`EnvironmentStore` + its :class:`DeadWeightDetector`, both wired at the
     metadata store's root (slice 058). The config is storage-aligned so the detector's
-    ``StorageManager`` stats the same tree the store projects, matching :func:`make_context`."""
+    ``StorageManager`` stats the same tree the store projects, matching :func:`make_context`.
+    Without an ``own_address``, KubeCoder's links to itself go by ``externalBaseUrl`` alone."""
     aligned = storage_aligned_config(config, metadata_store.root)
     detector = DeadWeightDetector(
         metadata_store, StorageManager(aligned), aligned.github.clone_host
     )
-    return EnvironmentStore(aligned, settings, metadata_store, cache, worker_status_cache, detector)
+    return EnvironmentStore(
+        aligned,
+        settings,
+        metadata_store,
+        cache,
+        worker_status_cache,
+        detector,
+        own_address or OwnAddress(aligned),
+    )
 
 
 def make_context(
@@ -1155,6 +1166,7 @@ def make_context(
     if settings.catalog_secret_name not in core.secrets:
         seed_secret_catalog(core, name=settings.catalog_secret_name)
     cache = LiveCache()
+    own_address = OwnAddress(config, settings.external_service)
     worker_status_cache = WorkerStatusCache()
     # 187 — the minted-credential store on the share, wired exactly as the production root
     # (context.py): a test that mints or revokes drives the real store over its tmp share.
@@ -1164,7 +1176,9 @@ def make_context(
     pending_enrollments = enrollments or PendingEnrollments()
     storage = StorageManager(config)
     detector = DeadWeightDetector(metadata_store, storage, config.github.clone_host)
-    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache, detector)
+    store = EnvironmentStore(
+        config, settings, metadata_store, cache, worker_status_cache, detector, own_address
+    )
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)
 
@@ -1209,6 +1223,7 @@ def make_context(
         settings.deployment_id,
         settings.fleet_adapter,
         settings.node_name,
+        own_address,
     )
     git_client = git or RecordingGit()
     # 105 — tunnel reservation reclaim over a RECORDING sidecar stub (no network), wired exactly as
@@ -1351,6 +1366,7 @@ def make_context(
         on_change=on_change,
         on_synced=reconciler.baseline,
         known_env_ids=metadata_store.list_env_ids,
+        own_address=own_address,
         **watch_kwargs,
     )
 
@@ -1416,6 +1432,7 @@ def make_context(
         client_credentials=client_credentials,
         enrollments=pending_enrollments,
         cache=cache,
+        own_address=own_address,
         worker_status_cache=worker_status_cache,
         store=store,
         env_state_hub=env_state_hub,

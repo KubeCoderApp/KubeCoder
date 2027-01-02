@@ -14,7 +14,8 @@ Two layers (controller/docs/config/config-model.md):
   :func:`_load_client_registry`), the controller's read-only GitHub token (R5), the catalog
   Secret name, the step-ca provisioner password the controller signs env SSH host keys
   with, the node the controller (and every env pod) runs on
-  (downward API ``spec.nodeName``), and this controller's own deployment identity
+  (downward API ``spec.nodeName``), the Service that publishes KubeCoder outside the cluster
+  (:data:`EXTERNAL_SERVICE_ENV`), and this controller's own deployment identity
   (downward API ``metadata.annotations['deployment']`` → ``KUBECODER_DEPLOYMENT_ID``; see
   :func:`_resolve_deployment_id`).
 
@@ -96,6 +97,11 @@ STEP_CA_PROVISIONER_PASSWORD_ENV = "KUBECODER_STEP_CA_PROVISIONER_PASSWORD"
 # image. A configured ``sshd.stepCa`` requires it to name a readable file;
 # :func:`assert_sshd_config` refuses startup otherwise.
 STEP_CA_ROOT_ENV = "KUBECODER_STEP_CA_ROOT"
+
+# The NAME of the Service that publishes KubeCoder outside the cluster, whose address KubeCoder's
+# links to itself take where ``externalBaseUrl`` is empty. From the chart, which makes that Service,
+# so it is no config key: no installer has anything to say about it.
+EXTERNAL_SERVICE_ENV = "KUBECODER_EXTERNAL_SERVICE"
 
 # The `fleetAdmin` capability's DEPLOYMENT half (slice 213): the in-cluster endpoint of KubeCoder's
 # own north MCP adapter, and the NAME of the Secret holding the static bearer that adapter's north
@@ -774,18 +780,17 @@ class ControllerConfig(ConfigModel):
 
     default_profile: str
     # The external origin the operator's browser reaches the controller at (authoring key
-    # externalBaseUrl), e.g. https://kubecoder.example.com. The surfaced tunnel `url` is an https
-    # link under this origin that 307-redirects to the worker's raw vscode:// deep link (D089). The
-    # chart delivers it at deploy (coupled config+chart, D085 shape); REQUIRED, no default, so a
-    # missing key refuses startup rather than minting a broken link.
-    external_base_url: str
+    # externalBaseUrl), e.g. https://kubecoder.example.com. Every link KubeCoder gives out to itself
+    # is under it. Empty ⇒ the address that the load balancer gave KubeCoder's own Service, over
+    # plain HTTP (``own_address.py``).
+    external_base_url: str = ""
     # The in-cluster origin the env pod's in-pod clients — the worker's ``kc`` CLI, the VS Code
     # extension — reach surface ① at (authoring key internalBaseUrl), e.g.
     # http://kubecoder-controller.<ns>.svc.cluster.local:<port>. Delivered into each env pod as the
     # plain ``KUBECODER_CONTROLLER_URL`` env var so a self-action token can call the controller for
     # its own env (slice 039, D102). The chart renders it at deploy (coupled config+chart);
-    # REQUIRED, no default, and validated like external_base_url so a missing or host-less value
-    # refuses startup rather than handing the pod a broken base URL.
+    # REQUIRED, no default, and validated like external_base_url where that is set, so a missing or
+    # host-less value refuses startup rather than handing the pod a broken base URL.
     internal_base_url: str
     # The opaque Headlamp container-logs deep-link template the short ``GET /logs/{envId}`` redirect
     # resolves (authoring key headlampLogsUrl), carrying a literal ``{env_id}`` token the controller
@@ -931,10 +936,12 @@ class ControllerConfig(ConfigModel):
     @field_validator("external_base_url")
     @classmethod
     def _validate_external_base_url(cls, value: str) -> str:
+        if not value:
+            return value
         # Permissive on purpose (D5/D089): accept http or https, allow a port and a path, but
-        # refuse an empty/scheme-less/host-less value so a malformed chart value (e.g.
+        # refuse a scheme-less/host-less value so a malformed chart value (e.g.
         # "kubecoder.example.com") refuses startup rather than silently minting a broken,
-        # non-tappable link. Do NOT mutate the value here — tunnel_open_url already rstrips at use.
+        # non-tappable link. Do NOT mutate the value here — OwnAddress already rstrips at use.
         candidate = value.strip()
         for scheme in ("http://", "https://"):
             if candidate.startswith(scheme):
@@ -985,45 +992,6 @@ class ControllerConfig(ConfigModel):
                 return entry
         return None
 
-    def tunnel_open_url(self, env_id: str) -> str:
-        """The single source-of-truth https link the controller surfaces for the tunnel (D089):
-        ``<external_base_url>/environments/<env_id>/tunnel/open``. Trailing-slash-safe — the
-        ``rstrip("/")`` guarantees no ``//`` before ``/environments/``. A pure string method (no
-        imports) so both rewrite sites (``app.py`` route layer + ``store.py`` projection) reuse it
-        without an import cycle. The link 307-redirects to the worker's raw vscode:// deep link."""
-        base = self.external_base_url.rstrip("/")
-        return f"{base}/environments/{env_id}/tunnel/open"
-
-    def ssh_open_url(self, env_id: str) -> str:
-        """The https link the controller surfaces for the SSH transport (D089's shape, a second
-        route beside the tunnel's): ``<external_base_url>/environments/<env_id>/ssh/open``. It
-        307-redirects to the raw ``vscode://vscode-remote/ssh-remote+ubuntu@…`` deep link, so the
-        raw value never reaches a consumer. Trailing-slash-safe and import-free like
-        :meth:`tunnel_open_url`."""
-        base = self.external_base_url.rstrip("/")
-        return f"{base}/environments/{env_id}/ssh/open"
-
-    def logs_redirect_url(self, env_id: str) -> str | None:
-        """The **source** link the controller surfaces on the env snapshot for the env's container
-        logs: ``<external_base_url>/logs/<env_id>``, or ``None`` when no ``headlampLogsUrl``
-        template is configured (D171).
-
-        Pairs with :meth:`headlamp_logs_link`, and the names say which end is which: this is the
-        SOURCE — our own route, derived and handed to consumers, so no consumer configures or
-        assembles it — while ``headlamp_logs_link`` is the TARGET that route resolves to (the
-        operator's Headlamp). The None rule is the same on both ends *on purpose*: unconfigured ⇒
-        ``GET /logs/{envId}`` 404s, so the snapshot must not advertise a link that would 404.
-        Keeping the "is this redirect usable" test in one place is why the rule lives here rather
-        than at the projection seam.
-
-        Trailing-slash-safe like ``tunnel_open_url`` — the ``rstrip("/")`` guarantees no ``//``
-        before ``/logs/``. A pure string method (no imports) so the projection reuses it without an
-        import cycle."""
-        if self.headlamp_logs_url is None:
-            return None
-        base = self.external_base_url.rstrip("/")
-        return f"{base}/logs/{env_id}"
-
     def headlamp_logs_link(self, env_id: str) -> str | None:
         """The **target** the ``GET /logs/{envId}`` redirect resolves to — the operator's real
         Headlamp container-logs link for ``env_id`` — or ``None`` when no template is configured,
@@ -1033,20 +1001,10 @@ class ControllerConfig(ConfigModel):
         operator-owned, so a value carrying no ``{env_id}`` token yields itself and is redirected to
         verbatim. This value is deliberately server-side-only — it is never surfaced on the env
         snapshot, so the unbounded deep link never reaches a consumer's rendered message. The link
-        consumers see is :meth:`logs_redirect_url`."""
+        consumers see is ``OwnAddress.logs_redirect_url``."""
         if self.headlamp_logs_url is None:
             return None
         return self.headlamp_logs_url.replace("{env_id}", env_id)
-
-    @property
-    def manual_url(self) -> str:
-        """The operator manual's public address: ``<external_base_url>/help/``. Derived, never a
-        key of its own — the manual is served by the controller pod's own ``manual`` sidecar under
-        that path, so any deployment's manual lives at this address by construction. Stamped onto
-        every env pod as ``KUBECODER_MANUAL_URL`` and rendered by the bot's Deployment from the
-        same ``externalBaseUrl``. Trailing-slash-safe like :meth:`tunnel_open_url`."""
-        base = self.external_base_url.rstrip("/")
-        return f"{base}/help/"
 
 
 def container_memory_limit(container: Mapping[str, Any]) -> str | None:
@@ -1477,6 +1435,10 @@ class Settings:
     # and carrying the warning that names the deployment as the missing half (D199), which is why
     # this resolves to None rather than refusing startup.
     fleet_adapter: FleetAdapter | None = None
+    # The Service whose address KubeCoder's links to itself take where ``externalBaseUrl`` is empty
+    # (:data:`EXTERNAL_SERVICE_ENV`). None ⇒ with no ``externalBaseUrl`` either, KubeCoder gives out
+    # no link to itself.
+    external_service: str | None = None
 
 
 def _load_client_registry(environ: Mapping[str, str]) -> ClientRegistry:
@@ -1591,4 +1553,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         # (`assert_sshd_config`), which is what makes an emptied variable a deploy-time failure.
         step_ca_root=environ.get(STEP_CA_ROOT_ENV, "").strip() or None,
         fleet_adapter=_resolve_fleet_adapter(environ),
+        # Blank names no Service, as unset does.
+        external_service=environ.get(EXTERNAL_SERVICE_ENV, "").strip() or None,
     )

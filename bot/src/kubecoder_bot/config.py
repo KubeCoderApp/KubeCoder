@@ -15,9 +15,9 @@ needs is operational and secret-backed:
   operator's attention goes. Empty refuses startup: an alert with nowhere to go is lost. One id may
   sit in both lists: a private chat there holds both roles, a group the alerts role only.
 - ``KUBECODER_TELEGRAM_API_BASE`` — Telegram Bot API base (override for tests).
-- ``KUBECODER_MANUAL_URL`` — the operator manual's public address, which the chart renders from the
-  controller's ``externalBaseUrl``; the ``/start`` welcome links it. Unset or blank refuses startup:
-  the welcome has no wording without the link.
+- ``KUBECODER_MANUAL_URL`` — the operator manual's public address, where the chart renders one from
+  the controller's ``externalBaseUrl``; the ``/start`` welcome links it. Unset or blank ⇒ the
+  welcome asks the controller for it each time.
 
 Both chat-id lists parse strictly: an entry that is not an integer refuses startup and is named,
 since a list that skipped it would read as shorter — or empty — than the one configured. Group ids
@@ -42,7 +42,8 @@ class Settings:
     bot_token: str | None  # Telegram bot token
     controller_url: str  # surface ① base URL
     client_token: str | None  # surface ① bearer
-    manual_url: str  # the operator manual's public address
+    # The operator manual's public address. None ⇒ the controller says it.
+    manual_url: str | None = None
     allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)  # the UI chats
     alert_chat_ids: frozenset[int] = field(default_factory=frozenset)  # the alerts chats
     telegram_api_base: str = DEFAULT_TELEGRAM_API_BASE
@@ -68,22 +69,19 @@ def _parse_chat_ids(name: str, value: str | None) -> frozenset[int]:
 
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
-    """Read the settings, raising :class:`SettingsError` for a chat-id entry that is not an integer,
-    for an empty alerts list and for an unset or blank manual address."""
+    """Read the settings, raising :class:`SettingsError` for a chat-id entry that is not an integer
+    and for an empty alerts list."""
     environ = os.environ if environ is None else environ
     alert_chat_ids = _parse_chat_ids(
         "KUBECODER_ALERT_CHAT_IDS", environ.get("KUBECODER_ALERT_CHAT_IDS")
     )
     if not alert_chat_ids:
         raise SettingsError("KUBECODER_ALERT_CHAT_IDS is empty: alerts would reach no chat")
-    manual_url = (environ.get("KUBECODER_MANUAL_URL") or "").strip()
-    if not manual_url:
-        raise SettingsError("KUBECODER_MANUAL_URL is empty: the /start welcome links the manual")
     return Settings(
         bot_token=environ.get("KUBECODER_BOT_TOKEN"),
         controller_url=environ.get("KUBECODER_CONTROLLER_URL", "http://kubecoder-controller:8080"),
         client_token=environ.get("KUBECODER_CLIENT_TOKEN"),
-        manual_url=manual_url,
+        manual_url=(environ.get("KUBECODER_MANUAL_URL") or "").strip() or None,
         allowed_chat_ids=_parse_chat_ids(
             "KUBECODER_ALLOWED_CHAT_IDS", environ.get("KUBECODER_ALLOWED_CHAT_IDS")
         ),

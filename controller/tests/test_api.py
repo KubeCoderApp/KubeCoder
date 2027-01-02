@@ -11,6 +11,7 @@ import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -3116,6 +3117,63 @@ def test_tunnel_open_location_is_raw_while_surfaced_url_is_https(
     assert redirect.headers["location"] != surfaced.json()["url"]
 
 
+# --- KubeCoder's own address ------------------------------------------------------------
+
+
+def _own_service(address: str) -> dict[str, Any]:
+    """KubeCoder's own Service as the chart makes it: none of the labels an env's objects carry."""
+    return {
+        "metadata": {"name": "kubecoder-external"},
+        "status": {"load_balancer": {"ingress": [{"ip": address}]}},
+    }
+
+
+def test_address_is_open_and_says_what_kubecoder_is_reached_at_now(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Both fields are present and null while there is no address, and follow the Service after.
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "externalBaseUrl": ""})
+    settings = replace(settings, external_service="kubecoder-external")
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    client = TestClient(create_app(context))
+
+    resp = client.get("/address")
+    assert resp.status_code == 200
+    assert resp.json() == {"baseUrl": None, "manualUrl": None}
+
+    context.watch.on_event("own-service", {"type": "ADDED", "object": _own_service("192.0.2.10")})
+    assert client.get("/address", headers={"Authorization": "Bearer nobody"}).json() == {
+        "baseUrl": "http://192.0.2.10",
+        "manualUrl": "http://192.0.2.10/help/",
+    }
+
+
+def test_address_is_the_configured_one_where_the_deployment_sets_it(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "externalBaseUrl": "https://kc.example.com/"}
+    )
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    assert TestClient(create_app(context)).get("/address").json() == {
+        "baseUrl": "https://kc.example.com",
+        "manualUrl": "https://kc.example.com/help/",
+    }
+
+
+def test_the_tunnel_routes_surface_no_url_while_kubecoder_has_no_address(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An active tunnel whose link would lead nowhere: the state stands, the url is null, and the raw
+    # deep link is not what takes its place. The redirect itself answers as ever.
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "externalBaseUrl": ""})
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(_active_status())
+    body = client.get(f"/environments/{ENV_ID}/tunnel", headers=AUTH).json()
+    assert (body["state"], body["url"]) == ("active", None)
+    assert client.get(f"/environments/{ENV_ID}/tunnel/open").status_code == 307
+
+
 # --- slice 170: ssh/open, the second unauthenticated deep-link redirect (D089) ----------
 
 RAW_SSH_URL = (
@@ -3325,13 +3383,13 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
             if client.request(method, probe_path).status_code != 401:
                 declared_open.add(f"{method} {route.path}")
 
-    # The eight surface ① declares. Anything else reaching this set is a route that forgot its
+    # The nine surface ① declares. Anything else reaching this set is a route that forgot its
     # guard; anything leaving it is a redirect (or /catalog, or an enrollment route) that has been
-    # wrapped in one — which would break the operator's Telegram links, the in-pod catalog read or
-    # the enrollment bootstrap, since none of them carries a bearer. The enrollment pair is open by
-    # ruling (187/R4): a machine holding no credential has none to present, and neither route mints
-    # — the approve/deny pair that does is guarded, and is asserted absent from this set by being
-    # absent from it.
+    # wrapped in one — which would break the operator's Telegram links, the in-pod catalog read, the
+    # manual's own address or the enrollment bootstrap, since none of them carries a bearer. The
+    # enrollment pair is open by ruling (187/R4): a machine holding no credential has none to
+    # present, and neither route mints — the approve/deny pair that does is guarded, and is asserted
+    # absent from this set by being absent from it.
     assert declared_open == {
         "GET /healthz",
         "GET /readyz",
@@ -3339,6 +3397,7 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
         "GET /environments/{env_id}/ssh/open",
         "GET /logs/{env_id}",
         "GET /catalog",
+        "GET /address",
         "POST /clients/enrollments",
         "GET /clients/enrollments/{request_id}",
     }

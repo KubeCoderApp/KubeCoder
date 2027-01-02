@@ -421,6 +421,18 @@ class CatalogView(CamelModel):
     profiles: list[str] = Field(default_factory=list)
 
 
+class ControllerAddress(CamelModel):
+    """`GET /address` response — what KubeCoder itself is reached at from outside the cluster.
+
+    Both are null while it has no address yet, and only then: a deployment that sets no
+    `externalBaseUrl`, whose own Service the load balancer gave no IPv4 address."""
+
+    # The origin, without a trailing slash: `http://192.0.2.10`, `https://kubecoder.example.com`.
+    base_url: str | None
+    # The operator manual's address under it.
+    manual_url: str | None
+
+
 def _iso_datetime(value: object) -> object:
     """Parse an ISO 8601 string ahead of the aware-datetime check, so a unix timestamp — which
     pydantic's own datetime parsing would take, number or numeric string — is refused rather than

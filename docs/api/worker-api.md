@@ -207,7 +207,7 @@ block; the check runs before the operation. `/status`'s `sshd` block is always p
 `opens` is what a Remote-SSH window opens — the env's launch folder on disk, or the one
 `.code-workspace` file at its top level, by the same rule as the tunnel deep link's — present
 **iff** `state` is `running`. It is the half of the deep link that takes a look inside the pod: the
-controller builds the link from it, on the host the env is reached at, and surfaces its own https
+controller builds the link from it, on the host the env is reached at, and surfaces its own
 `ssh/open` redirect (D089). `certificateNotAfter` is the delivered host certificate's expiry, `null` while none is in
 play: `awaiting-identity` is the state before the controller's first push, and a bare host key with
 no certificate is a `running` sshd, not a failure.
@@ -1055,12 +1055,12 @@ env.json `kubeconfigs` entries above are what the worker lists in CLAUDE.md.
   `/run/kubecoder/env-name`. **Omitted entirely when no name is set** (never an empty string) — its
   absence is what makes the worker leave the runtime file absent. Live changes arrive via the
   surface-③ `POST /env-name` route above, not by re-reading this var.
-- `KUBECODER_MANUAL_URL` — the operator manual's public address, `<externalBaseUrl>/help/`, derived
-  by the controller from its own required config (no key of its own) and stamped on the **dev
-  container** of every env pod. The worker renders its `kc` help footer and the per-env `CLAUDE.md`
-  preamble's manual pointer from it, and **omits either entirely when the variable is absent** —
-  which is a tool sidecar, whose platform env block excludes it deliberately, or a pod composed by
-  an older controller.
+- `KUBECODER_MANUAL_URL` — the operator manual's public address, `/help/` under
+  [KubeCoder's own address](controller-api.md#kubecoders-own-address) as it stands when the pod is
+  composed (no key of its own), on the **dev container** of every env pod. The worker renders its
+  `kc` help footer and the per-env `CLAUDE.md` preamble's manual pointer from it, and **omits either
+  entirely when the variable is absent** — which is a tool sidecar, whose platform env block excludes
+  it deliberately, or a pod composed while KubeCoder had no address.
 - **`HOME` (`/home/<user>`) *is* the single shared ZFS home** mounted into every env pod
   (D061) — `~/.claude` (the one shared claude.ai credential + transcripts) and `~/.claude.json`
   (incl. the operator's MCP config) live there, durable across pods, with no per-env mount and no

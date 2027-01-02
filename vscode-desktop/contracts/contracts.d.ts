@@ -559,9 +559,9 @@ export type SetupStepStatus = "running" | "succeeded" | "failed" | "skipped";
  * identical on every environment in a snapshot and says the sshd is *composed*, not that it is
  * up. ``state`` and ``url`` are worker-derived and gated on worker-status-cache presence exactly
  * like :class:`CodeTunnelCapability`'s: an env the controller holds no status for reads
- * ``disabled``. ``url`` is the controller's own https ``ssh/open`` redirect, present iff
- * ``state`` is ``running`` and the env has an `Endpoints.host` — never the raw ``vscode://`` deep
- * link that route targets (D089).
+ * ``disabled``. ``url`` is the controller's own ``ssh/open`` redirect, present iff ``state`` is
+ * ``running``, the env has an `Endpoints.host` and KubeCoder has an address of its own — never the
+ * raw ``vscode://`` deep link that route targets (D089).
  */
 export interface SshdCapability {
   enabled: boolean;

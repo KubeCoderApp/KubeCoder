@@ -208,6 +208,18 @@ def test_the_keyboard_carrier_is_the_signed_off_welcome_linking_the_manual() -> 
     )
 
 
+def test_the_keyboard_carrier_without_an_address_leaves_out_its_sentence_on_the_manual() -> None:
+    # All else of the signed-off copy stays word for word, the bar with it.
+    msg = render.keyboard_carrier(None)
+    assert msg.text == (
+        "I can help you create and manage your KubeCoder environments.\n\n"
+        "You can use the bar below to get around."
+    )
+    assert (
+        msg.reply_keyboard == render.keyboard_carrier("https://kc.example.com/help/").reply_keyboard
+    )
+
+
 def test_the_keyboard_carrier_escapes_its_link() -> None:  # 242 V03
     msg = render.keyboard_carrier('https://kc.example/help/?a=1&b="2"')
     assert '<a href="https://kc.example/help/?a=1&amp;b=&quot;2&quot;">' in msg.text

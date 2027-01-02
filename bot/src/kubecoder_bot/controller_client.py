@@ -21,6 +21,7 @@ import httpx
 from kubecoder_contracts import (
     CapacityView,
     ClientItem,
+    ControllerAddress,
     CreateEnvironmentRequest,
     Environment,
     EnvironmentListResponse,
@@ -336,6 +337,14 @@ class ControllerClient:
         dispatcher renders as the refusal."""
         resp = await self._request("POST", f"/timers/{timer_id}/run")
         return Timer.model_validate(resp.json())
+
+    # --- KubeCoder's own address ---------------------------------------------------------
+
+    async def address(self) -> ControllerAddress:
+        """What KubeCoder itself is reached at, the manual's address with it — each null while it
+        has none."""
+        resp = await self._request("GET", "/address")
+        return ControllerAddress.model_validate(resp.json())
 
     # --- capacity ----------------------------------------------------------------------
 

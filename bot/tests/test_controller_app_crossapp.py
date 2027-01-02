@@ -38,9 +38,11 @@ from kubecoder_contracts import (
     TunnelState,
     TunnelStatus,
 )
+from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp
 from kubecoder_controller.testing import (
+    SAMPLE_CONFIG,
     SAMPLE_MANIFEST,
     build_controller_app,
     git_checkout,
@@ -425,6 +427,16 @@ def test_search_repos_round_trip(tmp_path: Path) -> None:
     items = _drive(built, lambda c: c.search_repos("designassistant"))
     assert [i.repo for i in items] == [REPO]
     assert items[0].distance == 0
+
+
+def test_address_round_trip(tmp_path: Path) -> None:
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "externalBaseUrl": "https://kc.example.com"}
+    )
+    built = build_controller_app(root=tmp_path, config=config)
+    address = _drive(built, lambda c: c.address())
+    assert address.base_url == "https://kc.example.com"
+    assert address.manual_url == "https://kc.example.com/help/"
 
 
 def test_capacity_round_trip(tmp_path: Path) -> None:

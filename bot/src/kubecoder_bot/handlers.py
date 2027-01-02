@@ -488,9 +488,23 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     another beside the earlier ones: nothing records or deletes it, and it is the one send that
     carries the bar."""
     chat_id = update.effective_chat.id
-    carrier = render.keyboard_carrier(context.bot_data[_SETTINGS].manual_url)
+    carrier = render.keyboard_carrier(await _manual_url(context))
     await send_or_edit(context.bot, chat_id, carrier, disable_notification=True)
     await _show(context, chat_id, None, HOME, render.home())
+
+
+async def _manual_url(context: ContextTypes.DEFAULT_TYPE) -> str | None:
+    """The manual's address: the deployment's own where it sets one, else the controller's answer of
+    this moment. ``None`` while KubeCoder has no address, and when the controller doesn't answer —
+    the welcome goes out either way."""
+    configured = context.bot_data[_SETTINGS].manual_url
+    if configured is not None:
+        return configured
+    try:
+        return (await _controller(context).address()).manual_url
+    except ControllerError as exc:
+        logger.warning("the controller did not say where the manual is: %s", exc)
+        return None
 
 
 @with_typing

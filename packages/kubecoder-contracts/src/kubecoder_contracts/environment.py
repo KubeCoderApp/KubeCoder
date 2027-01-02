@@ -179,7 +179,7 @@ class CodeTunnelCapability(CamelModel):
     enabled: bool
     auto_start: bool = False
     state: TunnelState = TunnelState.inactive  # inactive | starting | login_required | active
-    # an https link that 307-redirects (through the controller) to the vscode://
+    # a link that 307-redirects (through the controller) to the vscode://
     # deep link, so it is tappable in clients like Telegram (D089)
     url: str | None = None
 
@@ -280,9 +280,9 @@ class SshdCapability(CamelModel):
     identical on every environment in a snapshot and says the sshd is *composed*, not that it is
     up. ``state`` and ``url`` are worker-derived and gated on worker-status-cache presence exactly
     like :class:`CodeTunnelCapability`'s: an env the controller holds no status for reads
-    ``disabled``. ``url`` is the controller's own https ``ssh/open`` redirect, present iff
-    ``state`` is ``running`` and the env has an `Endpoints.host` — never the raw ``vscode://`` deep
-    link that route targets (D089).
+    ``disabled``. ``url`` is the controller's own ``ssh/open`` redirect, present iff ``state`` is
+    ``running``, the env has an `Endpoints.host` and KubeCoder has an address of its own — never the
+    raw ``vscode://`` deep link that route targets (D089).
     """
 
     enabled: bool
@@ -444,14 +444,15 @@ class Environment(CamelModel):
     services: list[ServiceStatus] = Field(default_factory=list)
     ports: list[Port] = Field(default_factory=list)
     endpoints: Endpoints
-    # The controller's own short ``<externalBaseUrl>/logs/<env_id>`` link, which 307-redirects to
-    # the operator's real Headlamp container-logs deep link (D171). It is DERIVED here, never
-    # configured on a consumer: the controller mints it from config it already requires plus a
-    # route it owns, so nothing an operator sets can make a consumer's link and the route disagree.
-    # Null exactly when ``controllerConfig.headlampLogsUrl`` is unset — i.e. when that redirect
-    # would 404 — so a consumer renders the link iff it is present. It is always OUR route, never
-    # the Headlamp URL itself: the long target stays server-side behind the redirect, which is the
-    # whole point of D171. Not gated on env status: logs matter most for an unhealthy env.
+    # The controller's own short ``/logs/<env_id>`` link, which 307-redirects to the operator's real
+    # Headlamp container-logs deep link (D171). It is DERIVED here, never configured on a consumer:
+    # the controller mints it from its own address plus a route it owns, so nothing an operator sets
+    # can make a consumer's link and the route disagree. Null exactly when
+    # ``controllerConfig.headlampLogsUrl`` is unset — i.e. when that redirect would 404 — or
+    # KubeCoder has no address of its own, so a consumer renders the link iff it is present. It is
+    # always OUR route, never the Headlamp URL itself: the long target stays server-side behind the
+    # redirect, which is the whole point of D171. Not gated on env status: logs matter most for an
+    # unhealthy env.
     logs_url: str | None = None
 
     memory_limit: str  # k8s quantity, from the main-container YAML (D030)

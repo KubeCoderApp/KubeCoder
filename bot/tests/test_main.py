@@ -36,36 +36,19 @@ def test_the_graceful_shutdown_is_bounded(
     assert 0 < bot_main.GRACEFUL_SHUTDOWN_TIMEOUT < 30
 
 
-@pytest.mark.parametrize(
-    ("environ", "reason"),
-    [
-        (
-            {"KUBECODER_MANUAL_URL": "https://kc.example/help/"},
-            "KUBECODER_ALERT_CHAT_IDS is empty: alerts would reach no chat",
-        ),
-        (
-            {"KUBECODER_ALERT_CHAT_IDS": "-5151"},
-            "KUBECODER_MANUAL_URL is empty: the /start welcome links the manual",
-        ),
-    ],
-)
 def test_a_settings_error_refuses_startup_and_says_why(
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-    environ: dict[str, str],
-    reason: str,
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
-    # An empty alerts list or a missing manual link is no deploy to serve: the process exits
-    # naming the variable, before anything is served.
+    # An empty alerts list is no deploy to serve: the process exits naming the variable, before
+    # anything is served.
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: pytest.fail("served"))
-    for name in ("KUBECODER_ALERT_CHAT_IDS", "KUBECODER_MANUAL_URL"):
-        monkeypatch.delenv(name, raising=False)
-    for name, value in environ.items():
-        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("KUBECODER_ALERT_CHAT_IDS", raising=False)
     httpx_logger = logging.getLogger("httpx")
     request.addfinalizer(functools.partial(httpx_logger.setLevel, httpx_logger.level))
 
     with pytest.raises(SystemExit) as exited:
         bot_main.main()
 
-    assert exited.value.code == f"refusing to start: {reason}"
+    assert exited.value.code == (
+        "refusing to start: KUBECODER_ALERT_CHAT_IDS is empty: alerts would reach no chat"
+    )

@@ -56,6 +56,7 @@ from kubecoder_contracts import (
     ClientItem,
     ClientSource,
     CodeTunnelCapability,
+    ControllerAddress,
     DeclaredRepo,
     EditorCapability,
     EditorCapabilityState,
@@ -1145,6 +1146,9 @@ class FakeController:
         # resolves, and a test seeds this to model a request answered elsewhere or expired (187).
         self.resolved_enrollments: set[str] = set()
         self.capacity_view: Any = None
+        # What KubeCoder itself is reached at. The bot asks only where its settings hold no manual
+        # address; None is a KubeCoder that has none yet.
+        self.base_url: str | None = None
         self.delete_returns: Environment | None = None
         # The env cleanup_repo returns (the updated snapshot: the cleaned copies no longer
         # reported, so no dead-weight issue and no cleanup pending).
@@ -1328,6 +1332,13 @@ class FakeController:
         if "run_timer" in self.raise_on:
             raise self.raise_on["run_timer"]
         return make_timer(timer_id, running=timer_running())
+
+    async def address(self) -> ControllerAddress:
+        self._guard("address")
+        return ControllerAddress(
+            base_url=self.base_url,
+            manual_url=None if self.base_url is None else f"{self.base_url}/help/",
+        )
 
     async def capacity(self) -> Any:
         self._guard("capacity")

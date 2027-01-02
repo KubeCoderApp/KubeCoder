@@ -5,6 +5,10 @@ feeding normalised snapshots into the :class:`~kubecoder_controller.live.LiveCac
 initial synchronous resync warms both caches before ``/readyz`` flips ready; thereafter the
 streams keep them current. A dropped/expired stream (410 Gone, network blip) is retried with
 a fresh list of **its own kind**, so each cache self-heals without disturbing the other.
+
+Where KubeCoder's links to itself go by the address of its own Service, a third thread watches that
+one Service, by its name: the chart makes it, and it carries none of the labels the other two go by.
+It feeds :class:`~kubecoder_controller.own_address.OwnAddress`.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from typing import Any
 from .constants import LABEL_ENV_ID, LABEL_FRONT_SERVICE, MANAGED_SELECTOR
 from .k8s import K8sClient
 from .live import LiveCache, LivePod, LiveService, live_pod_from_obj, live_service_from_obj
+from .own_address import OwnAddress
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +42,9 @@ CRASH_EXIT_CODE = 99
 # How often the watchdog re-checks freshness.
 WATCHDOG_TICK_SECONDS = 5.0
 
-_WATCH_KINDS = ("pods", "services")
+_ENV_KINDS = ("pods", "services")
+# KubeCoder's own Service, a kind of its own beside the two that hold the envs' objects.
+_OWN_SERVICE = "own-service"
 
 
 def _default_watch_factory() -> Any:
@@ -72,6 +79,7 @@ class WatchLoop:
         on_synced: Callable[[], None] | None = None,
         known_env_ids: Callable[[], Iterable[str]] | None = None,
         *,
+        own_address: OwnAddress | None = None,
         watch_factory: Callable[[], Any] = _default_watch_factory,
         clock: Callable[[], float] = time.monotonic,
         exit_fn: Callable[[int], None] = os._exit,
@@ -87,6 +95,11 @@ class WatchLoop:
         # form the reconnect replay set. Both composition roots wire it; a loop built without one
         # replays the caches alone.
         self._known_env_ids = known_env_ids
+        # KubeCoder's own address, fed from the Service it names. One that names none is not
+        # watched: the deployment sets ``externalBaseUrl``, or its chart names no Service.
+        self._own_address = own_address
+        watches_own = own_address is not None and own_address.service_name is not None
+        self._kinds = (*_ENV_KINDS, _OWN_SERVICE) if watches_own else _ENV_KINDS
         # Test seam (slice 007): injectable Watch factory / clock / process-exit, defaulted to
         # production values so the call sites stay unchanged.
         self._watch_factory = watch_factory
@@ -104,10 +117,10 @@ class WatchLoop:
     # --- lifecycle ---------------------------------------------------------------------
 
     def resync(self) -> None:
-        """List both kinds once and replace both caches wholesale — the initial warm-up, which
-        must fill both before ``/readyz`` flips ready and before either thread starts. A
+        """List every kind once and replace both caches wholesale — the initial warm-up, which
+        must fill both before ``/readyz`` flips ready and before any thread starts. A
         *reconnect* relists one kind only (:meth:`_resync_kind`)."""
-        for kind in _WATCH_KINDS:
+        for kind in self._kinds:
             self._resync_kind(kind)
 
     def _resync_kind(self, kind: str) -> None:
@@ -117,6 +130,9 @@ class WatchLoop:
         overwrite, so a pods reconnect that also replaced the services cache would roll it back
         to the moment of that list — discarding whatever the services stream has already applied
         past it — and vice versa. Each stream owns its own cache."""
+        if kind == _OWN_SERVICE:
+            self._observe_own(self._client.get_service(self._own_address.service_name))
+            return
         if kind == "pods":
             pods: dict[str, LivePod] = {}
             for pod in self._client.list_pods():
@@ -136,21 +152,24 @@ class WatchLoop:
                 services[env_id] = live_service_from_obj(svc)
         self._cache.replace_services(services)
 
+    def _observe_own(self, service: Any | None) -> bool:
+        """Hand KubeCoder's own Service on, ``None`` being one that isn't there. Returns whether its
+        address changed."""
+        return self._own_address.observe(live_service_from_obj(service).ipv4)
+
     def start(self) -> None:
         """Warm the cache synchronously, then start the per-resource watch threads."""
         self.resync()
-        # Seed last-activity for BOTH kinds *before* any thread starts, so a just-warmed
+        # Seed last-activity for EVERY kind *before* any thread starts, so a just-warmed
         # thread reads fresh and the watchdog has no warm-up false positive in the first
-        # window (one resync warms both caches; both per-kind clocks must be set explicitly).
+        # window (one resync warms them all; each per-kind clock must be set explicitly).
         self._mark_all_fresh()
         if self._on_synced is not None:
             self._on_synced()
         self._synced.set()
         self._threads = [
-            threading.Thread(target=self._run, args=("pods",), name="watch-pods", daemon=True),
-            threading.Thread(
-                target=self._run, args=("services",), name="watch-services", daemon=True
-            ),
+            threading.Thread(target=self._run, args=(kind,), name=f"watch-{kind}", daemon=True)
+            for kind in self._kinds
         ]
         for thread in self._threads:
             thread.start()
@@ -175,7 +194,7 @@ class WatchLoop:
     def _mark_all_fresh(self) -> None:
         now = self._clock()
         with self._activity_lock:
-            for kind in _WATCH_KINDS:
+            for kind in self._kinds:
                 self._last_activity[kind] = now
 
     def _is_fresh(self, kind: str, now: float) -> bool:
@@ -184,7 +203,7 @@ class WatchLoop:
         return last is not None and (now - last) <= STALENESS_DEADLINE_SECONDS
 
     def _kind_for_thread(self, thread: threading.Thread) -> str:
-        return "pods" if thread.name == "watch-pods" else "services"
+        return thread.name.removeprefix("watch-")
 
     def is_alive(self) -> bool:
         """Ready iff the initial sync completed and every watch thread is both running *and*
@@ -204,6 +223,12 @@ class WatchLoop:
         # signal we want is "the stream is delivering", not "a managed object changed".
         self._mark_fresh(kind)
         obj = event.get("object")
+        deleted = event.get("type") == "DELETED"
+        if kind == _OWN_SERVICE:
+            # It holds no env, and every env's links to KubeCoder go by its address.
+            if self._observe_own(None if deleted else obj):
+                self._replay()
+            return
         # A front Service (services stream) is a complete no-op on the watch path (F1): it shares
         # the env-id but is not the main Service, so it must never touch the env's main-Service
         # cache slot (set_service) NOR fire _on_change (a front Service has no bearing on env
@@ -213,7 +238,6 @@ class WatchLoop:
         env_id = env_id_of(obj)
         if not env_id:
             return
-        deleted = event.get("type") == "DELETED"
         if kind == "pods":
             self._cache.set_pod(env_id, None if deleted else live_pod_from_obj(obj))
         else:
@@ -230,17 +254,21 @@ class WatchLoop:
         known = set(self._known_env_ids()) if self._known_env_ids is not None else set()
         return self._cache.env_ids() | known
 
-    def _resync_and_replay(self, kind: str) -> None:
-        """Relist + replace this kind's cache, then replay ``on_change`` over
-        :meth:`_replay_env_ids` so a DELETE during the stream gap is reconciled away (the relist
-        drops it) and a transition missed during the gap still emits. Re-seeds freshness for this
-        kind alone on a successful reconnect (CT-05/CT-06) — the watchdog reads the clocks per
-        kind, so marking both would hide the other stream's wedge."""
-        self._resync_kind(kind)
-        self._mark_fresh(kind)
+    def _replay(self) -> None:
+        """Drive ``on_change`` over :meth:`_replay_env_ids`."""
         if self._on_change is not None:
             for env_id in self._replay_env_ids():
                 self._on_change(env_id)
+
+    def _resync_and_replay(self, kind: str) -> None:
+        """Relist + replace this kind's cache, then :meth:`_replay` so a DELETE during the stream
+        gap is reconciled away (the relist drops it) and a transition missed during the gap still
+        emits. Re-seeds freshness for this kind alone on a successful reconnect (CT-05/CT-06) — the
+        watchdog reads the clocks per kind, so marking them all would hide another stream's
+        wedge."""
+        self._resync_kind(kind)
+        self._mark_fresh(kind)
+        self._replay()
 
     def _run(self, kind: str) -> None:
         list_fn = (
@@ -248,13 +276,18 @@ class WatchLoop:
             if kind == "pods"
             else self._client.core_v1.list_namespaced_service
         )
+        selector = (
+            {"field_selector": f"metadata.name={self._own_address.service_name}"}
+            if kind == _OWN_SERVICE
+            else {"label_selector": MANAGED_SELECTOR}
+        )
         while not self._stop.is_set():
             watcher = self._watch_factory()
             try:
                 for event in watcher.stream(
                     list_fn,
                     self._client.namespace,
-                    label_selector=MANAGED_SELECTOR,
+                    **selector,
                     timeout_seconds=WATCH_TIMEOUT_SECONDS,
                     _request_timeout=WATCH_REQUEST_TIMEOUT_SECONDS,
                 ):

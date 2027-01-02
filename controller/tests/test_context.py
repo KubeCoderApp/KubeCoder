@@ -280,6 +280,27 @@ def test_both_composition_roots_agree_on_the_node_of_an_empty_placement(
         assert context.capacity.target_node() == settings.node_name
 
 
+def test_both_composition_roots_share_one_own_address(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The watch feeds one instance and everything that links to KubeCoder reads it: a root that gave
+    # the composer or the projection another would keep them without an address for good, silently.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "externalBaseUrl": ""})
+    settings = replace(settings, external_service="kubecoder-external")
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    production = build_context(settings, config, k8s)
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    for context in (production, test_root):
+        own = context.own_address
+        assert own.service_name == "kubecoder-external"
+        assert context.watch._own_address is own
+        assert context.store._builder._own_address is own
+        assert context.env_service._composer._own_address is own
+
+
 def test_both_composition_roots_wire_the_quarantine_to_the_repair_publish(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

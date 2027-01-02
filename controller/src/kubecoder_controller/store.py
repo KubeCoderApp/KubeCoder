@@ -98,6 +98,7 @@ from .manifest_reader import (
     repo_dir_name,
 )
 from .metadata import EnvMetadata, MetadataStore
+from .own_address import OwnAddress
 from .podcomposer import WORK_MOUNT_PATH, shared_repo_mount_path
 from .status import derive_status
 
@@ -1021,9 +1022,12 @@ def _declared_repos(repo: str, manifest: Manifest | None, clone_host: str) -> li
 class EnvironmentBuilder:
     """Pure assembly of an ``Environment`` from already-gathered inputs."""
 
-    def __init__(self, config: ControllerConfig, settings: Settings) -> None:
+    def __init__(
+        self, config: ControllerConfig, settings: Settings, own_address: OwnAddress
+    ) -> None:
         self._config = config
         self._settings = settings
+        self._own_address = own_address
 
     def build(
         self,
@@ -1093,11 +1097,11 @@ class EnvironmentBuilder:
                 enabled=self._config.code_tunnel.enabled,
                 auto_start=self._config.code_tunnel.auto_start,
                 state=ws.code_tunnel.state if ws else TunnelState.inactive,
-                # Surface the https link the controller 307-redirects to the raw vscode:// deep
-                # link (D089); the raw ``code_tunnel.url`` is consumed only as the presence signal.
+                # Surface the link the controller 307-redirects to the raw vscode:// deep link
+                # (D089); the raw ``code_tunnel.url`` is consumed only as the presence signal.
                 # This seam also covers the pushed state (a frame is the full Environment).
                 url=(
-                    self._config.tunnel_open_url(meta.env_id)
+                    self._own_address.tunnel_open_url(meta.env_id)
                     if (ws and ws.code_tunnel.url is not None)
                     else None
                 ),
@@ -1117,13 +1121,13 @@ class EnvironmentBuilder:
             # its presence (`config.sshd` is never None). `state` and `url` are worker-derived and
             # ride the same cache-entry presence gate as the tunnel's: an env the controller holds
             # no status for reads the resting `disabled`. The surfaced url is the controller's own
-            # https `ssh/open` redirect, present exactly while that route has a deep link to
-            # redirect to — never the raw vscode:// link itself (D089).
+            # `ssh/open` redirect, present exactly while that route has a deep link to redirect to
+            # and KubeCoder has an address — never the raw vscode:// link itself (D089).
             sshd=SshdCapability(
                 enabled=self._config.sshd.enabled,
                 state=ws.sshd.state if ws else SshdState.disabled,
                 url=(
-                    self._config.ssh_open_url(meta.env_id)
+                    self._own_address.ssh_open_url(meta.env_id)
                     if self.ssh_deep_link(meta.env_id, service, ws) is not None
                     else None
                 ),
@@ -1180,14 +1184,14 @@ class EnvironmentBuilder:
             services=services,
             ports=ports,
             endpoints=Endpoints(host=host, dns_name=dns_name, load_balancer_ip=lb_ip),
-            # The short https link that 307-redirects to the operator's Headlamp container logs
-            # (D171) — derived from externalBaseUrl + our own route, so no consumer configures it.
-            # None iff headlampLogsUrl is unset (the builder owns that rule), which is exactly when
-            # the route would 404. Unlike the tunnel link this is NOT gated on status or on a
-            # worker-cache entry: logs are what the operator wants when the env is unhealthy, which
-            # is why consumers render it on the setup-failed block. This seam also covers the
-            # pushed state (a frame is the full Environment).
-            logs_url=self._config.logs_redirect_url(meta.env_id),
+            # The short link that 307-redirects to the operator's Headlamp container logs (D171) —
+            # derived from KubeCoder's own address + our own route, so no consumer configures it.
+            # None iff headlampLogsUrl is unset, which is exactly when the route would 404, or
+            # KubeCoder has no address (the builder owns both rules). Unlike the tunnel link this is
+            # NOT gated on status or on a worker-cache entry: logs are what the operator wants when
+            # the env is unhealthy, which is why consumers render it on the setup-failed block. This
+            # seam also covers the pushed state (a frame is the full Environment).
+            logs_url=self._own_address.logs_redirect_url(meta.env_id),
             memory_limit=memory_limit,
             storage=Storage(
                 env_folder=(
@@ -1358,8 +1362,9 @@ class EnvironmentStore:
         cache: LiveCache,
         worker_status_cache: WorkerStatusCache,
         detector: DeadWeightDetector,
+        own_address: OwnAddress,
     ) -> None:
-        self._builder = EnvironmentBuilder(config, settings)
+        self._builder = EnvironmentBuilder(config, settings, own_address)
         self._meta = metadata_store
         self._cache = cache
         self._worker_status_cache = worker_status_cache

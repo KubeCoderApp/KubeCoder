@@ -9,12 +9,12 @@ conventions (no versioning, problem+json, idempotency, async-with-events) are in
 
 ### Authentication — named client principals + per-env self-action principal (D102, D224)
 
-Every route requires `Authorization: Bearer <token>` **except** the **eight open routes** — the two
+Every route requires `Authorization: Bearer <token>` **except** the **nine open routes** — the two
 health probes, the three browser-followed redirects (`GET .../tunnel/open`, `GET .../ssh/open`,
-`GET /logs/{envId}`), the unauthenticated `GET /catalog`, and the two client-enrollment routes a
-machine holding no credential has no bearer to call anything else with (`POST /clients/enrollments`,
-`GET /clients/enrollments/{requestId}`), each stated at its own section below — and resolves the
-bearer to a **principal**:
+`GET /logs/{envId}`), the unauthenticated `GET /catalog`, KubeCoder's own address (`GET /address`),
+and the two client-enrollment routes a machine holding no credential has no bearer to call anything
+else with (`POST /clients/enrollments`, `GET /clients/enrollments/{requestId}`), each stated at its
+own section below — and resolves the bearer to a **principal**:
 
 - a **named client's credential** — one credential per client, each holding its own → a **client
   principal** carrying that client's stable **name**, and
@@ -169,9 +169,10 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
 
   "logsUrl": "https://kubecoder.example.com/logs/acme-widgets-a3efb1",
                                                // the controller's OWN short redirect to the env pod's Headlamp
-                                               // container logs (D171); DERIVED (externalBaseUrl + our route),
-                                               // never configured on a consumer. null iff controllerConfig
-                                               // .headlampLogsUrl is unset. NOT gated on status — see below.
+                                               // container logs (D171); DERIVED (KubeCoder's own address +
+                                               // our route), never configured on a consumer. null iff
+                                               // controllerConfig.headlampLogsUrl is unset or KubeCoder has no
+                                               // address. NOT gated on status — see below.
 
   "memoryLimit": "8Gi",                        // read from the composed profile's main-container YAML (D030), so it follows the `profile` field above, its fallback included
   "storage": { "envFolder": "/tank/acme-widgets/envs/a3efb1" },  // <zfsHostPath>/<slug>/envs/<hash>
@@ -263,12 +264,12 @@ next read rather than at the next bring-up. Removal is the bulk `POST .../repos/
 takes no body and deletes every copy the env currently reports; there is no per-copy selector.
 
 **Headlamp logs link (`logsUrl`, D171):** the **controller's own** short route
-`<externalBaseUrl>/logs/<envId>` — the same shape and trailing-slash rule as the surfaced tunnel
-`url` — which `307`-redirects to the operator's real Headlamp container-logs deep link. That deep
-link is **never** surfaced. The value is **derived**, never configured on a consumer: the controller
-builds it from config it already requires plus a route it owns. It is `null` **iff**
-`controllerConfig.headlampLogsUrl` is unset — exactly when the route would `404` — so a consumer
-renders the link iff it is present. Unlike the tunnel link it is **not** gated on env status or on a
+`/logs/<envId>` under [KubeCoder's own address](#kubecoders-own-address) — the same shape as the
+surfaced tunnel `url` — which `307`-redirects to the operator's real Headlamp container-logs deep
+link. That deep link is **never** surfaced. The value is **derived**, never configured on a consumer:
+the controller builds it from its own address plus a route it owns. It is `null` **iff**
+`controllerConfig.headlampLogsUrl` is unset — exactly when the route would `404` — or KubeCoder has
+no address, so a consumer renders the link iff it is present. Unlike the tunnel link it is **not** gated on env status or on a
 live worker: a stopped, failed or provisioning env still carries it. It rides the shared projection
 seam, so a read and a state frame carry it identically.
 
@@ -309,10 +310,10 @@ be exempt. Per-env, like `fleetAdmin`.
 `controllerConfig.sshd.enabled`, so it is identical on every env in a snapshot and says the sshd is
 *composed*, not that it is up. `state` and `url` are worker-derived, gated on worker-status-cache
 presence exactly like `codeTunnel`'s: an env the controller holds no status for (stopped,
-unreachable) reads `disabled`. `url` is the controller's own
-`<externalBaseUrl>/environments/{envId}/ssh/open` redirect, present **iff** `state` is `running` and
-`endpoints.host` is not `null`, never the raw `vscode://vscode-remote/ssh-remote+…` deep link that
-route targets (D089). A `failed` sshd, one stuck `awaiting-identity`, and one running without a certificate while
+unreachable) reads `disabled`. `url` is the controller's own `/environments/{envId}/ssh/open`
+redirect under [KubeCoder's own address](#kubecoders-own-address), present **iff** `state` is
+`running`, `endpoints.host` is not `null` and KubeCoder has an address, never the raw
+`vscode://vscode-remote/ssh-remote+…` deep link that route targets (D089). A `failed` sshd, one stuck `awaiting-identity`, and one running without a certificate while
 `stepCa` is configured ride `issues` as warnings like any other advisory — they touch neither pod
 readiness nor lifecycle, and carry no discriminator to branch on.
 
@@ -1220,8 +1221,8 @@ so every route below answers `409 capability-unavailable` and `tunnel/open` its 
 each env's next roll, since a pod keeps the input it was composed with (`worker-api.md`'s rule for
 every value in that file). There is **one shared tunnel identity** across all envs — the operator
 does a device login at most once, ever (D042); a per-env login is never required. The surfaced `url`
-is always the controller-built https redirect link
-`https://<externalBaseUrl>/environments/{envId}/tunnel/open`, never the worker's raw
+is always the controller-built redirect link, `/environments/{envId}/tunnel/open` under
+[KubeCoder's own address](#kubecoders-own-address), never the worker's raw
 `vscode://vscode-remote/tunnel+<name>/<path>?windowId=_blank` deep link, which stays **internal** as
 that redirect's target: custom-scheme links are not tappable in clients like Telegram (D089; the
 deep link itself is D088). Tapping the link opens the project in the operator's **local** VS Code
@@ -1248,10 +1249,10 @@ No request body. `200` → a **tunnel status**, one of:
 
 ### `GET /environments/{envId}/tunnel` — status
 `200` → the same shape, `state` ∈ `{ inactive, starting, login_required, active }`. `url` is present
-(as the https redirect link) iff the worker reports a deep link.
+(as the redirect link) iff the worker reports a deep link and KubeCoder has an address.
 
 ### `GET /environments/{envId}/tunnel/open` — redirect to the deep link
-**Unauthenticated** — one of the eight open routes this surface declares (Authentication above
+**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
 holds the set); every other route here stays bearer-token-protected. This is the path the surfaced
 tunnel `url` points to.
 No request body and no response body — the target is in the `Location` header. **307** to the worker's raw
@@ -1259,10 +1260,6 @@ No request body and no response body — the target is in the `Location` header.
 **active** tunnel (D089); every other outcome — inactive / `login_required` / unknown / stopped /
 unreachable env — is a bare **404** with no body, so an unauthenticated caller cannot tell them
 apart.
-
-The surfaced `url` and this redirect's origin come from the controller-owned config field, authoring
-key `externalBaseUrl` (python `external_base_url`), **REQUIRED** (no default), an http(s) origin
-(D058).
 
 ### `DELETE /environments/{envId}/tunnel` — stop
 No request body. `204`. Idempotent. The operator's tmux/Claude session is unaffected.
@@ -1278,7 +1275,7 @@ it builds the raw deep link, which the projection itself never carries, from the
 path in the worker-status entry, the two that field is derived from.
 
 ### `GET /environments/{envId}/ssh/open` — redirect to the Remote-SSH deep link
-**Unauthenticated** — one of the eight open routes this surface declares (Authentication above
+**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
 holds the set); every other route here stays bearer-token-protected. No request body and no response
 body — the target is in the
 `Location` header. **307** to the raw
@@ -2210,7 +2207,7 @@ no longer answerable however it is reached, and a cap of **16** parked at once, 
 restart loses them; a client polling across one is told `gone` and asks again.
 
 #### `POST /clients/enrollments` — park a request
-**Unauthenticated** — one of the eight open routes this surface declares (Authentication above holds
+**Unauthenticated** — one of the nine open routes this surface declares (Authentication above holds
 the set).
 ```jsonc
 { "name": "macbook" }
@@ -2235,7 +2232,7 @@ what `GET /clients` keeps behind the guard.
   it or the TTL prunes it. Nothing parked is displaced.
 
 #### `GET /clients/enrollments/{requestId}` — the poll
-**Unauthenticated** — the other of the eight. `200` always: no request id is looked up as a
+**Unauthenticated** — the other of the two. `200` always: no request id is looked up as a
 resource, so this route has no `404` arm and cannot be used to probe which ids exist.
 ```jsonc
 { "state": "pending",  "name": "macbook", "credential": null }
@@ -2303,7 +2300,7 @@ this route also lists.
 }
 ```
 
-**Unauthenticated** — one of the eight open routes this surface declares (Authentication above
+**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
 holds the set); it carries **no** auth dependency, so it answers `200` with no bearer and with an
 invalid one. The in-pod `kc catalog` reads it token-less to author `config.yaml`. Nothing in the
 payload is a credential — names (catalog keys and env-var names among them), one-line descriptions,
@@ -2341,8 +2338,41 @@ ports, each entry's memory ceiling, whether a service mounts `/work`, and a tool
 
 ---
 
+## KubeCoder's own address
+
+What KubeCoder is reached at from outside the cluster, and what every link it gives out to itself
+starts with: the three redirects (`capabilities.codeTunnel.url`, `capabilities.sshd.url`, `logsUrl`)
+and the operator manual's address, which an environment gets as `KUBECODER_MANUAL_URL`
+([worker-api.md](worker-api.md)). The controller alone works it out:
+
+| `controllerConfig.externalBaseUrl` | The address |
+|---|---|
+| an http(s) origin with a host (D058), e.g. `https://kubecoder.example.com` | that one, whatever address the Service has |
+| missing or empty, which are the same | `http://<address>`, the first **IPv4** address the load balancer gave KubeCoder's own Service — the one the deployment names in the controller pod's `KUBECODER_EXTERNAL_SERVICE` |
+| missing or empty, and that Service has no IPv4 address, or none is named | `null` |
+
+An IPv6 address counts as none, as for an environment's `endpoints.host`. The Service's address is
+**followed**, not read once: one that comes late or changes is in the next answer here and in a frame
+of each environment whose links it moves, with no restart of KubeCoder or of an environment. While
+there is no address every one of those links is `null`, and KubeCoder runs as it otherwise does; the
+redirect routes themselves answer as ever. What a pod holds is as old as the pod: an environment's
+`KUBECODER_MANUAL_URL` is the address as it stood when its pod was composed.
+
+### `GET /address` — what KubeCoder is reached at
+```jsonc
+{ "baseUrl": "http://192.0.2.10",            // the origin, never with a trailing slash; null while KubeCoder has no address
+  "manualUrl": "http://192.0.2.10/help/" }   // the operator manual under it; null exactly when `baseUrl` is
+```
+
+**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
+holds the set). The `manual` container beside the controller asks it, and holds no credential.
+Whoever can call it has reached KubeCoder already, so the address tells them nothing. `200` always,
+with both fields present.
+
+---
+
 ## Health
-Both are **unauthenticated** — kubelet probes, two of the eight open routes.
+Both are **unauthenticated** — kubelet probes, two of the nine open routes.
 - `GET /healthz` → `200 { "status": "ok" }`.
 - `GET /readyz` → `{ "status": "ok" | "not-ready", "checks": { … } }`; `200` iff every check passes,
   `503` otherwise, and the `503` body is this same document, **not** problem+json. The checks are
@@ -2354,7 +2384,7 @@ Both are **unauthenticated** — kubelet probes, two of the eight open routes.
 ---
 
 ## `GET /logs/{envId}` — redirect to the env's Headlamp container logs
-**Unauthenticated** — one of the eight open routes this surface declares (Authentication above
+**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
 holds the set); every other route here stays bearer-token-protected. The operator follows this link
 from a Telegram message, in a browser,
 which carries no token; the controller Service is published LAN-only (`isPublic: false`) and the target is
@@ -2375,16 +2405,13 @@ resource.
 turn an open route into an env-existence oracle (`307` = exists, `404` = does not).
 
 **This route is the target of the env snapshot's `logsUrl`.** Consumers do not construct that URL:
-the controller derives it on every `Environment` (see the field note above) and nulls it in exactly
-the case this route `404`s, so the link a consumer renders and the route it hits cannot drift apart.
+the controller derives it on every `Environment` (see the field note above) and nulls it wherever this
+route `404`s, so the link a consumer renders and the route it hits cannot drift apart.
 
 The target resolves from a controller-owned config field, authoring key `headlampLogsUrl` (python
 `headlamp_logs_url`), **OPTIONAL** (default unset): an opaque operator-owned deep-link template
 carrying a literal `{env_id}` token, which the controller substitutes with the env id and never
-validates — a template carrying no token is redirected to verbatim. Unset ⇒ this route `404`s. It is
-optional where the sibling `externalBaseUrl` is required because the controller config is
-`extra=forbid` and chart-delivered (D085), so a required key would refuse startup until the chart
-delivered the value.
+validates — a template carrying no token is redirected to verbatim. Unset ⇒ this route `404`s.
 
 ---
 
@@ -2392,7 +2419,7 @@ delivered the value.
 
 | Code | When |
 |---|---|
-| `200` | read; idempotent no-op; a file read, a directory listing and a file find; tunnel state; the editor token; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
+| `200` | read; idempotent no-op; a file read, a directory listing and a file find; tunnel state; the editor token; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); KubeCoder's own address; catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
 | `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a timer's run now; a headless turn send, passed through with no body. A `wait=ready\|settled` call answers under the same rule, over the snapshot the wait ended on — so a satisfied wait on `/start` is the `200`, and an **expired** one is still the route's own code carrying the current state, never a timeout status |
 | `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied; a timer deleted; a file written or deleted; a manifest check that passed |
 | `307` | the three open redirects: `tunnel/open` and `ssh/open` → the raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |

@@ -48,6 +48,7 @@ from kubecoder_controller.metadata import (
     MetadataStore,
     ReadyWatermark,
 )
+from kubecoder_controller.own_address import OwnAddress
 from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
@@ -68,11 +69,11 @@ from .conftest import (
 
 
 def _store(
-    config, settings, metadata_store
+    config, settings, metadata_store, own_address: OwnAddress | None = None
 ) -> tuple[EnvironmentStore, LiveCache, WorkerStatusCache]:
     cache = LiveCache()
     worker_status_cache = WorkerStatusCache()
-    store = make_store(config, settings, metadata_store, cache, worker_status_cache)
+    store = make_store(config, settings, metadata_store, cache, worker_status_cache, own_address)
     return store, cache, worker_status_cache
 
 
@@ -4419,7 +4420,50 @@ def test_the_ssh_link_is_offered_only_while_the_env_is_reached_at_a_host(
     cache.set_service(env_id, LiveService(load_balancer_ip="192.0.2.37", ipv4="192.0.2.37"))
     env = store.get(env_id)
     assert env is not None
-    assert env.capabilities.sshd.url == config.ssh_open_url(env_id)
+    assert env.capabilities.sshd.url == OwnAddress(config).ssh_open_url(env_id)
+
+
+def test_the_links_to_kubecoder_itself_follow_its_own_address(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Without externalBaseUrl, the three redirects are at the address KubeCoder's Service has on
+    # this read, and null while it has none. What they say of the env stands.
+    env_id = "e-own"
+    write_env(metadata_store, env_id, "acme/widgets", manifest=SAMPLE_MANIFEST)
+    config = _without_suffix(
+        externalBaseUrl="",
+        headlampLogsUrl="https://headlamp.example.com/{env_id}",
+        codeTunnel={"enabled": True},
+        sshd={"enabled": True, "authorizedKeys": ["ssh-ed25519 AAAA jdoe"]},
+    )
+    own = OwnAddress(config, "kubecoder-external")
+    store, cache, wsc = _store(config, settings, metadata_store, own)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="node-1"))
+    cache.set_service(env_id, LiveService(load_balancer_ip="192.0.2.37", ipv4="192.0.2.37"))
+    seed_worker_status(
+        wsc,
+        env_id,
+        tunnel_state="active",
+        tunnel_url="vscode://vscode-remote/tunnel+x/work",
+        sshd_state="running",
+        sshd_opens="/work/DA",
+    )
+
+    def links() -> list[str | None]:
+        env = store.get(env_id)
+        assert env is not None
+        assert env.capabilities.code_tunnel.state is TunnelState.active
+        assert env.capabilities.sshd.state is SshdState.running
+        return [env.capabilities.code_tunnel.url, env.capabilities.sshd.url, env.logs_url]
+
+    assert links() == [None] * 3
+    for address in ("192.0.2.10", "192.0.2.11"):
+        own.observe(address)
+        assert links() == [
+            f"http://{address}/environments/{env_id}/tunnel/open",
+            f"http://{address}/environments/{env_id}/ssh/open",
+            f"http://{address}/logs/{env_id}",
+        ]
 
 
 def test_without_a_suffix_every_link_is_at_the_address_the_env_has_now(

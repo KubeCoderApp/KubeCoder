@@ -49,7 +49,7 @@ the implementing phase's own branch
   and an environment's files under `/work`, both answered off the share, repo discovery,
   profiles and capacity, the named-client credential lifecycle, the per-project timers with their
   record and reasons and a run's log, prompt runs and the webhook their outcome is delivered to, the
-  catalog, the logs redirect, and the status-code summary.
+  catalog, KubeCoder's own address, the logs redirect, and the status-code summary.
 - [api/worker-api.md](api/worker-api.md) — surface ③, the worker REST API: reachability and
   auth, health and status, the code-tunnel, sshd and web editor capabilities (the editor's gate, its
   token and the route that reads it), sessions and headless sessions,

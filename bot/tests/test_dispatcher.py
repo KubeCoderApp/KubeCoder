@@ -434,6 +434,44 @@ def test_start_sends_the_carrier_and_keeps_it_above_home(controller, live_known:
     drive(controller, body)
 
 
+def test_start_asks_the_controller_for_the_manual_each_time_it_is_sent(controller) -> None:
+    # Without a configured address the welcome goes by what the controller says at that moment: an
+    # address that came or changed is in the next welcome, without a restart of the bot.
+    settings = make_settings(manual_url=None)
+
+    async def body(d) -> None:
+        for base_url in (None, "http://192.0.2.10", "http://192.0.2.11"):
+            controller.base_url = base_url
+            await d.message("/start")
+        welcomes = [
+            p["text"] for p in d.rec.of("sendMessage") if RecordingRequest.reply_keyboard(p)
+        ]
+        assert welcomes == [
+            render.keyboard_carrier(url).text
+            for url in (None, "http://192.0.2.10/help/", "http://192.0.2.11/help/")
+        ]
+        assert controller.calls == [("address",)] * 3
+
+    drive(controller, body, settings=settings)
+
+
+def test_start_greets_without_the_manual_while_the_controller_does_not_answer(controller) -> None:
+    # The welcome installs the action bar, so a controller that is down costs it the one sentence
+    # and nothing else: Home still follows.
+    controller.raise_on["address"] = ControllerError(
+        503, Problem(type="controller-unreachable", title="Controller unreachable", status=503)
+    )
+
+    async def body(d) -> None:
+        await d.message("/start")
+        carrier, home = d.rec.of("sendMessage")
+        assert carrier["text"] == render.keyboard_carrier(None).text
+        assert RecordingRequest.reply_keyboard(carrier) is not None
+        assert "<b>Home</b>" in home["text"]
+
+    drive(controller, body, settings=make_settings(manual_url=None))
+
+
 def test_a_repeat_start_keeps_every_carrier(controller) -> None:  # 242 V08
     # Each /start adds a carrier and leaves the earlier ones where they are: nothing tidies, tracks
     # or edits them. The Home the second /start replaces is deleted, as any live message is.
