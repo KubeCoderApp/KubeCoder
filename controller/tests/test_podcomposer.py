@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kubecoder_contracts import Manifest, is_platform_env_name
+from kubecoder_contracts import RESERVED_PORTS, Manifest, is_platform_env_name
 from kubecoder_controller import naming
 from kubecoder_controller.config import (
     FLEET_ADAPTER_SECRET_KEY,
@@ -44,8 +44,10 @@ from kubecoder_controller.podcomposer import (
     POLICY_RENDER_BINARY,
     POLICY_RENDER_NAME,
     RUN_USER_VOLUME,
+    SAMBA_PORT,
     SECRET_FILES_VOLUME_NAME,
     SHARED_TMP_VOLUME,
+    SSHD_POD_PORT,
     SYSTEM_PERSISTENT_OVERLAY_DIRS,
     TOOL_ACTIVATION_CONFIG_KEY,
     VSIX_MOUNT_PATH,
@@ -1294,6 +1296,35 @@ def test_dev_container_readiness_probe_is_readyz_on_the_control_port() -> None:
     control = next(p for p in dev["ports"] if p["name"] == "control")
     assert control["containerPort"] == CONTROL_PORT
     assert DIALED_CONTROL_PORT == CONTROL_PORT
+
+
+def test_kubecoders_own_ports_are_ones_a_repository_cannot_declare() -> None:
+    # Every container of a pod shares one network namespace, so a repository's port on a number
+    # KubeCoder listens on collides with it; the manifest model refuses the numbers in
+    # RESERVED_PORTS (D134). With every part of KubeCoder's own composed and nothing declared, the
+    # ports left on the pod and behind its Service are KubeCoder's, so the next one it adds outside
+    # the range reds here. The worker's half, for what no pod declares, is ownports_test.go.
+    composed = _compose_manifest(
+        {"cwd": "Animals", "imageBuilder": True},
+        config_dict={
+            **SAMPLE_CONFIG,
+            "samba": SAMBA_CONFIG_BLOCK,
+            "kaniko": IMAGE_BUILDER_CONFIG_BLOCK,
+            "sshd": SSHD_CONFIG_BLOCK,
+        },
+    )
+    spec = composed.pod["spec"]
+    own = {
+        port["containerPort"]
+        for container in [*spec["initContainers"], *spec["containers"]]
+        for port in container.get("ports", [])
+    }
+    own |= {port["targetPort"] for port in composed.service["spec"]["ports"]}
+    own.add(DIALED_CONTROL_PORT)
+    assert own >= {CONTROL_PORT, SSHD_POD_PORT, SAMBA_PORT}  # the walk reached all three
+
+    # The one exception: a file share has 445 everywhere, and a repository may declare it.
+    assert {port for port in own if port not in RESERVED_PORTS} == {SAMBA_PORT}
 
 
 def test_dev_container_readiness_tolerates_a_slow_first_setup() -> None:

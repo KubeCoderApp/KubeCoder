@@ -69,7 +69,12 @@ _REGEN_HINT = (
 # emitter a further output kind and it reads as `missing` until it is both committed and named
 # here; that nag is the point, and the alternative is an output kind silently unchecked on both
 # sides while CI's staged diff still bounces the push.
-_COMMITTED_FILES = ("contracts.schema.json", "tooldefs.json", "tooldefs_gen.go")
+_COMMITTED_FILES = (
+    "contracts.schema.json",
+    "reservedports_gen.go",
+    "tooldefs.json",
+    "tooldefs_gen.go",
+)
 _COMMITTED_GLOBS = ("testdata/*.json", "testdata/minimal/*.json")
 
 

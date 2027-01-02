@@ -101,6 +101,7 @@ from .environment import (
 from .manifest import (
     PLATFORM_ENV_NAMES,
     PLATFORM_ENV_PREFIX,
+    RESERVED_PORTS,
     ExtraRepo,
     Manifest,
     ManifestCapabilities,
@@ -273,6 +274,7 @@ __all__ = [
     # manifest
     "PLATFORM_ENV_NAMES",
     "PLATFORM_ENV_PREFIX",
+    "RESERVED_PORTS",
     "ExtraRepo",
     "Manifest",
     "ManifestCapabilities",

@@ -69,6 +69,11 @@ PLATFORM_ENV_NAMES = frozenset(
     }
 )
 
+# The port numbers KubeCoder keeps for what it runs itself in an environment's pod, where every
+# container shares one network namespace (D134). A range and not the numbers in use today, so the
+# next listener of KubeCoder's own is covered by taking a number in here.
+RESERVED_PORTS = range(44500, 44600)
+
 
 def is_platform_env_name(name: str) -> bool:
     """Whether `name` is an env-var name the platform owns, which an author may not declare.
@@ -171,16 +176,22 @@ def _require_memory_limit(resources: dict[str, Any], what: str) -> None:
         )
 
 
-def _reject_port_out_of_range(port: int, what: str) -> None:
-    """Raise if `port` is not a valid 1-65535 Kubernetes port number (D134).
+def _reject_unusable_port(port: int, what: str) -> None:
+    """Raise if `port` is no 1-65535 Kubernetes port number, or one of KubeCoder's own (D134).
 
     Every port number a manifest authors — `ManifestPort.port` and each `expose` entry on a
     service / toolchain selector — reaches a Kubernetes containerPort/servicePort, where a value
     outside 1-65535 fails at pod/Service admission. This pre-empts that with a crisp parse-time
-    error naming the offending number.
+    error naming the offending number. One in `RESERVED_PORTS` would pass admission and publish
+    KubeCoder's own listener in place of the repository's program.
     """
     if not 1 <= port <= 65535:
         raise ValueError(f"{what} {port} is out of range (a port number must be 1-65535)")
+    if port in RESERVED_PORTS:
+        raise ValueError(
+            f"{what} {port} is in KubeCoder's own range "
+            f"({RESERVED_PORTS[0]}-{RESERVED_PORTS[-1]}); use another port number"
+        )
 
 
 class ManifestBase(BaseModel):
@@ -241,7 +252,7 @@ class ServiceSelector(ManifestBase):
         # Every exposed port reaches the composed Service unfiltered, so a bad number fails late at
         # admission unless it is rejected here (D134).
         for port in self.expose:
-            _reject_port_out_of_range(port, f"service {self.use!r} exposed port")
+            _reject_unusable_port(port, f"service {self.use!r} exposed port")
         if self.resources is not None:
             _require_memory_limit(self.resources, f"service {self.use!r}")
         return self
@@ -271,7 +282,7 @@ class ToolchainSelector(ManifestBase):
         # Every exposed port reaches the composed Service unfiltered, so a bad number fails late at
         # admission unless it is rejected here (D134).
         for port in self.expose:
-            _reject_port_out_of_range(port, f"toolchain {self.use!r} exposed port")
+            _reject_unusable_port(port, f"toolchain {self.use!r} exposed port")
         if self.resources is not None:
             _require_memory_limit(self.resources, f"toolchain {self.use!r}")
         return self
@@ -347,7 +358,7 @@ class ManifestPort(ManifestBase):
                 f"port name {self.name!r} is not a valid RFC 1123 DNS label "
                 "(lowercase alphanumeric and '-', must start/end alphanumeric, <=63 chars)"
             )
-        _reject_port_out_of_range(self.port, f"port {self.name!r}")
+        _reject_unusable_port(self.port, f"port {self.name!r}")
         if self.ssl_offload and self.type is not PortType.http:
             raise ValueError(
                 f"port {self.name!r} requests sslOffload but is type {self.type.value!r}; "

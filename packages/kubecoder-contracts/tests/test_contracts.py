@@ -16,6 +16,7 @@ from kubecoder_contracts import (
     ENV_WAIT_OUTCOME_HEADER,
     PLATFORM_ENV_NAMES,
     PLATFORM_ENV_PREFIX,
+    RESERVED_PORTS,
     AgentNotification,
     AgentNotificationForward,
     Capabilities,
@@ -4698,6 +4699,54 @@ def test_manifest_toolchain_expose_rejects_out_of_range_number(bad_port: int) ->
     with pytest.raises(ValidationError) as exc:
         Manifest.model_validate({"tools": [{"use": "esp-idf", "expose": [bad_port]}]})
     assert repr(bad_port) in str(exc.value)
+
+
+def test_reserved_ports_are_44500_to_44599() -> None:
+    # The range every consumer reads is the one the rule below refuses, pinned here as numbers.
+    assert (RESERVED_PORTS[0], RESERVED_PORTS[-1], len(RESERVED_PORTS)) == (44500, 44599, 100)
+
+
+@pytest.mark.parametrize("own_port", [44500, 44555, 44599])
+def test_manifest_port_rejects_kubecoders_own_number(own_port: int) -> None:
+    # D134: a declared port is published as it is, so one of KubeCoder's own would put its listener
+    # where the repository's program was meant. The error names the number and whose range it is in.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"ports": [{"name": "web", "port": own_port}]})
+    assert f"port 'web' {own_port} is in KubeCoder's own range (44500-44599)" in str(exc.value)
+
+
+@pytest.mark.parametrize("own_port", [44500, 44555, 44599])
+def test_manifest_service_expose_rejects_kubecoders_own_number(own_port: int) -> None:
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"services": [{"use": "minio", "expose": [9000, own_port]}]})
+    assert (
+        f"service 'minio' exposed port {own_port} is in KubeCoder's own range (44500-44599)"
+        in str(exc.value)
+    )
+
+
+@pytest.mark.parametrize("own_port", [44500, 44555, 44599])
+def test_manifest_toolchain_expose_rejects_kubecoders_own_number(own_port: int) -> None:
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"tools": [{"use": "esp-idf", "expose": [9000, own_port]}]})
+    assert (
+        f"toolchain 'esp-idf' exposed port {own_port} is in KubeCoder's own range (44500-44599)"
+        in str(exc.value)
+    )
+
+
+@pytest.mark.parametrize("port", [44499, 44600, 445])
+def test_manifest_accepts_numbers_outside_kubecoders_own_range(port: int) -> None:
+    # The range and no more: its two neighbours, and the file share's 445, which is a number of
+    # SMB's and stays declarable.
+    manifest = Manifest.model_validate(
+        {
+            "ports": [{"name": "web", "port": port}],
+            "services": [{"use": "minio", "expose": [port]}],
+            "tools": [{"use": "esp-idf", "expose": [port]}],
+        }
+    )
+    assert manifest.ports[0].port == port
 
 
 @pytest.mark.parametrize(
