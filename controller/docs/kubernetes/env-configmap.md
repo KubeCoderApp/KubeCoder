@@ -31,18 +31,20 @@ and nothing here re-spells it. What composition resolves rather than copies:
   Absence is the wire signal for "capability not composed": the worker runs neither the
   `retain-vscode-server` nor the `start-tunnel` setup step and answers `409 capability-unavailable`
   on the tunnel routes.
-- **`sshd`** — `{host: <env-id>.<dnsSuffix>, port: 44522, authorizedKeys}` where the deployment
-  enables the SSH transport, and the JSON `null` otherwise — `codeTunnel`'s shape above, down to what
-  its absence signals. `host` is the env's DNS name ([env-exposure.md](env-exposure.md)), which the
-  worker builds its Remote-SSH deep link on; `port` is the **in-pod** listener rather than the 22 the
-  Service publishes, and `authorizedKeys` passes through
+- **`sshd`** — `{port: 44522, authorizedKeys}` where the deployment enables the SSH transport, and the
+  JSON `null` otherwise — `codeTunnel`'s shape above, down to what its absence signals. `port` is the
+  **in-pod** listener rather than the 22 the Service publishes, and `authorizedKeys` passes through
   verbatim — read once at env start, so an edited list lands on the next roll like everything else
   in this file ([ssh-transport.md](../../../docs/platform/ssh-transport.md)). The host key is not
   here: it is a secret, and this ConfigMap is not the place for one — the controller pushes it over
   surface ③ ([ssh-host-identity.md](../state/ssh-host-identity.md)).
-- **`dnsName`** — the env's DNS name ([env-exposure.md](env-exposure.md)), derived from the env-id and
-  the deployment's suffix. It is env-wide rather than a leaf of the `sshd` block, because a pod
-  without sshd has a DNS name too, and it is the authority every URL in this file is built on.
+- **`host`** and **`dnsName`** — what the env is reached at, and its DNS name, each `null` where there is
+  none ([env-exposure.md](env-exposure.md)). Both are env-wide rather than leaves of the `sshd` block,
+  because a pod without sshd has them too, and `host` is the authority every URL in this file is built
+  on. Without a DNS suffix it is the address that the load balancer gave the env's Service, which
+  exists only once that Service is applied. So `ComposedEnv.config_map` is a function of the address,
+  and the bring-up calls it after it has waited for one
+  ([provisioning.md](../lifecycle/provisioning.md#compose-and-apply)).
 - **`memoryLimit`** — `resources.limits.memory` of the profile **this compose** sized the dev
   container with, so the file states the limit the pod runs under rather than the one its manifest
   asks for today (D030 — there is deliberately no CPU limit).
@@ -84,10 +86,11 @@ set after a pod was composed reaches that pod only when it is composed again.
 
 **The controller writes this ConfigMap only immediately before creating the pod that mounts it.**
 Every write is `apply_config_map` inside `_bring_up`, a few lines above the `create_pod` that mounts
-it; every path that reaches `_bring_up` — create, start, reset, and the stop→start a restart fronts —
-either has no pod yet or has already deleted the prior one, and `stop`/`kill` write nothing. So what
-a pod reads is what **that pod** was composed from, and an edit to the repo's `.kubecoder/config.yaml`
-reaches this file on the next bring-up rather than behind a running pod's back.
+it; every path that reaches `_bring_up` — create, start, reset, and the stop→start a restart fronts
+— either has no pod yet or has already deleted the prior one, and `stop`/`kill` write nothing. So
+what a pod reads is what **that pod** was composed from, and an edit to the repo's
+`.kubecoder/config.yaml` reaches this file on the next bring-up rather than behind a running pod's
+back. So does an address that comes or changes while the pod runs.
 
 That is an invariant, not an accident of the current call graph, and it is load-bearing: it is what
 lets `kc env describe` treat every fact here as a true statement about the running pod

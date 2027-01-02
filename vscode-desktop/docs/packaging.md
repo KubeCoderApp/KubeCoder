@@ -33,8 +33,9 @@ The **manual sidecar serves them**, next to the site, on a path of its own:
 
 - `manual/Dockerfile` copies `vscode-desktop/build/` into that image, outside its nginx root, since
   both addresses in the package are still the example's;
-- at container start `manual/docker-entrypoint.d/50-publish-desktop-extension.sh` writes the package
-  that is served, and its manifest, below `/desktop/`
+- `manual/docker-entrypoint.d/50-publish-desktop-extension.sh` writes the package that is served, and
+  its manifest, below `/desktop/`: at container start, and again with each address that the container
+  learns from the controller
   ([below](#the-extension-starts-out-at-the-kubecoder-it-was-downloaded-from));
 - the controller pod's ingress routes `/desktop/` to the **same** sidecar `/help/` goes to, prefix
   unstripped ([controller-ingress.md](../../docs/platform/controller-ingress.md));
@@ -57,15 +58,22 @@ here rather than shipping a button onto a 404.
 ## The extension starts out at the KubeCoder it was downloaded from
 
 `kubecoderDesktop.controllerUrl` and `kubecoderDesktop.updateManifestUrl` both default to
-`https://kubecoder.example.com` in the source. `publish_desktop_extension.py`, which the start-up
-script runs, writes the serving instance's `KUBECODER_EXTERNAL_BASE_URL` into the two defaults of
-the package's own `package.json`; every other byte stays what the build made. So a package
-downloaded from one instance drives that one and takes its updates there (D316), and a window
-pointed at another instance needs both settings moved together. Moving the controller URL alone
-leaves the window updating from the old instance. Moving the update URL alone moves both with the
-next update, since the package it installs has the new instance's address in both defaults.
+`https://kubecoder.example.com` in the source. `publish_desktop_extension.py`, which that script
+runs, writes the serving instance's address into the two defaults of the package's own
+`package.json`; every other byte stays what the build made. The address is
+`KUBECODER_EXTERNAL_BASE_URL` where the deployment sets one, else the one that the controller found,
+as [in the manual's
+pages](../../docs/conventions/operator-manual.md#an-instances-own-names-are-written-into-what-it-serves-d261).
+So a package downloaded from one instance drives that one and takes its updates there (D316), and a
+window pointed at another instance needs both settings moved together. Moving the controller URL
+alone leaves the window updating from the old instance. Moving the update URL alone moves both with
+the next update, since the package it installs has the new instance's address in both defaults.
 
-**An instance without an address offers nothing**, and neither does one that fails to write it:
+**An installed extension doesn't follow an address that changes.** It goes on asking at the one it came
+with, so a KubeCoder that got another address from its load balancer is installed from again, or both
+settings are moved by hand.
+
+**An instance offers nothing while it has no address**, and neither does one that fails to write it:
 `/desktop/` is then empty. An installed extension takes any newer version it is offered, and one
 that then asks the example address for its updates would never find its way back, whereas a check
 that finds nothing tries again later. The script never fails the container's start over this,

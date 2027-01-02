@@ -103,7 +103,8 @@ a permission one. A push of HelmCharts is inside it once the scan has passed it,
    **Scan right before each push of HelmCharts, of the deploy repository and of this repository**, after
    the last fetch. It reads every commit of the range, among them those that you or a rebase made, which
    no scan of the driver's has read. In HelmCharts it looks for secrets and for names that must not be
-   public, and in the other two for a change of the scan itself. The deploy repository's
+   public, in this repository for secrets and for a change of the scan itself, and in the deploy
+   repository for such a change alone. The deploy repository's
    `scripts/scan-push.py` says how it works. From the root of the repository to be pushed, with both
    paths absolute:
 

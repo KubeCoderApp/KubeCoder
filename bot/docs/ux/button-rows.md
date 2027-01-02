@@ -35,9 +35,9 @@ the rest of each keyboard trades on what that env can recover to.
 The two **entry** controls — the ways *into* the env — are each conditional, which is what the three
 `running` rows are. The **Open** control is the ssh transport's and renders only while
 `capabilities.sshd.url` is surfaced, the link the controller projects exactly while the in-pod sshd
-is running; it is a URL button on that https redirect, with no callback and no start/stop, because
-the transport has no lifecycle to drive. The tunnel control is dynamic and renders only where the
-deployment composes a tunnel — see [tunnel.md](tunnel.md).
+is running and there is an address to open; it is a URL button on that redirect, with no callback
+and no start/stop, because the transport has no lifecycle to drive. The tunnel control is dynamic
+and renders only where the deployment composes a tunnel — see [tunnel.md](tunnel.md).
 
 So the non-back controls run **five to seven**, and rule 2 below reads off that count: with both
 entries the pair takes the top row and Sessions moves down beside `« Back`; with one, that entry

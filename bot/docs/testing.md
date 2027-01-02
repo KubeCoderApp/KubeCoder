@@ -28,7 +28,7 @@ All tests are flat under `bot/tests/`, and every one is a plain synchronous `def
 | `test_harness.py`                | The fake Telegram itself: what a chat holds after sends, edits and deletes, and the edits it refuses. |
 | `test_sessions.py`               | `SessionSets` and the two render-and-stash functions behind the session screens. |
 | `test_timers.py`                 | `TimerSet` — which pushed change alerts, the seed's clear, the forget — and the Timers list's render-and-stash and its row resolution. |
-| `test_config.py`                 | `load_settings` — defaults, the two chat-id lists and their strict parse, the refusal of an empty alerts list and of an unset or blank manual address, secret passthrough. |
+| `test_config.py`                 | `load_settings` — defaults, the two chat-id lists and their strict parse, the refusal of an empty alerts list, an unset or blank manual address left to the controller, secret passthrough. |
 
 `pytest` runs from the workspace root with `--import-mode=importlib`, so identically-named modules
 coexist across apps with no `__init__.py`. Run this app's tests with `uv run pytest bot`, the whole

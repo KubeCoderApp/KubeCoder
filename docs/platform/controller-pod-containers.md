@@ -9,7 +9,7 @@ the VS Code tunnel on, since nothing holds a reservation to release without one.
 | --- | --- | --- | --- |
 | `ingress` | `kubecoder-ingress` | 8090 | the pure-routing nginx that owns the Service's `targetPort` |
 | `kubecoder-controller` | `kubecoder-controller` | 8080 | the FastAPI control plane |
-| `manual` | `kubecoder-manual` | 8081 | static nginx over the built [operator manual](../conventions/operator-manual.md), plus the desktop extension's published VSIX and version manifest on a path of their own ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)) |
+| `manual` | `kubecoder-manual` | 8081 | static nginx over the built [operator manual](../conventions/operator-manual.md), plus the desktop extension's published VSIX and version manifest on a path of their own ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). Where the deployment hands it no address of KubeCoder's, it also [asks the controller for one](../conventions/operator-manual.md#an-instances-own-names-are-written-into-what-it-serves-d261), over pod loopback |
 | `tunnel-reclaim` | `kubecoder-tunnel-reclaim` | 8092, loopback | the dev-tunnel reclaim actuator |
 
 This repository builds all four, and every one the pod runs must be in the registry **before** the

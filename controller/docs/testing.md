@@ -63,7 +63,7 @@ a running watch, and the activity clock stays where `start()` seeded it — inst
 retry-and-replay path. A ceiling on that park would be a hazard rather than a safety net: one that
 fired would end the stream *cleanly*, which sends `_run` down the reconnect path and produces the full
 replay and re-seeded freshness clock the park exists to suppress. What bounds the teardown instead is
-the way out — it stops the loop and joins both watch threads and the watchdog under a timeout it
+the way out — it stops the loop and joins the watch threads and the watchdog under a timeout it
 asserts on, so a genuine hang fails loudly at the join. The production half of the same race is the
 [notification manager's guard](surfaces/notifications.md).
 
@@ -79,9 +79,9 @@ passing, and only a live thread fails.
   name-based check smears one leak across every test that runs in the leaked thread's window instead
   of naming the test that made it. The guard snapshots the live `WatchLoop` threads before the test
   and judges what is new.
-- **It matches the three names `WatchLoop.start()` uses exactly.** That is what keeps out the pooled
+- **It matches the four names `WatchLoop.start()` uses exactly.** That is what keeps out the pooled
   AnyIO / `ThreadPoolExecutor` workers, which legitimately outlive a single test, and the suite's own
-  test-local threads named `watch`. A test-local thread that *borrows* one of the three names is not
+  test-local threads named `watch`. A test-local thread that *borrows* one of the four names is not
   excluded and does not need to be — its own test joins it, so it is finished before the diff is
   taken.
 - **There is no grace window,** because a window is a hole in the check rather than a gentler form of
@@ -89,7 +89,7 @@ passing, and only a live thread fails.
   `watch.py`'s retry backoff and replays `on_change` only when it expires, so a window of any width
   passes a test whose body ran that long and hands its live threads to the next one.
 - **The one idiom that needs telling apart is the pre-armed stop flag** — a site that calls `stop()`
-  before `start()`. `start()` has no early return on the flag, so such a site spawns all three threads
+  before `start()`. `start()` has no early return on the flag, so such a site spawns every thread
   and joins none, and a teardown sample alone would race them. The guard patches `WatchLoop.start` for
   the test and records the threads of a start whose flag was *already* set: those can never open a
   stream, so they alone are joined (bounded, and a hang there still fails), while everything else is

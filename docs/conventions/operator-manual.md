@@ -3,8 +3,8 @@
 KubeCoder's **user-facing** documentation: how to configure an environment, what each `kc` command
 does, how the bot behaves, what survives a reset. It is an MkDocs (Material) site under `manual/`,
 served under `/help/` on the deployment's own origin (D158); the site has no address of its own, and
-the absolute one it carries is [stamped into it at container
-start](#an-instances-own-names-are-stamped-at-container-start-d261). How it is served is a separate
+the absolute one it carries is [written into it by the instance that serves
+it](#an-instances-own-names-are-written-into-what-it-serves-d261). How it is served is a separate
 topic — [controller-ingress.md](../platform/controller-ingress.md).
 
 ## Why it is not in `docs/`
@@ -30,8 +30,8 @@ not why it exists.
 `manual/Dockerfile`'s builder stage runs `mkdocs build --strict`, and that is the **only**
 structural check the pages get — the MkDocs toolchain sits outside every app environment
 ([uv-workspace.md](uv-workspace.md)), so no ruff or pytest run ever renders one. What pytest does
-reach under `manual/` is [the image's entrypoint
-script](#an-instances-own-names-are-stamped-at-container-start-d261) and nothing else. `--strict`
+reach under `manual/` is [the image's start-up
+scripts](#an-instances-own-names-are-written-into-what-it-serves-d261) and nothing else. `--strict`
 turns MkDocs' warnings into errors, and `mkdocs.yml` promotes four validations to warnings so they
 become build failures:
 
@@ -74,25 +74,45 @@ pathlib globs, so the single `*.md` entry crosses `/` and matches every page at 
 that way. A page not matched by a pattern is absent from both files **silently**: the globs feed only
 this plugin, so the page's HTML still builds and ships and `--strict` stays green.
 
-## An instance's own names are stamped at container start (D261)
+## An instance's own names are written into what it serves (D261)
 
 One image serves every stage (D178), so the site cannot be built for an address, nor for the DNS
-suffix environments are named under. It is built with a **placeholder** for each, and
-`manual/docker-entrypoint.d/40-substitute-manual-origin.sh` writes the serving instance's own over
-them before nginx starts:
+suffix environments are named under. It is built with a **placeholder** for each. The image holds it as
+it was built, outside the nginx root, and
+`manual/docker-entrypoint.d/40-substitute-manual-origin.sh` writes the one that is served from it, with
+the serving instance's own names in their place:
 
 | Placeholder | What it stands for | Taken from |
 | --- | --- | --- |
 | `https://kubecoder.example.com`, the `site_url` default in `mkdocs.yml` | the instance's own origin | `KUBECODER_EXTERNAL_BASE_URL`: the chart passes `controllerConfig.externalBaseUrl` verbatim, no `/help/` suffix |
 | `envs.example.com` | the DNS suffix of its environments | `KUBECODER_DNS_SUFFIX`: `controllerConfig.exposure.dnsSuffix` |
 
-The stock nginx entrypoint runs the script because the image declares no `ENTRYPOINT` of its own. A
-name that is unset or empty keeps its placeholder. So the pages read true on whichever instance
-serves them, and what a reader copies from one works there, while the source names nobody's
-deployment. `manual/tests/test_substitute_manual_origin.py` executes the script against a fixture
-tree.
+The stock nginx entrypoint runs the script at container start, because the image declares no
+`ENTRYPOINT` of its own. So the pages read true on whichever instance serves them, and what a reader
+copies from one works there, while the source names nobody's deployment.
 
-It rewrites the **whole served tree**, not an enumerated set of mechanical files: the
+**An instance that is handed no address asks the controller for it.** Where
+`KUBECODER_EXTERNAL_BASE_URL` is empty, `60-follow-own-address.sh` leaves `follow_own_address.py`
+running beside nginx. Every ten seconds that asks the controller in the same pod for `GET /address`
+([own-address.md](../../controller/docs/architecture/own-address.md)), and after each change runs the
+script again with the answer, and the one that
+[publishes the desktop extension](../../vscode-desktop/docs/packaging.md) with it. So an address that
+comes late or changes needs no restart. Until there is one the pages keep the placeholder, and so again
+when the controller answers that it has none; no answer at all changes nothing. Since the script also
+runs while nginx serves, each file is written aside and moved in, whole.
+
+**An instance without a DNS suffix has no names for its environments.** There a passage that gives an
+environment's address, `<env-id>.envs.example.com`, says `<IP address on the environment's card>`
+instead, and the name of an offloaded port becomes that address with `<port>`, in the form its link has
+there ([https-offload.md](../../controller/docs/kubernetes/https-offload.md)). What has the suffix
+without `<env-id>`, such as `*.envs.example.com`, stays, so such a passage has to say that it takes DNS.
+
+**A script that fails never stops the container**, since without it the controller's pod takes no
+traffic ([controller-pod-containers.md](../platform/controller-pod-containers.md)). It logs the failure,
+and the image's own build runs both writing scripts once, so an image that can't write its names is
+never pushed. `manual/tests/` executes the scripts against a fixture tree.
+
+It rewrites the **whole site**, not an enumerated set of mechanical files: the
 `<link rel="canonical">` on every page, `sitemap.xml` and its `sitemap.xml.gz` twin (decompressed,
 substituted, recompressed — no text tool can see inside it), `llms.txt`, `llms-full.txt`, the
 per-page `.md` copies the llmstxt plugin emits, Material's `search_index.json`, and the page prose
@@ -127,9 +147,10 @@ sentence fail that reader:
   [toolchain-scope.md](toolchain-scope.md) has the rule and where it stops. Nothing in the build
   catches this one — the written rule is the whole guard.
 - **A name of somebody's own infrastructure.** Every instance serves the same page and each stamps
-  its own names into it ([above](#an-instances-own-names-are-stamped-at-container-start-d261)), so
+  its own names into it ([above](#an-instances-own-names-are-written-into-what-it-serves-d261)), so
   `kubecoder.example.com` is how a page writes the instance's address and
-  `<env-id>.envs.example.com` an environment's. Any other host, registry, owner, node or pool is
+  `<env-id>.envs.example.com` an environment's, in exactly that form and in words that hold for an IP
+  address as well: "address", and never "hostname". Any other host, registry, owner, node or pool is
   made up, a host on `example.com`, and reads the same on every copy. A made-up host may contain
   neither placeholder, which `test_no_other_name_in_the_manual_contains_a_placeholder` holds. A
   sentence true of only one instance is wrong on the copies it is not describing: where a page means

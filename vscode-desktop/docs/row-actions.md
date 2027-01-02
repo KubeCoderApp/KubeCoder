@@ -55,7 +55,7 @@ The two open pairs are [open-transports.md](open-transports.md); create-session 
 
 **A verb the environment's status cannot take is absent from the row, not offered and refused after
 the press.** Every conditional verb carries a status gate: the lifecycle slot below; create-session
-and the Samba folder on `running` alone; both open pairs on `running` alone
+and the Samba folder on `running` alone; both open pairs on `running`
 ([open-transports.md](open-transports.md)); and the four context-menu verbs one gate each.
 
 For those four the gate is the **bot's own**, verb for verb, so the fleet's two surfaces offer the

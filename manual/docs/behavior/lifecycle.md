@@ -172,14 +172,14 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
   has gone bad since the pod was built, ownership that could not be applied, an outdated worker, a
   setup command that failed, a tool container that restarted, a web editor that is not answering, an
-  image builder or fleet reach the deployment does not have.
+  image builder or fleet reach the deployment does not have, no IP address from the load balancer.
   Warnings show on a running environment, which is the point of having them: the status alone would
   not.
 
   "Running" is not the same as "doing what you asked for", and the warning is the only thing that
   says so.
 
-Eight warnings ask something specific of you:
+Nine warnings ask something specific of you:
 
 - **the environment's manifest is invalid** — the environment was built from a `config.yaml`
   KubeCoder accepted, and the copy on disk has gone bad since, so it is reported with **no services
@@ -207,6 +207,12 @@ Eight warnings ask something specific of you:
   agent in it can act only on this environment. As with the image builder, the environment's own
   file is right and editing it changes nothing: **this one is for whoever runs KubeCoder**.
   Everything else about the environment works as usual.
+- **the environment has no IP address** — the load balancer gave it none, and your KubeCoder has no DNS
+  for its environments, so nothing outside the cluster can reach its ports, SSH or file share, and its
+  card has no links to them. Everything inside it runs as usual. The usual cause is an address range
+  that is full, since every environment holds its address until you delete it, also while it is
+  stopped. **Delete an environment you no longer need, or have whoever runs KubeCoder look at the load
+  balancer.** The links appear and the warning goes by itself once the address is there.
 - **a tool container restarted** — one of the environment's
   [tool containers](../reference/config-yaml.md#tools) went down and came back on its own. It comes
   back from its **image**, so anything a checkout's

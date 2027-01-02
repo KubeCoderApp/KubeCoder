@@ -531,17 +531,18 @@ _SETUP_BUDGET = 2400
 
 # The `Open in Headlamp` deep link's own ceiling (R5 / R-024). The link belongs to the setup-failed
 # block, and its URL is `Environment.logs_url` — a contract string MINTED BY THE CONTROLLER
-# (`<externalBaseUrl>/logs/<envId>`, D171), which 307-redirects to the operator's real Headlamp deep
-# link. The bot holds no URL of its own and substitutes nothing: it renders what the snapshot hands
-# it. That makes the realistic length small (an origin + `/logs/` + a <=57-char env id), but it is
-# still an unvalidated string off the wire, so both safety rules stay: a rendered line longer than
-# this ceiling is dropped entirely (a truncated href is a dead link — better no link than a broken
-# one), and on the failed-STEPS branch a line that does render comes OFF the step ceiling in
-# _setup_section, so that section's total stays within _SETUP_BUDGET. Counting the link in rather
-# than appending it on top of _SETUP_BUDGET is what closed the 4096 overshoot in slice 085, and the
-# arithmetic below still leans on it. The other branch that carries the link — a bare `Setup failed`
-# with no per-step detail to charge anything against — does no such arithmetic: at one 12-char line
-# plus a link capped here, it is ~415 chars against a 2400 ceiling with nothing to displace.
+# (`/logs/<envId>` under KubeCoder's own address, D171), which 307-redirects to the operator's real
+# Headlamp deep link. The bot holds no URL of its own and substitutes nothing: it renders what the
+# snapshot hands it. That makes the realistic length small (an origin + `/logs/` + a <=57-char env
+# id), but it is still an unvalidated string off the wire, so both safety rules stay: a rendered
+# line longer than this ceiling is dropped entirely (a truncated href is a dead link — better no
+# link than a broken one), and on the failed-STEPS branch a line that does render comes OFF the step
+# ceiling in _setup_section, so that section's total stays within _SETUP_BUDGET. Counting the link
+# in rather than appending it on top of _SETUP_BUDGET is what closed the 4096 overshoot in slice
+# 085, and the arithmetic below still leans on it. The other branch that carries the link — a bare
+# `Setup failed` with no per-step detail to charge anything against — does no such arithmetic: at
+# one 12-char line plus a link capped here, it is ~415 chars against a 2400 ceiling with nothing to
+# displace.
 _HEADLAMP_LINK_BUDGET = 400
 
 # A modest fixed cap on the per-step command line's rendered length — commands are normally
@@ -626,10 +627,10 @@ _NOTIFICATION_BUDGET = 3900
 # hardest) and every issue-list shape against every per-field cap maxed simultaneously, across
 # every link shape the renderer can produce: one sized exactly at _HEADLAMP_LINK_BUDGET (the
 # longest _headlamp_link can emit, since anything past it is dropped whole), the realistic
-# ~85-char link the controller mints (`<externalBaseUrl>/logs/<envId>`, D171 — the bot holds no
-# template of its own), and no link at all. Neither the link nor the issues raise the maximum,
-# since the steps give way by at least what each costs — each branch's maximum is reachable with a
-# link and without one alike (the two displacements round against each other, so a given card
+# ~85-char link the controller mints (`/logs/<envId>` under KubeCoder's own address, D171 — the bot
+# holds no template of its own), and no link at all. Neither the link nor the issues raise the
+# maximum, since the steps give way by at least what each costs — each branch's maximum is reachable
+# with a link and without one alike (the two displacements round against each other, so a given card
 # lands a little BELOW the maximum rather than ON it):
 #     error branch   (issues, no ports / no samba)                               max 3110  < 4096
 #     running branch (issues + ports ≈425 + samba ≈95)                           max 3637  < 4096

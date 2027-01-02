@@ -19,13 +19,15 @@ reach for a module-level global or a lazily-initialised singleton: a second inst
 cache, the metadata store or a worker-status cache would silently split state that the design
 assumes is shared. The wiring is explicit about that in one place — the same `WorkerStatusCache`
 instance is handed to the notification manager that writes it and to the store that reads it, so the
-projection reads exactly what the SSE path wrote (D044).
+projection reads exactly what the SSE path wrote (D044). `OwnAddress` is shared the same way, between
+the watch that feeds it and every reader of a link to KubeCoder ([own-address.md](own-address.md)).
 
 `ControllerContext`'s fields fall into five groups, and it is worth recognising the group rather
 than memorising the roster:
 
 - **ambient inputs** — `settings`, `config`, and the `K8sClient`;
-- **state** — the metadata store, the live pod/Service cache, the worker-status cache, the
+- **state** — the metadata store, the live pod/Service cache, KubeCoder's own address, the
+  worker-status cache, the
   `EnvironmentStore` projection over them, the two state-stream hubs and the notification cursor
   store;
 - **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
@@ -77,13 +79,13 @@ Kubernetes objects the environment service applies.
 
 **Infrastructure layer** — `k8s.py` is the *only* module that touches the `kubernetes` client;
 `gitclient.py`, `worker_client.py`, `metadata.py`, `live.py` (the cache the watch feeds),
-`watch.py`, `manifest_reader.py` and `image_digests.py` (the bring-up's registry digest lookup and
-its cache ConfigMap, D274). Beside them sit the pure
-derivations that carry no I/O and are shared across services: `status.py` (the op × pod truth
-table), `layout.py` (the single on-disk env-layout derivation, D122),
-`naming.py` (env-id generation and every derived object name), `path_glob.py` (the env file find's
-glob automaton), `constants.py` (the labels stamped on
-every per-env object, D046), and `quantity.py` (Kubernetes memory arithmetic).
+`own_address.py` (`OwnAddress`, fed by it too), `watch.py`, `manifest_reader.py` and
+`image_digests.py` (the bring-up's registry digest lookup and its cache ConfigMap, D274). Beside
+them sit the pure derivations that carry no I/O and are shared across services: `status.py` (the op
+× pod truth table), `layout.py` (the single on-disk env-layout derivation, D122), `naming.py`
+(env-id generation and every derived object name), `path_glob.py` (the env file find's glob
+automaton), `constants.py` (the labels stamped on every per-env object, D046), and `quantity.py`
+(Kubernetes memory arithmetic).
 
 That last group is where a reinvented helper is most likely to appear. A path under the ZFS root, an
 object name, a label selector or a memory comparison already has exactly one derivation — use it,

@@ -95,8 +95,8 @@ applicationComponents:
       The operator manual (D158) — the MkDocs site built strict from manual/ —
       served by nginx under /help/ as the controller pod's manual sidecar,
       beside the desktop extension's packaged VSIX and version manifest under
-      /desktop/. One image serves every stage; at container start each instance
-      writes its own names into what it serves (D178).
+      /desktop/. One image serves every stage; each instance writes its own names
+      into what it serves (D178).
     introduced: 2026-07-14
     lifecycle: active
     stereotype: SoftwareProduct

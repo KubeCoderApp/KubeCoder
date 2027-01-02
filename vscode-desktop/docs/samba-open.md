@@ -5,8 +5,8 @@ the check that goes in front of the Windows one. The row's other verbs are
 [row-actions.md](row-actions.md).
 
 The folder button is on a row under three gates, the same three the bot's card runs for its SMB
-line: the deployment composes the Samba sidecar, the environment is `running`, and its DNS name is
-populated.
+line: the deployment composes the Samba sidecar, the environment is `running`, and it is reached at a
+host, `endpoints.host`, which is its DNS name or its IP address.
 
 The share is fixed at `/work` and carries no username — the share is authenticated and the client
 prompts for the account, so baking one in only makes the path wrong for everyone else. Both
@@ -15,8 +15,8 @@ and whether anything runs before the open:
 
 | Platform | The URL the opener takes | Before the open |
 | --- | --- | --- |
-| Windows | `file://<dnsName>/work`, which *is* the UNC path `\\<dnsName>\work` | the share is checked — a check that did not reach it opens nothing |
-| everything else | `smb://<dnsName>/work` — gvfs's and KIO's scheme | nothing |
+| Windows | `file://<host>/work`, which *is* the UNC path `\\<host>\work` | the share is checked — a check that did not reach it opens nothing |
+| everything else | `smb://<host>/work` — gvfs's and KIO's scheme | nothing |
 
 The platform is branched on **once**, in `sambaTarget`, which answers the URL and — on Windows
 alone — the UNC path beside it. Carrying that path *is* "probe first": what the press branches on

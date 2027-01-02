@@ -161,13 +161,14 @@ their error text is two sentences. A Secret's line carries its name, never its d
 style is [code-style.md](../code-style.md).
 
 A **read** logs only when its result changes the branch taken, and then at its own call site — never
-inside the shared `get_pod`/liveness seams, which cannot see why the read was taken. Four qualify:
+inside the shared `get_pod`/liveness seams, which cannot see why the read was taken. Five qualify:
 `create_pod`'s classify above (all four outcomes, the `failed` one at WARNING); `wait_for_pod_gone`
 when it actually had to poll (how long, or the cap hit — both lines neutral about who deleted the
-pod, since only the caller knows); and the two confirming reads that live elsewhere, the pod-alive
-stamp's ([pod-alive-marker.md](../state/pod-alive-marker.md)) and the departure detector's
-([departure.md](../lifecycle/departure.md)). Everything else stays quiet: the watch is the record of
-what *exists*, this seam records what the controller *did*.
+pod, since only the caller knows); `wait_for_service_address` on the same terms, its cap at WARNING
+([provisioning.md](../lifecycle/provisioning.md#compose-and-apply)); and the two confirming reads
+that live elsewhere, the pod-alive stamp's ([pod-alive-marker.md](../state/pod-alive-marker.md)) and
+the departure detector's ([departure.md](../lifecycle/departure.md)). Everything else stays quiet:
+the watch is the record of what *exists*, this seam records what the controller *did*.
 
 The tolerant metrics reads are the one exception, and they invert the rule: they log on **failure**
 rather than on a branch, because a failure is the whole of what they report to their caller. What

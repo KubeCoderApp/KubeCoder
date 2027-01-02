@@ -18,9 +18,11 @@ is a literal there. It emits, in order:
   ([worker-delivery.md](worker-delivery.md));
 - `KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROL_PORT`, `KUBECODER_WORK_ROOT`,
   `KUBECODER_CONTROLLER_URL`, `KUBECODER_MANUAL_URL` — the operator manual's public address,
-  `<externalBaseUrl>/help/`, derived rather than configured, so no deployment carries a key of its
-  own for it — and the two path pointers `KUBECODER_ENV_JSON` / `KUBECODER_TOOL_ACTIVATION_JSON`
-  into the mounted ConfigMap ([env-configmap.md](env-configmap.md));
+  `/help/` under [KubeCoder's own](../architecture/own-address.md) as that stands when the pod is
+  composed; derived rather than configured, so no deployment carries a key of its own for it, and
+  **omitted** while KubeCoder has no address — and the two path pointers `KUBECODER_ENV_JSON` /
+  `KUBECODER_TOOL_ACTIVATION_JSON` into the mounted ConfigMap
+  ([env-configmap.md](env-configmap.md));
 - `KUBECODER_IMAGE_BUILDER_SOCKET`, the dev-side path of the builder's socket, **omitted entirely**
   when the environment composes no builder — the `kaniko` client reads that absence as "this
   environment has no image builder" and says so, rather than statting a path and guessing

@@ -26,12 +26,16 @@ operating on the entry object it captured.
 
 create/start/reset capture the env's generation at **submit** time (`gate.current`) and pass it to
 `_bring_up`. stop/kill/delete bump it (`gate.supersede`) before their pod mutation. A bring-up
-applies or creates an object only while its captured generation is still current, re-checking at
-exactly three **safe points**:
+applies or creates an object only while its captured generation is still current, re-checking at the
+four **safe points** of `SafePoint`:
 
 1. **before the object-apply block** — if superseded, abort having applied nothing;
-2. **immediately before `create_pod`** — narrows the window between the decision and the pod existing;
-3. **immediately after `create_pod`** — if superseded during the create, delete the pod it just made
+2. **while it waits for the env's address**, at every poll and once more as the wait ends — in a
+   deployment without a DNS suffix alone, where the bring-up waits at all
+   ([provisioning.md](provisioning.md#compose-and-apply)). If superseded, abort with the Service applied
+   and nothing else, as any stopped env has one; a delete's teardown takes it;
+3. **immediately before `create_pod`** — narrows the window between the decision and the pod existing;
+4. **immediately after `create_pod`** — if superseded during the create, delete the pod it just made
    (the **compensating delete**), so no pod ever outlives a stop/delete.
 
 The slow clone/manifest/chown region holds no lock and is cancellable only at safe point 1. That is

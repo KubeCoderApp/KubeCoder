@@ -1,10 +1,26 @@
 # HTTPS edge offload
 
 A manifest port opts into HTTPS edge offload with `sslOffload: true`, valid only on an `http` port
-(`https` already means the app serves its own TLS): the edge terminates TLS for the port's own
-host, `<port-name>.<env-id>.<dnsSuffix>`, and forwards plain HTTP to the env, so the app absorbs no
-certificate (D086). The controller realises this with a per-port **front Service**, separate from
-the env's main LoadBalancer Service.
+(`https` already means the app serves its own TLS): where the deployment has an HTTPS proxy, that edge
+terminates TLS for the port's own host, `<port-name>.<env-id>.<dnsSuffix>`, and forwards plain HTTP to
+the env, so the app absorbs no certificate (D086). The controller realises this with a per-port **front
+Service**, separate from the env's main LoadBalancer Service.
+
+## The link is https, with an edge and without one
+
+A port asks for offload because its page needs what a browser gives over HTTPS alone, such as Web
+Serial, so its link is never downgraded to plain HTTP. `env_shape._offloaded_port_url` gives it one
+of two forms:
+
+- **`https://<port-name>.<env-id>.<dnsSuffix>`, with no port, where an edge serves it.** Two settings
+  together say that one does: a DNS suffix to name the host under, and an
+  `exposure.frontServiceAnnotations` that holds anything, since that map is what such an edge reads.
+- **`https://<host>:<port>` everywhere else**, on what the environment is reached at
+  ([env-exposure.md](env-exposure.md)) and with the port's own number, or no link while there is no
+  host. KubeCoder terminates no TLS itself and the program there speaks plain HTTP, so this link does
+  not open.
+
+The front Service below is composed for an offloaded port in both cases.
 
 ## Front Services and their marker label
 

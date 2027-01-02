@@ -93,8 +93,8 @@ Code and product conventions:
   objects plus a per-env `metadata.json` on ZFS (D019/D046); how each component rebuilds its view.
 - [conventions/secrets.md](conventions/secrets.md) — KubeCoder reads its Secrets by name, its chart makes
   none of them, and pods take a value **by reference** (D031); the catalog beside the control plane's own
-  and what may never stand in it, how a rotated value reaches a running environment (D312), and who
-  declares a key deciding how it fails (D176).
+  and what may never stand in it, why a test makes its key as it runs, how a rotated value reaches a
+  running environment (D312), and who declares a key deciding how it fails (D176).
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars carry the
   single `KUBECODER_` prefix (D106); the seven exempt upstream names, why catalog secrets are not
   among them, the three points that refuse a reserved name, and what sits outside the rule rather
@@ -105,7 +105,7 @@ Code and product conventions:
   standing exceptions, the `code` CLI behind the tunnel and the web editor among them.
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
   (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, the two
-  placeholders each instance writes its own names over at container start (D261) and what that
+  placeholders each instance writes its own names over as it serves the manual (D261) and what that
   forbids a page from naming, and the rule binding a user-visible change to its manual page.
 - [conventions/toolchain-scope.md](conventions/toolchain-scope.md) — what a toolchain image contains
   and which caches it declares belong to the repositories that build and declare it (D217): the two

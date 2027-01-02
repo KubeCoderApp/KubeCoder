@@ -37,11 +37,10 @@ routing, and the controller's own probes stay on `/healthz` and `/readyz`, which
 the container port directly rather than through here.
 
 `/desktop/` is where the **desktop VS Code extension's** packaged VSIX and its version manifest are
-published — two static files the manual sidecar writes beside the site when it starts, so a second
-path rather than a second container
-([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). It gets no bare-path
-`301` and no autoindex: those two paths are the whole surface and the extension addresses both by
-name.
+published — two static files the manual sidecar writes beside the site, so a second path rather than
+a second container ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). It
+gets no bare-path `301` and no autoindex: those two paths are the whole surface and the extension
+addresses both by name.
 
 TLS is terminated upstream by the deployment's edge proxy, which forwards plain http. The
 forwarded-header maps preserve an already-set `X-Forwarded-Proto` instead of overwriting it with

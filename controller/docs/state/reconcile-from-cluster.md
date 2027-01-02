@@ -25,8 +25,9 @@ controller's gathering seam — the sources, the join key, and what the projecti
    the file is no evidence either way — a manifest refused by a validator or by `compose` parses
    perfectly here.
 3. the live **pod and Service** snapshots from the watch cache (`live.py`) → phase, ready, node and
-   the LB IP, plus the container names the pod's spec declares ([watch.md](watch.md)). The env's DNS
-   name is **not** among them — it is derived from the env-id and the deployment's suffix, never read
+   the load balancer's addresses, plus the container names the pod's spec declares
+   ([watch.md](watch.md)). An address is what the env is reached at where it has no DNS name. The name
+   is **not** among them — it is derived from the env-id and the deployment's suffix, never read
    back off a live object ([env-exposure.md](../kubernetes/env-exposure.md)).
 4. the worker's **`GET /status`** (surface ③), held in the in-memory `WorkerStatusCache` keyed by
    env-id → tunnel state, advisory setup, whether the env is in use, and the env's whole Claude Code
@@ -150,7 +151,7 @@ Every controller-created object carries the two managed labels, `app.kubernetes.
 kubecoder` and `homelab.local/env-id: <env-id>` (`constants.env_labels`). The watch and every
 reconstruction select on `MANAGED_SELECTOR`; per-env object names derive from the env-id (`naming.py`),
 which is `<slug>-<6 hex>` — the slug from `owner/Name`, the hex for uniqueness — and is DNS-label-safe,
-so it also forms the `<env-id>.<dnsSuffix>` host
+so it also forms the `<env-id>.<dnsSuffix>` name
 ([env-exposure.md](../kubernetes/env-exposure.md)). **A new per-env object must carry both labels or
 it is invisible to the controller.** The one object that shares the env-id label and is deliberately
 *not* the env's Service is the HTTPS-offload front Service — see

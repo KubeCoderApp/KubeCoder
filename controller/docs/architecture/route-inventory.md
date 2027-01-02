@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 63 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 65 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the three open redirects have their own doc,
@@ -72,7 +72,7 @@ open redirect above at this route layer and in the projection, never in the serv
 
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |
-| `GET /environments/{envId}/ssh/open` | redirect to the worker's `vscode://…/ssh-remote+ubuntu@…` deep link (D089) | open | `307`, or a bare `404` |
+| `GET /environments/{envId}/ssh/open` | redirect to the env's `vscode://…/ssh-remote+ubuntu@<host>/…` deep link, which the controller builds (D089) | open | `307`, or a bare `404` |
 
 The transport carries no guarded route at all: it is deployment-wide with no start/stop, so the only
 thing surface ① offers is this redirect and the `capabilities.sshd` block on the env snapshot
@@ -171,7 +171,7 @@ file is present and unreadable, ahead of any `404`.
 | --- | --- | --- | --- |
 | `POST /prompt-runs` | run one prompt now, as a timer's run, with no timer; its outcome goes to the optional `webhookUrl` alone ([prompt-runs.md](../timers/prompt-runs.md)) | operator | `202` `PromptRunAccepted`, `422` on a rule of the request |
 
-## Repos, profiles, capacity, usage, catalog, logs
+## Repos, profiles, capacity, usage, catalog, logs, own address
 
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |
@@ -182,6 +182,7 @@ file is present and unreadable, ahead of any `404`.
 | `GET /usage` | the Claude subscription's five-hour and weekly usage as the controller's poll last read it, and the endpoint's whole answer raw beside it; the route never calls the endpoint ([usage.md](../surfaces/usage.md)) | operator | `200` `UsageReading`, always |
 | `GET /catalog` | the deploy-time services/toolchains/secret-names/profiles view `kc catalog` reads, the secrets every env already receives marked (D182) | open | `200`, always |
 | `GET /logs/{envId}` | redirect to the env's container logs in Headlamp (D171) | open | `307`, or a bare `404` |
+| `GET /address` | what KubeCoder is reached at, and the manual's address under it, both null while it has none ([own-address.md](own-address.md)) | open | `200` `ControllerAddress`, always |
 
 Repo discovery's own rules are [repo-discovery.md](../config/repo-discovery.md); the catalog's
 sources and its degrade-to-empty rule are [catalogs.md](../config/catalogs.md) and
@@ -191,6 +192,6 @@ sources and its degrade-to-empty rule are [catalogs.md](../config/catalogs.md) a
 
 FastAPI serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc` on its own, and the
 app factory overrides none of them, so the LAN-exposed unauthenticated surface is larger than the
-eight *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
+nine *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
 `test_unauthenticated_surface_is_exactly_the_known_routes` pins both sets by probing every declared
 route without a token.

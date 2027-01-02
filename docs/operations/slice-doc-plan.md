@@ -84,8 +84,9 @@ Run what the changes touch:
 - The affected components' gates where doc-comment surfaces or doc-adjacent code changed.
 - No gate reads the deploy repository's pages. Resolve each link on a page you changed there by hand,
   and after renaming or removing a page here, those that point at it from there.
-- After an edit in HelmCharts, `kc project test` from its root, and the scan that stands before its
-  push, by the command in [slice-test-plan.md](slice-test-plan.md) §2 step 4. A hit in a commit of
+- After an edit in HelmCharts, `kc project test` from its root.
+- After an edit there or in this repository, the scan that stands before each one's push, over your own
+  commits, by the command in [slice-test-plan.md](slice-test-plan.md) §2 step 4. A hit in a commit of
   yours you take out by amending that commit, since a later one that undoes it leaves it a hit.
 
 Mechanical suite breakage goes to the `dev:test-fixer` sub-agent; anything non-mechanical is a

@@ -132,14 +132,15 @@ wins. The real security control is the env-scoped guard, whichever token carries
 
 ## The open surface is larger than the routes this API declares
 
-Eight declared routes carry no guard, each deliberately: `/healthz` and `/readyz` are
-machine-called Kubernetes probes; `GET .../tunnel/open`, `GET .../ssh/open` (both D089) and
-`GET /logs/{envId}` (D171) are browser-followed operator links
-([redirect-routes.md](redirect-routes.md)); `GET /catalog` (D182) is the in-pod-facing catalog read;
-and `POST /clients/enrollments` with `GET /clients/enrollments/{requestId}` are the pair a machine
-holding no credential has no bearer to call anything else with
-([client-enrollment.md](client-enrollment.md)) — neither of which mints, since the approval that
-does is guarded.
+Nine declared routes carry no guard, each deliberately: `/healthz` and `/readyz` are machine-called
+Kubernetes probes; `GET .../tunnel/open`, `GET .../ssh/open` (both D089) and `GET /logs/{envId}`
+(D171) are browser-followed operator links ([redirect-routes.md](redirect-routes.md)); `GET
+/catalog` (D182) is the in-pod-facing catalog read; `GET /address` is asked by the `manual`
+container of the controller's own pod, which holds no credential, and tells a caller only what it
+has reached already ([own-address.md](own-address.md)); and `POST /clients/enrollments` with `GET
+/clients/enrollments/{requestId}` are the pair a machine holding no credential has no bearer to call
+anything else with ([client-enrollment.md](client-enrollment.md)) — neither of which mints, since
+the approval that does is guarded.
 
 **Why `/catalog` is open.** An env principal *cannot* authenticate on it — the route has no
 `{env_id}` path param, so the guard resolves no route env and would `403` every env principal — and
@@ -158,16 +159,16 @@ and an empty deployment-wide map, never a partial one, while still answering `20
 never returns an error status. The
 principal model and the whitelist are untouched by it.
 
-Those eight are **not the whole unauthenticated surface**, and an audit must not stop there. FastAPI
+Those nine are **not the whole unauthenticated surface**, and an audit must not stop there. FastAPI
 serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc`, and the app factory overrides
-none of them, so the LAN-exposed open surface is **twelve** routes: the eight this API declares plus
+none of them, so the LAN-exposed open surface is **thirteen** routes: the nine this API declares plus
 the four the framework adds, of which `/openapi.json` publishes every documented path, parameter and
 schema. The ingress catch-all carries them
 ([controller-ingress.md](../../../docs/platform/controller-ingress.md)). Both sets are pinned by
 `test_unauthenticated_surface_is_exactly_the_known_routes`, which probes every declared route
 without a token rather than inspecting its dependencies.
 
-Of the eight, `/logs/{envId}` is the one that reflects unvalidated caller input into a response
+Of the nine, `/logs/{envId}` is the one that reflects unvalidated caller input into a response
 header; evaluate it on the two properties that bound its `Location` rather than on a principal it
 deliberately has none of ([redirect-routes.md](redirect-routes.md)). The enrollment pair takes
 caller input too, and both of its inputs are bounded before they reach anything: the requested name

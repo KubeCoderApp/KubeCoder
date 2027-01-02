@@ -51,12 +51,11 @@ The reported `url` is a `vscode://vscode-remote/tunnel+<tunnel-name>/<path>?wind
 link the worker builds from the tunnel name + a workspace rule — **not** the web URL. The path is
 rooted at the *relative* form of the working dir (`work/<project>`); when exactly one
 `*.code-workspace` file sits in the project root the path points at that file, otherwise (zero or
-two-plus) at the folder. That path rule is shared code: the
-[sshd capability](sshd.md)'s `ssh-remote+ubuntu@<host>` deep link carries the identical path, so the
-two transports open the same thing. The `?windowId=_blank` query parameter opens the project in a **new** local
-window; without it VS Code obeys the operator's own `window.openFoldersInNewWindow` setting. The
-operator-facing https redirect that fronts this deep link is controller/bot-scoped (D089); the worker
-only emits the `vscode://` link.
+two-plus) at the folder. The [sshd capability](sshd.md#what-a-window-opens) and the [web
+editor](editor.md) go by the same rule, so all three open the same thing. The `?windowId=_blank`
+query parameter opens the project in a **new** local window; without it VS Code obeys the operator's
+own `window.openFoldersInNewWindow` setting. The operator-facing redirect that fronts this deep link
+is controller/bot-scoped (D089); the worker only emits the `vscode://` link.
 
 ## Auth by reference, per-env tunnel id (D110, refines D088)
 

@@ -40,14 +40,17 @@ the welcome the operator signed off:
 >
 > You can use the bar below to get around.
 
-The link is the deployment's own manual, `KUBECODER_MANUAL_URL`
-([../conventions.md](../conventions.md)): an anchor whose text is the address itself, HTML-escaped,
-with no preview. Every `/start` — with or without a live message known, and mid-flow too — sends the
+The link is the deployment's own manual: `KUBECODER_MANUAL_URL` where the deployment sets it
+([../conventions.md](../conventions.md)), else what the controller answers at that moment
+([own-address.md](../../../controller/docs/architecture/own-address.md)). It is an anchor whose text
+is the address itself, HTML-escaped, with no preview. While KubeCoder has no address, or the
+controller doesn't answer, the sentence on the manual is left out and the rest of the welcome goes
+out as it is. Every `/start` — with or without a live message known, and mid-flow too — sends the
 carrier silently and then Home below it. Nothing deletes, records or edits a carrier, so the welcome
 stays above the app's message, and a repeat `/start` adds one more and leaves the earlier ones where
 they are. `/start` is the only send that installs the bar. Any other fresh send — a chat's first
-message other than `/start`, the first send after a bot restart — is the view alone; a chat that
-has lost the bar gets it back with `/start`.
+message other than `/start`, the first send after a bot restart — is the view alone; a chat that has
+lost the bar gets it back with `/start`.
 
 That the bar stays in a client is Telegram client behaviour the in-process transport cannot prove.
 The suite pins the payloads, its fake Telegram refusing an edit of a bar-carrying message as Telegram

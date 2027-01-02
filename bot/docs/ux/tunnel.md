@@ -16,12 +16,12 @@ stale snapshot carries — and where the deployment composes no tunnel the worke
 capability and answers the start route `409`, so the button could not work. Where it is on, the
 button's identity depends on the live tunnel state in the env snapshot:
 
-- **`active` with a surfaced https `url`** → an **`Open tunnel`** URL button that opens that link
+- **`active` with a surfaced `url`** → an **`Open tunnel`** URL button that opens that link
   directly, client-side. No callback, no sub-screen.
 - **Otherwise** → a **`Start tunnel`** callback button.
 
 A Telegram inline URL button accepts only `http(s)` and `tg` schemes, so `Open tunnel` is possible only
-because the surfaced URL is an https link: the controller offloads a tokenless redirect to the
+because the surfaced URL is an `http(s)` link: the controller offloads a tokenless redirect to the
 `vscode://` deep link. The bot is a pure renderer of the URL it is handed — it constructs nothing.
 
 ## Starting one

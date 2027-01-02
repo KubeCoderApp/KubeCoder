@@ -77,7 +77,7 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 
 - [packaging.md](packaging.md) — what CI packages and the version manifest beside it (D230), how
   the manual sidecar and the pod ingress publish both from the serving instance's own origin, which
-  the sidecar writes into the package at its start (D316), and the self-update loop: quiet end to
+  the sidecar writes into the package as soon as there is one (D316), and the self-update loop: quiet end to
   end and asking nothing (D239), one uncoordinated window at a time, the one field that is its whole
   memory, and the per-version VSIX no window can hand over half-written.
 - [testing.md](testing.md) — the compiled-suite layout and the two-step component gate, the

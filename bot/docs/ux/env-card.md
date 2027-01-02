@@ -82,12 +82,12 @@ here would make the card the one surface that stops rendering an entry the chann
 divide the fact rather than repeat it — the entry names *which* commands failed and where to fix
 them, this section carries *what they printed*.
 
-**The bot holds no URL and builds none.** `Environment.logsUrl` is the controller's own short redirect
-link, which 307s to the operator's real Headlamp deep link; the bot takes it verbatim and HTML-escapes
-it, performs no `{env_id}` substitution, and has no config knob for it. That is what makes the link
-unmisconfigurable from here: the controller nulls `logsUrl` exactly when its own route would 404, and
-a null means no line at all. This is the adapter rule in its strict form — the bot renders what it is
-handed.
+**The bot holds no URL and builds none.** `Environment.logsUrl` is the controller's own short
+redirect link, which 307s to the operator's real Headlamp deep link; the bot takes it verbatim and
+HTML-escapes it, performs no `{env_id}` substitution, and has no config knob for it. That is what
+makes the link unmisconfigurable from here: the controller nulls `logsUrl` wherever the link would
+lead nowhere, and a null means no line at all. This is the adapter rule in its strict form — the bot
+renders what it is handed.
 
 The link is still an unvalidated string off the wire, so a rendered line longer than
 `_HEADLAMP_LINK_BUDGET` is **dropped whole** rather than clamped: a truncated `href` would be a dead
@@ -106,19 +106,21 @@ Each line's label and url are clamped and the list is capped, with the remainder
 
 ## The samba `/work` share line
 
-One copyable `<code>` line in the Windows UNC form `Files (SMB): \\<dns_name>\work`, built from the
-env's existing `endpoints.dns_name`. Like the non-URL port links it is **body text, not a button** — a
-UNC path is not a tappable Telegram URL. It carries **no username**: the share is authenticated, but
-the client prompts for the account, so baking one operator's name into a copyable path only makes it
-wrong for everyone else. The share name `work` is hard-coded and the default `:445` is omitted.
+One copyable `<code>` line in the Windows UNC form `Files (SMB): \\<host>\work`, built from the one
+host the env is reached at, `endpoints.host`
+([env-exposure.md](../../../controller/docs/kubernetes/env-exposure.md)). Like the non-URL port
+links it is **body text, not a button** — a UNC path is not a tappable Telegram URL. It carries **no
+username**: the share is authenticated, but the client prompts for the account, so baking one
+operator's name into a copyable path only makes it wrong for everyone else. The share name `work` is
+hard-coded and the default `:445` is omitted.
 
 Three gates, all required:
 
 1. **`capabilities.samba.enabled`** — the deployment-wide signal that the controller composed the
    Samba sidecar into env pods at all. With samba absent fleet-wide the line is *absent*, not dead.
 2. **The env is `running`** — the share is reachable only while the pod is up.
-3. **`dns_name` is populated** — a just-started env whose DNS name is not yet set would otherwise
-   print a broken path.
+3. **The env has a `host`** — one that is reached at nothing, its address not there yet, would
+   otherwise print a broken path.
 
 The capability bit means *composed*, not *up*, which is why gates 2 and 3 sit on top of it rather than
 being folded into it.

@@ -111,8 +111,8 @@ frame that names no folder opens:
 - **The base path** names the env by its id, never its display name, so a rename moves nothing. The
   controller derives the same path for its read (`naming.editor_base_path`).
 - **The default folder** is the launch folder, or `--default-workspace` with the one
-  `.code-workspace` file at its top level — the deep links' rule (`deepLinkPath`) as a path on disk,
-  applied at each start (`editorLaunch`).
+  `.code-workspace` file at its top level — the tunnel deep link's rule (`deepLinkPath`) as a path on
+  disk, applied at each start (`editorLaunch`).
 - **No `--server-data-dir`**, so the server keeps its data, its extensions included, in
   `~/.vscode-server` beside Remote-SSH's — the folder the extension installer writes
   ([vscode-extension.md](../vscode-extension.md)). **No `--cli-data-dir`**: the CLI data dir rides

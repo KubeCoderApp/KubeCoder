@@ -50,16 +50,15 @@ present, so a bodyless op stays byte-for-byte the wire the worker's no-body path
 
 The session proxy mirrors the worker's session ops one-for-one, session start among them; the
 launch-cwd list is no proxy — the controller computes it off the share
-([launch-cwds.md](launch-cwds.md)). Start is a **whole-model** passthrough: the parsed `SessionStartRequest` is dumped
-by alias with its unset fields dropped and posted as it stands, so nothing on the way down enumerates
-a field and a body the route accepted reaches the worker verbatim. A start given no body sends none;
-one given an empty body sends an empty body. The controller validates neither half of it — the
-operator's chosen launch `cwd` resolves by the worker's single rule (D091, D104), and the first
-instruction is the worker's to hand the launched session
-([first-instruction.md](../../../worker/docs/sessions/first-instruction.md)). The tunnel proxy is
-the same shape; the `url` the worker reports is rewritten into the
-https redirect link at the route layer, not here (D089,
-[redirect-routes.md](../architecture/redirect-routes.md)).
+([launch-cwds.md](launch-cwds.md)). Start is a **whole-model** passthrough: the parsed
+`SessionStartRequest` is dumped by alias with its unset fields dropped and posted as it stands, so
+nothing on the way down enumerates a field and a body the route accepted reaches the worker
+verbatim. A start given no body sends none; one given an empty body sends an empty body. The
+controller validates neither half of it — the operator's chosen launch `cwd` resolves by the
+worker's single rule (D091, D104), and the first instruction is the worker's to hand the launched
+session ([first-instruction.md](../../../worker/docs/sessions/first-instruction.md)). The tunnel
+proxy is the same shape; the `url` the worker reports is rewritten into the redirect link at the
+route layer, not here (D089, [redirect-routes.md](../architecture/redirect-routes.md)).
 
 ### The headless drive proxy (D149/D150)
 

@@ -111,8 +111,8 @@ address. There is no `kc man` subcommand; the footer is the whole pointer. The a
 binary's to know**: the controller stamps it on the dev container as `KUBECODER_MANUAL_URL`
 ([config-input.md](config-input.md)), and `internal/manual` renders the line from whatever the pod
 carries. A pod that carries none renders help with **no footer at all**: the line is omitted rather
-than printed pointing nowhere, so `kc` keeps working in a pod composed by a controller that stamps
-none.
+than printed pointing nowhere, so `kc` keeps working in a pod that was composed while KubeCoder had no
+address.
 
 The line has **three renderers**, because three help engines run across the binary's user-facing modes
 ([binary-modes.md](binary-modes.md)) and none may drift from the others:

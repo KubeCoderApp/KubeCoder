@@ -17,7 +17,7 @@ folders and env-**shared** `repos/<repo-slug>/` clones.
 
 ```
 <zfs>/<slug>/envs/<hash>/metadata.json
-<zfs>/<slug>/envs/<hash>/ssh_host_key      # the env's SSH host key + certificate (0600 key)
+<zfs>/<slug>/envs/<hash>/ssh_host_key      # with a `stepCa`: the env's SSH host key + certificate (0600 key)
 <zfs>/<slug>/envs/<hash>/ssh_host_key-cert.pub
 <zfs>/<slug>/envs/<hash>/work/...          # the repo checkouts (the manifest lives in the primary one)
 <zfs>/<slug>/envs/<hash>/home/<dir>/...    # one dir per per-env persistent home overlay (D096)
@@ -25,6 +25,7 @@ folders and env-**shared** `repos/<repo-slug>/` clones.
 <zfs>/<slug>/envs/<hash>/state/...         # the worker daemon's private per-env state (D099)
 <zfs>/<slug>/repos/<repo-slug>/...         # one shared clone per shared-repo URL (D122)
 <zfs>/system/home                          # the one shared home, mounted on every env pod
+<zfs>/system/ssh_host_key                  # without one: the SSH host key every env shows (0600)
 <zfs>/system/recents.json                  # the repo MRU
 <zfs>/system/notification-cursors.json     # each named client's fleet-stream notification position
 <zfs>/system/client-credentials.json       # the minted surface-① client credentials, hashed
@@ -43,8 +44,8 @@ never the `<slug>/` parent, its `repos/`, or a sibling env — so a shared clone
 guard being written. A delete that empties the last env of a project leaves the empty `<slug>/` shell
 in place. Everything deployment-wide lives under `<zfs>/system/` (D061).
 
-The two `ssh_host_key*` files are the outlier in that tree: durable controller-owned state that is
-neither a tier nor `metadata.json`, written by the SSH host-identity service rather than by
+The env folder's two `ssh_host_key*` files are the outlier in that tree: durable controller-owned
+state that is neither a tier nor `metadata.json`, written by the SSH host-identity service rather than by
 `ensure_env` and mounted by no pod
 ([ssh-host-identity.md](ssh-host-identity.md)).
 
@@ -73,17 +74,17 @@ A **restart** preserves `state/` so the worker can restore its sessions (D069). 
 clean re-provision: `StorageManager.reset_env` clears **every** child of the env folder but
 `metadata.json` — `work/`, `state/`, `home/` and `sidecars/` alike — and recreates nothing, so the
 bring-up's `ensure_env` re-provisions exactly what the freshly-read manifest asks for and a
-directory the manifest no longer declares does not come back. That sweep takes the **SSH host
-identity** with it, which is the intended reading of "clean re-provision": the env comes back with a
-freshly minted key. Where the deployment configures a `stepCa` the operator notices nothing, because
-the new key is certified under the same host CA; on a bare-key deployment they get one
-changed-host-key warning. It names no child of the folder, so a
-future tier is discarded without an edit there, and a child that cannot be removed **raises** rather
-than being swallowed: the reset runs inside `_bring_up`'s error-protected region, where the failure
-is recorded as a failed bring-up instead of the env coming back up over content the operator asked
-to have discarded. A **delete** removes the env folder through the same iteration, then takes
-`metadata.json` last so an interrupted removal leaves either a resumable record or a metadata-less
-remnant for the orphan sweep (D131, [stuck-env.md](../lifecycle/stuck-env.md)).
+directory the manifest no longer declares does not come back. That sweep takes an env's own **SSH
+host identity** with it, which is the intended reading of "clean re-provision": the env comes back
+with a freshly minted key. The operator notices nothing, because the new key is certified under the
+same host CA; where the deployment has none, the env shows the key under `system/`, which no reset
+touches. It names no child of the folder, so a future tier is discarded without an edit there, and a
+child that cannot be removed **raises** rather than being swallowed: the reset runs inside
+`_bring_up`'s error-protected region, where the failure is recorded as a failed bring-up instead of
+the env coming back up over content the operator asked to have discarded. A **delete** removes the
+env folder through the same iteration, then takes `metadata.json` last so an interrupted removal
+leaves either a resumable record or a metadata-less remnant for the orphan sweep (D131,
+[stuck-env.md](../lifecycle/stuck-env.md)).
 
 ## `ensure_env` provisions; the chown policy differs by tier
 

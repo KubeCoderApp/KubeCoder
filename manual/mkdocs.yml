@@ -19,7 +19,7 @@ site_description: Running, configuring and driving KubeCoder environments — th
 # entries and the per-page .md copies the llmstxt plugin emits.
 #
 # This value is a PLACEHOLDER, not the address anyone is served: the manual image rewrites it to the
-# serving instance's own origin at container start, because one image serves every stage
+# serving instance's own origin as it serves it, because one image serves every stage
 # (../docs/conventions/operator-manual.md). Nothing passes the !ENV variable or the Dockerfile's
 # MANUAL_URL build arg behind it, so every build — local, preview or CI — mints the placeholder.
 site_url: !ENV [KUBECODER_MANUAL_URL, 'https://kubecoder.example.com/help/']

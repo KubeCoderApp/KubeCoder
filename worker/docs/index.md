@@ -84,13 +84,13 @@ the root [`docs/`](../../docs/index.md).
   the discouraged `-v`.
 - [project-introspection.md](project-introspection.md) — `kc project list` / `info`: what each prints,
   the JSON shape, and how they diverge on an absent manifest.
-- [env-describe.md](env-describe.md) — `kc env describe`: the pod's own compose-time facts — the D147
-  instruction feeds, the ports, the composed services and their memory limits, the memory limit, the
-  DNS name, the image builder and the three composed capabilities — joined with the live env
-  self-read, which also carries each service's last termination, the repos `config.yaml` declares now
-  and its capacity exemption (D186); the setup state beside a `running` status, shared with
-  `kc status` (D303); and the image warning for a container or the `.local` volume on an older
-  digest.
+- [env-describe.md](env-describe.md) — `kc env describe`: the pod's own compose-time facts — the
+  D147 instruction feeds, the ports, the composed services and their memory limits, the memory
+  limit, the host the env is reached at and its DNS name, the image builder and the three composed
+  capabilities — joined with the live env self-read, which also carries each service's last
+  termination, the repos `config.yaml` declares now and its capacity exemption (D186); the setup
+  state beside a `running` status, shared with `kc status` (D303); and the image warning for a
+  container or the `.local` volume on an older digest.
 - [timer-cli.md](timer-cli.md) — `kc timer create` / `list` / `delete`: this env's own project's
   timers over the env-scoped routes, why they are CLI verbs and not in-pod MCP tools (D270), the
   prompt passed verbatim, the list's columns and verbatim JSON, and times in the timer's own zone
@@ -242,7 +242,7 @@ the root [`docs/`](../../docs/index.md).
 - [capabilities/sshd.md](capabilities/sshd.md) — the unprivileged in-pod OpenSSH daemon: its state
   machine, the rendered config and its one `SetEnv` line, the render→spawn→restart supervisor, the
   open-session count off `/proc` and the login line (OpenSSH 10.0 or later), the pushed host identity
-  applied over SIGHUP, and the Remote-SSH deep link.
+  applied over SIGHUP, and the path a Remote-SSH window opens.
 - [capabilities/editor.md](capabilities/editor.md) — the web editor, `code serve-web`, in every
   environment from the pod's start (D310): why it listens on a Unix socket, the token gate that
   publishes it on the pod's address and is bound per run, the environment's one editor token, the

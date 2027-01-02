@@ -11,7 +11,7 @@ the entry for the area you are changing.
   five `bot_data` services, the token-less offline boot, and the seven environment variables including
   the two chat roles from two static lists (D285) — the UI chats, also naming who may tap an alert's
   buttons, and the alerts chats, empty refusing startup — and the manual address the `/start` welcome
-  links, unset refusing startup too.
+  links, which the controller tells where it is unset.
 
 ## The runtime (`runtime/`)
 

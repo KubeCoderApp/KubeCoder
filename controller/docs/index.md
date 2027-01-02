@@ -30,8 +30,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   optional `wait`/`waitMs` pair, including the two state streams, the headless-drive and
   project-command proxies, the editor-token route, the client-credential and enrollment routes, the
   two timer families and
-  a timer's run log, the prompt-run route, the env file routes, the usage route, `kill`, `restart`,
-  `manifest-check`, `rename` and `repos/cleanup`.
+  a timer's run log, the prompt-run route, the env file routes, the usage route, KubeCoder's own
+  address, `kill`, `restart`, `manifest-check`, `rename` and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
   named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
   a handler, the default-deny self-action guard, why the open surface is wider than the routes this
@@ -51,9 +51,12 @@ changing. Plan-writers assemble a slice's required reading from here.
   mint that leaves its request pending rather than spent.
 - [architecture/redirect-routes.md](architecture/redirect-routes.md) — the three open 307s a browser
   follows from Telegram with no bearer: `tunnel/open` and `ssh/open` (D089) and the root-level
-  `/logs/{envId}` (D171), why none may emit problem+json, why `ssh/open` reads the worker-status
-  cache rather than a service, and why the logs link is derived by the controller and
-  surfaced as `Environment.logsUrl` rather than configured on the bot.
+  `/logs/{envId}` (D171), why none may emit problem+json, why the controller builds the SSH deep link
+  and reads it off the caches rather than a service, and why the logs link is derived by the
+  controller and surfaced as `Environment.logsUrl` rather than configured on the bot.
+- [architecture/own-address.md](architecture/own-address.md) — what KubeCoder itself is reached at
+  (D325): `externalBaseUrl`, or the address that the load balancer gave its own Service, followed
+  without a restart; no link while there is neither; and the open `GET /address` that tells it.
 - [architecture/errors.md](architecture/errors.md) — the problem+json envelope: the full
   `ProblemType` slug catalog with each slug's status and the condition that raises it, `title` /
   `detail` as operator-facing copy, and validate-synchronously-then-record-async.
@@ -88,8 +91,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   selector (D115), the load-time validators, and `description` (operator-facing) vs `instructions`
   (agent-facing, D183).
 - [config/settings.md](config/settings.md) — the operational values delivered as environment
-  variables rather than in the config file, including the step-ca root path (D247) and
-  `KUBECODER_DEPLOYMENT_ID` and how the deployment identity reaches the process.
+  variables rather than in the config file, including the step-ca root path (D247), the Service whose
+  address is KubeCoder's own and `KUBECODER_DEPLOYMENT_ID` and how the deployment identity reaches the process.
 - [config/repo-discovery.md](config/repo-discovery.md) — live GitHub enumeration with no repo cache
   (D047), sorting and paging, the deliberately forgiving matcher behind confirm-every-create (D076),
   and recents.
@@ -101,7 +104,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   from the body (D296), rename and the optional display name, which a create may give too (D112),
   and the record-don't-raise failure rule.
 - [lifecycle/gate.md](lifecycle/gate.md) — the per-env lifecycle gate (D127): the generation token
-  that cancels a bring-up without blocking, the three safe points and the compensating delete, the
+  that cancels a bring-up without blocking, the four safe points and the compensating delete, the
   single job slot, the outstanding-job count a held `wait` anchors on and the `on_settled` wake that
   goes with it, the file-op count that keeps an env file write or delete and a bring-up or teardown
   off the tree together, and the lock-ordering rule that makes the gate's short lock a leaf.
@@ -177,8 +180,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [state/watch.md](state/watch.md) — the Kubernetes watch (D002): list → watch → relist into the
   cache, the both-kinds warm-up against the per-kind reconnect relist and its replay over the
   caches ∪ the durably-known env-ids (D132), the boot burst of synthetic `ADDED`s the opening
-  list-and-watch drives the change hook with, the crash-only watchdog, and what `stop()` leaves
-  running.
+  list-and-watch drives the change hook with, the crash-only watchdog, what `stop()` leaves running,
+  and KubeCoder's own Service, watched by name on a third thread.
 - [state/status-derivation.md](state/status-derivation.md) — the pure truth table (D012), the rules
   that a wedged-Pending pod and a crash-looping one both derive `error`, the two crash loops one
   predicate tells apart (the pod that never served and the one that did) and the single threshold
@@ -198,10 +201,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   deployment-wide files beside it — the repo MRU, the notification cursors, the minted client
   credentials and the timers.
 - [state/ssh-host-identity.md](state/ssh-host-identity.md) — the controller-owned SSH host key and
-  its step-ca certificate (D218): where the pair lives beside `metadata.json` and why the key raises
-  where the certificate re-signs, the `step` call with the root the deployment must name and the
-  password that leaves with its scratch dir,
-  the pod-start poke and the renewal tick that share one path, and what each failure costs.
+  its step-ca certificate (D218): a key per env with a `stepCa` and one shared by all without
+  (D324), where they live and why a key raises where the certificate re-signs, the `step` call with
+  the root the deployment must name and the password that leaves with its scratch dir, the pod-start
+  poke and the renewal tick that share one path, and what each failure costs.
 - [state/shared-home-provisioning.md](state/shared-home-provisioning.md) — what the controller
   creates and owns in `<zfs>/system/home`: the reconciling top-directory chown, the per-env overlay
   mountpoints pre-created there, the empty-root-owned stub sweep, and why a mountpoint that cannot
@@ -248,7 +251,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/env-configmap.md](kubernetes/env-configmap.md) — the per-env ConfigMap as the worker
   input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, what composition resolves
   rather than copies — including the deployment-gated `codeTunnel` and `sshd` blocks and the composed
-  ports, services, DNS name and memory limit, and the sandbox profile the pod was stamped with — why
+  ports, services, host, DNS name and memory limit, and the sandbox profile the pod was stamped with — why
   the file is a compose-time snapshot rather than a
   live view (D260), the per-in-use instruction projection (D147), and the `tool-activation.json`
   second key.
@@ -296,13 +299,15 @@ changing. Plan-writers assemble a slice's required reading from here.
   not do, the one place a catalog value is read, stamping ahead of the create, what the starting
   controller takes for a change, and what it cannot compare and leaves up.
 - [kubernetes/env-exposure.md](kubernetes/env-exposure.md) — how an environment is named and
-  exposed: the `exposure` block's DNS suffix, which a deployment has to set, and its two
-  annotation-template maps, empty by default (D245), the load-time validation that refuses an
+  exposed: the one host it is reached at, its name or its IPv4 address, worked out in one place
+  (D323), the `exposure` block's DNS suffix and its two annotation-template maps, all three optional
+  (D245), what is refused without a suffix, the load-time validation that refuses an
   out-of-bounds suffix, a malformed annotation key or a template that does not render, why both
   Service kinds are re-stamped by **merge** on every reconcile (D246), and why the read model's
   `dnsName` is derived and never read back off a live object.
 - [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
-  front Services (D086): the marker label, and why they are reconciled as a set, by bring-up alone.
+  front Services (D086): the port's `https` link with an edge and without one, the marker label, and
+  why they are reconciled as a set, by bring-up alone.
 
 ## Surfaces (`surfaces/`)
 

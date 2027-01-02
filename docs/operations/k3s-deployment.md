@@ -42,7 +42,9 @@ The chart refuses to render while one of these is missing, and names all that ar
   [image builder](../platform/image-builder.md) and of [fleet reach](../platform/fleet-admin.md) too, so
   there a repository's own key is the whole switch.
 - **Off until a value switches it on:** DNS, HTTPS, SSH host certificates, OIDC for the MCP adapter, and
-  the sandbox profile. The chart's `values-full.yaml` is the example with all five on. The VS Code tunnel
+  the sandbox profile. The chart's `values-full.yaml` is the example with all five on. SSH host
+  certificates, and an annotation that names `{host}`, need the DNS suffix, and the chart refuses to
+  render them without it, as the controller refuses to start. The VS Code tunnel
   is off as well and not in that file: its sidecar's image holds the VS Code CLI and isn't published, so
   whoever switches the tunnel on names an image of their own.
 - **A load balancer that gives each Service an IP address of its own is required.** Every environment has
@@ -58,13 +60,15 @@ The chart refuses to render while one of these is missing, and names all that ar
 - **No services and no toolchains**, with an example of each in the comments. The chart so has no versions
   of other people's software to keep up with.
 
-**KubeCoder's own address and the DNS suffix are made-up names by default.** The controller has to have
-both ([config-model.md](../../controller/docs/config/config-model.md)), and an installer without DNS has
-neither. Until they set their own, every link that KubeCoder gives out leads nowhere, and what works is
-the IP address of each Service.
+**Nobody has to name an address.** `externalBaseUrl` and `exposure.dnsSuffix` are empty, and an installer
+without DNS leaves them so. Every link then starts with an address that the load balancer gave out:
+KubeCoder's links to itself with that of its own Service
+([own-address.md](../../controller/docs/architecture/own-address.md)), and an environment's with that of
+the environment ([env-exposure.md](../../controller/docs/kubernetes/env-exposure.md)).
 
-> **Gap 4** — links on an environment's IP address where there is no DNS, and a standard `Ingress` as part
-> of full. **Gap 5** — the default has no DNS for environments; full gets it from `k8s_gateway`, which
+> **Gap 4** — HTTPS that KubeCoder serves itself on a port that asks for it, with a certificate from its
+> own CA. Until then the link of such a port opens only where the deployment has DNS and an HTTPS proxy of
+> its own. **Gap 5** — the default has no DNS for environments; full gets it from `k8s_gateway`, which
 > isn't built.
 
 > **Gap 9** — the dev container's advisory path shells `sudo /usr/bin/apt-get`, so the requirement on the

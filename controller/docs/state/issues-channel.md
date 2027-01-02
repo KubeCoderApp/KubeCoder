@@ -88,18 +88,22 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | a manifest asking for an image builder (`imageBuilder: true`) on a deployment that carries no image-builder configuration ([image-builder.md](../../../docs/platform/image-builder.md)) | `warning` | any status |
 | a manifest asking for fleet reach (`capabilities.fleetAdmin: true`) on a deployment that was handed no MCP adapter endpoint or bearer reference ([fleet-admin.md](../../../docs/platform/fleet-admin.md)) | `warning` | any status |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
+| an env that is reached at nothing: it has a Service, the deployment configures no DNS suffix, and the load balancer gave it no IPv4 address ([env-exposure.md](../kubernetes/env-exposure.md)) | `warning` | `running` only |
 | a [tool sidecar](../kubernetes/sidecars.md) whose restart counter has moved, naming the tools and why each stopped | `warning` | any status |
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
 | the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of four, below | `warning` | a worker-status entry, plus a grace for two of them |
 | the [web editor](../../../worker/docs/capabilities/editor.md) not answering — below | `warning` | a worker-status entry, plus the same grace |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
 
-The two `running`-gated entries are gated because their prose asserts it — an env still provisioning
-carries neither. An absent manifest is the supported default and stays quiet; only a
-present-but-invalid one is named, and only for an env still serving the composition it was built
-from, because a recovery env takes the `error` above instead — the mode decides that, without its
-file being consulted. The stale-worker entry names Stop → Start as its remedy, because a bare Start
-no-ops a `running` env and so cannot swap a live pod.
+Two of the three `running`-gated entries are gated because their prose asserts it — an env still
+provisioning carries neither. The third, the no-address one, is gated because an env that still
+starts may yet be given one. Its remedy is the load balancer's and not the env's, so it names the
+cause there is on one that works, a full address range, and it goes the moment the address is there.
+An absent manifest is the supported default and stays quiet; only a present-but-invalid one is
+named, and only for an env still serving the composition it was built from, because a recovery env
+takes the `error` above instead — the mode decides that, without its file being consulted. The
+stale-worker entry names Stop → Start as its remedy, because a bare Start no-ops a `running` env and
+so cannot swap a live pod.
 
 **The recovery-mode entry takes no status gate at all**, and that is the mode's durability showing
 through: a *stopped* recovery env is still in recovery and still owes the operator the reason, so
@@ -330,10 +334,10 @@ last command about it, and four rules keep it that way — the last two both run
 A superseded bring-up — one a Stop, Kill or Delete overtook — runs none of these clears, and it does
 not record its failure either. The **warnings** it appended since its own rule-2 clear stand until
 the next attempt clears, deliberately: a supersede says the operator changed their mind, not that a
-warning the attempt recorded was wrong. Its **failure** it drops, whether it aborts at one of the
-three safe points or raises between them, because an entry appended behind rule 4's clear would leave
-the env the operator just stopped carrying an `error` nothing but a `/start` or `/reset` could drop.
-The generation the safe points compare is what tells a superseded attempt from a live one.
+warning the attempt recorded was wrong. Its **failure** it drops, whether it aborts at a safe point
+or raises between them, because an entry appended behind rule 4's clear would leave the env the
+operator just stopped carrying an `error` nothing but a `/start` or `/reset` could drop. The
+generation the safe points compare is what tells a superseded attempt from a live one.
 
 **The compare and the append are one unit against the record**, taken under the store's per-env lock
 ([the gate's leaf rule](../lifecycle/gate.md#lock-ordering-the-gates-short-lock-is-a-leaf) admits the

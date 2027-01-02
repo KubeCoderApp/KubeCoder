@@ -24,18 +24,18 @@ list reaches an environment on its next roll.
 The switch is surfaced on the wire as `capabilities.sshd.enabled` for [samba's
 reason](samba-work-share.md), but the block does not stop there: `state` and `url` ride beside it,
 worker-derived and gated on worker-status-cache presence, so a consumer can tell "composed" from
-"up" without its own reachability gate. `url` is present exactly while the transport is running,
-which is what the bot's **Open** button keys on
-([button-rows.md](../../bot/docs/ux/button-rows.md)).
+"up" without its own reachability gate. `url` is present exactly while the transport is running and
+both the environment and KubeCoder itself have an address to put in a link, which is what the bot's
+**Open** button keys on ([button-rows.md](../../bot/docs/ux/button-rows.md)).
 
 ## Port 22 on the env's own Service
 
 The env's existing LoadBalancer Service publishes **22/TCP**, named `ssh`, onto the in-pod listener
 at **44522** — the one Service port whose `targetPort` differs from its `port`. Nothing in the pod
-binds a privileged port, so the pod-level `runAsUser` is untouched. The address is the env's
-existing DNS name, `<env-id>` under the deployment's `exposure.dnsSuffix`, or the Service's IP address
-where nothing resolves that name
-([dependencies.md](dependencies.md#what-can-resolve-an-environments-name)).
+binds a privileged port, so the pod-level `runAsUser` is untouched. The address is the one host the
+env is reached at for everything else too: its DNS name, or its Service's IP address where the
+deployment configures no DNS suffix
+([env-exposure.md](../../controller/docs/kubernetes/env-exposure.md)).
 
 The consequence [the samba share](samba-work-share.md) already has, now with a second producer:
 **an env that declares no ports of its own still gets a Service** when the transport is on, carrying
@@ -65,16 +65,19 @@ Three things bound it, and nothing else does:
   none of it: git goes over `GH_TOKEN`, clusters over kubeconfigs. TCP forwarding stays on — `-L` is
   a reason to use the transport at all.
 
-Host authenticity runs the other way and is the controller's: each env's host key is signed into a
-host certificate by the deployment's step-ca, so one `@cert-authority` line on the operator's
-workstation trusts every environment there will ever be, and a pod recreate prompts nobody. Omitting
-the `stepCa` block is how a deployment runs no host CA at all; a configured one is all-or-nothing,
-because the controller refuses to start unless the deployment also hands it both inputs to the
-signing call — the provisioner password and a readable CA root certificate
-([settings.md](../../controller/docs/config/settings.md)). So the bare key is where an env lands
-with no block configured, or where nothing on the signing path can produce a certificate: the
-operator answers one unknown-host prompt per env — a prompt, not a failure
-([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)).
+Host authenticity runs the other way and is the controller's, in one of two modes
+([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)):
+
+- **With a `stepCa`**, each env's own host key is signed into a host certificate by the deployment's
+  step-ca, so one `@cert-authority` line on the operator's workstation trusts every environment there
+  will ever be, and a pod recreate prompts nobody. The block is all-or-nothing: the controller refuses
+  to start unless the deployment also hands it both inputs to the signing call — the provisioner
+  password and a readable CA root certificate
+  ([settings.md](../../controller/docs/config/settings.md)) — and a DNS suffix, since a certificate
+  holds the env's name. Where nothing on the signing path can produce a certificate, an env runs on its
+  own bare key, and the operator answers one unknown-host prompt for it — a prompt, not a failure.
+- **Without one**, every env shows the same bare key (D324), so a client trusts an address once. It
+  stays trusted through a Reset, and when a later env gets the address of a deleted one.
 
 The one state that *is* a failure is a certificate that lapses while the env still holds it: a
 client carrying the `@cert-authority` line refuses an expired host certificate outright rather than

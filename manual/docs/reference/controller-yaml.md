@@ -131,23 +131,26 @@ start — logging the problem and exiting — when:
 - any service `container.env` entry is not a mapping — a bare value written where a `name`/`value`
   pair belongs. The message quotes the offending entry back at you, and every malformed entry across
   every service is listed at once;
-- a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
-  `internalBaseUrl`, `profiles`, `exposure` (and its `dnsSuffix`), `storage` (and its `zfsHostPath`)
-  or `images` (and all three of its keys). Everything else has a default, and `services`,
-  `toolchains`, `whitelist`, `kubeconfigs`, `nodes`, `env` and `secrets` default to empty;
+- a **mandatory top-level block** is missing: `defaultProfile`, `internalBaseUrl`, `profiles`,
+  `storage` (and its `zfsHostPath`) or `images` (and all three of its keys). Everything else has a
+  default, and `services`, `toolchains`, `whitelist`, `kubeconfigs`, `nodes`, `env` and `secrets`
+  default to empty;
 - `defaultProfile` does not name a key of `profiles`;
-- `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
+- `internalBaseUrl`, or an `externalBaseUrl` you set, is not an `http`/`https` origin carrying a host;
 - a toolchain has a non-positive `shmSize`, an `activationWrapper` that is empty or whose first
   element is blank, or a `container.env` that is not a list of entries each carrying a non-empty
   `name`;
-- [`exposure`](#exposure)'s `dnsSuffix` is not a lowercase dotted DNS name, carries a leading or
-  trailing dot, or breaks a DNS name's length limits — over 63 characters in any one dot-separated
-  label, or over 253 in all;
+- [`exposure`](#exposure)'s `dnsSuffix` is set and is not a lowercase dotted DNS name, carries a
+  leading or trailing dot, or breaks a DNS name's length limits — over 63 characters in any one
+  dot-separated label, or over 253 in all;
 - an `exposure` annotation template does not render. KubeCoder fills each one in at start-up with
   the placeholders that map offers — `{host}` on `serviceAnnotations`, `{host}` and `{port}` on
   `frontServiceAnnotations` — and refuses any template that raises: one naming a placeholder the map
   does not offer, and equally one malformed in some other way, such as the nested `{host:{port}}`.
   The alternative is that same raise on every environment's pod build;
+- something needs an environment's DNS name and [`exposure`](#exposure)'s `dnsSuffix` is not set: an
+  `exposure` annotation template that names `{host}`, or a `stepCa` block under [`sshd`](#sshd). The
+  message names both keys;
 - an `exposure` annotation map **key** is not a well-formed Kubernetes annotation key — an optional
   DNS-subdomain prefix and a `/`, then a name of alphanumerics, `-`, `_` and `.` starting and ending
   alphanumeric, at most 63 characters. Refused here rather than by the API server, on every
@@ -274,13 +277,13 @@ Every key the file has, in one valid file, in the order the model declares them.
 # REQUIRED, and it must be a key of `profiles:` below.
 defaultProfile: claude-dev
 
-# The origin an operator's browser reaches the controller at. REQUIRED; must be an
-# http(s) origin with a host. Every tappable link KubeCoder mints is built under it —
-# the SSH and VS Code tunnel open links, and the container-logs link.
+# The origin an operator's browser reaches the controller at. OPTIONAL; when set, an
+# http(s) origin with a host. Every link KubeCoder gives out to itself starts with it.
+# Unset or empty = the IP address the load balancer gave KubeCoder, over plain HTTP.
 externalBaseUrl: https://kubecoder.example.com
 
 # The in-cluster origin an environment's own pod dials to reach the controller, handed
-# to the pod as KUBECODER_CONTROLLER_URL. REQUIRED; validated like externalBaseUrl.
+# to the pod as KUBECODER_CONTROLLER_URL. REQUIRED; an http(s) origin with a host.
 internalBaseUrl: http://kubecoder-controller:8080
 
 # Your Headlamp container-logs deep link, carrying a literal {env_id} token. OPTIONAL;
@@ -361,10 +364,11 @@ placement:
   tolerations:
     - { key: example.com/performance, operator: Equal, value: high, effect: NoSchedule }
 
-# How environments are reachable from outside the cluster. The two annotation maps are your DNS
-# provider's and your HTTP edge's own keys; each is OPTIONAL, and absent = no annotations.
+# How environments are reachable from outside the cluster. OPTIONAL, every key of it. The two
+# annotation maps are your DNS provider's and your HTTP edge's own keys; absent = no annotations.
 exposure:
-  dnsSuffix: envs.example.com         # REQUIRED — an environment is <env-id>.<dnsSuffix>
+  dnsSuffix: envs.example.com         # an environment is <env-id>.<dnsSuffix>; absent = an
+                                      # environment has no name, and its links use its IP address
   serviceAnnotations:                 # on each environment's own LoadBalancer Service
     dns.example.com/hostname: "{host}"
   frontServiceAnnotations:            # on each sslOffload port's front Service
@@ -457,8 +461,8 @@ sshd:
   enabled: true                       # default false
   authorizedKeys:                     # REQUIRED (non-empty) when enabled
     - ssh-ed25519 AAAA… you@workstation
-  stepCa:                             # OPTIONAL; absent = a bare host key, so every
-    caUrl: https://ca.example.com     # client answers one host-key prompt per environment
+  stepCa:                             # OPTIONAL; needs exposure.dnsSuffix. Absent = one host key
+    caUrl: https://ca.example.com     # for every environment, and one host-key prompt per address
     provisioner: kubecoder-jwk        # the PASSWORD and the CA ROOT PATH are env vars, not keys
 
 # OPTIONAL. Enabled = every environment gets a VS Code tunnel, attaching a local
@@ -496,26 +500,30 @@ The profile an environment gets when its `.kubecoder/config.yaml` declares no `p
 
 ### `externalBaseUrl`
 
-The origin an operator's browser reaches the controller at — normally the hostname your ingress
-serves.
+The origin an operator's browser reaches KubeCoder at — set it where you reach KubeCoder by a name of
+its own, or over HTTPS.
 
-- **Required**, no default.
-- Must be an `http://` or `https://` origin with a host; a port and a path are allowed. A value like
-  `kubecoder.example.com`, with no scheme, **refuses startup** rather than silently minting broken
-  links.
-- It is what every tappable link KubeCoder surfaces is built from: the **Open** button's
-  `<externalBaseUrl>/environments/<env-id>/ssh/open`, the
-  [VS Code tunnel](../behavior/tunnel.md) link's
-  `<externalBaseUrl>/environments/<env-id>/tunnel/open` — each redirecting to the raw `vscode://`
-  deep link behind it — and the container-logs link's `<externalBaseUrl>/logs/<env-id>`. A trailing
-  slash is harmless.
+- **Optional**; missing and empty mean the same. KubeCoder then takes the IPv4 address that the load
+  balancer gave it, over plain HTTP, and follows it: an address that comes late or changes is in every
+  link from then on, without a restart.
+- When set, it must be an `http://` or `https://` origin with a host; a port and a path are allowed. A
+  value like `kubecoder.example.com`, with no scheme, **refuses startup** rather than silently minting
+  broken links. A trailing slash is harmless.
+- It is what every link that KubeCoder gives out to itself starts with: the **Open** button's
+  `/environments/<env-id>/ssh/open` and the [VS Code tunnel](../behavior/tunnel.md) link's
+  `/environments/<env-id>/tunnel/open`, each redirecting to the raw `vscode://` deep link behind it,
+  the container-logs link's `/logs/<env-id>`, and this manual's `/help/`.
+- The Service whose address KubeCoder takes is the one that the chart names in the controller's
+  `KUBECODER_EXTERNAL_SERVICE` environment variable. KubeCoder's own chart does. While that Service has
+  no address, or a chart names none, KubeCoder runs and gives out no link to itself.
 
 ### `internalBaseUrl`
 
 The in-cluster origin an **environment's own pod** dials to reach the controller — normally the
 controller's Kubernetes Service DNS name.
 
-- **Required**, no default; validated exactly like `externalBaseUrl`.
+- **Required**, no default. Must be an `http://` or `https://` origin with a host, or the controller
+  **refuses to start**.
 - Delivered into every environment pod as the `KUBECODER_CONTROLLER_URL` environment variable, which
   is how in-pod commands such as [`kc env restart`](cli/kc-env-restart.md) call the controller for
   their own environment.
@@ -528,10 +536,10 @@ literal `{env_id}` token that the controller substitutes.
 - **Optional**, no default.
 - **Deliberately never validated**, like [`timezone`](#timezone) — it is your URL, passed through as
   written. A template carrying no `{env_id}` token simply redirects to itself.
-- What it buys the operator: an environment gets a short, stable logs link of its own
-  (`<externalBaseUrl>/logs/<env-id>`), which the bot renders as the **Open in Headlamp** control on
-  a card whose build failed. That short link is what consumers see; your real Headlamp URL stays on
-  the controller and is never surfaced.
+- What it buys the operator: an environment gets a short logs link of its own, `/logs/<env-id>` at
+  [KubeCoder's own address](#externalbaseurl), which the bot renders as the **Open in Headlamp**
+  control on a card whose build failed. That short link is what consumers see; your real Headlamp
+  URL stays on the controller and is never surfaced.
 - **Unset means no link at all** — the short route answers *not found* and no environment carries a
   logs link. Nothing else changes.
 - Set it **per stage**: the URL normally embeds the namespace the environment pods run in, which
@@ -898,10 +906,10 @@ Both default to empty. Tolerations are stamped with or without labels.
 
 ### `exposure`
 
-How an environment is reachable from outside the cluster: the DNS suffix its address is minted
-under, and the annotations your DNS and your HTTP edge read off the Services KubeCoder gives it.
-The block is **required** for its `dnsSuffix`; the two annotation maps are optional, and a map you
-leave out stamps nothing.
+How an environment is reachable from outside the cluster: the DNS suffix its name is minted under, and
+the annotations your DNS and your HTTP edge read off the Services KubeCoder gives it. The block is
+**optional**, and so is each of its keys. Without it an environment is reached at the IPv4 address that
+the load balancer gave it, and a map you leave out stamps nothing.
 
 ```yaml
 exposure:
@@ -914,25 +922,29 @@ exposure:
     nginx.example.com/target-port: "{port}"
 ```
 
-- **`dnsSuffix`** — **required**, no default: the suffix every environment address is built on. An
-  environment's own address is `<env-id>.<dnsSuffix>`, and a port with
-  [`sslOffload`](config-yaml.md#ports) gets `<port-name>.<env-id>.<dnsSuffix>`. That address is also
-  a principal in the environment's SSH host certificate, so the name you SSH to is the name the
-  certificate is signed for. Write the suffix **without** a leading dot, as a lowercase DNS name —
-  `internal`, `dev.example.com`; anything else **refuses startup**, as do a missing suffix and one
-  that breaks a DNS name's length limits: at most 63 characters in any one dot-separated label, and
-  253 in all.
+- **`dnsSuffix`** — the suffix every environment's name is built on. An environment is then reached at
+  `<env-id>.<dnsSuffix>`, for its ports, SSH and the file share alike. That name is also a principal in
+  the environment's SSH host certificate, so the name you SSH to is the name the certificate is signed
+  for. Write the suffix **without** a leading dot, as a lowercase DNS name — `internal`,
+  `dev.example.com`; anything else **refuses startup**, as does one that breaks a DNS name's length
+  limits: at most 63 characters in any one dot-separated label, and 253 in all. Default: empty. No
+  environment has a name then, and its links go to its IP address. Two settings need the name and
+  **refuse startup** without a suffix: an annotation that names `{host}`, and
+  [`sshd.stepCa`](#sshd).
 - **`serviceAnnotations`** — the annotations stamped on the one LoadBalancer Service each
   environment gets. This is what publishes the environment's DNS name, so the keys are your DNS
   provider's, not KubeCoder's: with external-dns, for one, they are external-dns's own. Each value
-  is a template, in which `{host}` is the environment's address. Default: empty. The Service is
+  is a template, in which `{host}` is the environment's name. Default: empty. The Service is
   created all the same, but carries no annotations, and KubeCoder does nothing to publish the
   environment's name.
 - **`frontServiceAnnotations`** — the annotations stamped on the extra ClusterIP Service KubeCoder
-  creates for each `sslOffload` port, which is what an HTTP edge routes and terminates TLS on.
-  `{host}` is that port's own address and `{port}` its number. Default: empty. The front Service is
-  created for every offloaded port whatever this map says; the map is only the vocabulary your edge
-  reads.
+  creates for each [`sslOffload`](config-yaml.md#ports) port, which is what an HTTP edge routes and
+  terminates TLS on. `{host}` is that port's own name, `<port-name>.<env-id>.<dnsSuffix>`, and `{port}`
+  its number. Default: empty. The front Service is created for every offloaded port whatever this map
+  says; the map is the vocabulary your edge reads. **It is also how KubeCoder knows that you have such
+  an edge.** With a suffix and anything in this map, the port's link is `https` on its own name, without
+  a number. Otherwise the link is `https` on the environment's address with the port's number, and
+  doesn't open.
 
 Every template is **rendered at start-up** with the placeholders its own map offers, and one that
 does not render **refuses startup** rather than stamping a broken annotation on every environment —
@@ -1274,7 +1286,7 @@ block is exactly `enabled: false` and no environment gets one.
 | --- | --- |
 | `enabled` | whether every environment pod runs an SSH server. Default `false` |
 | `authorizedKeys` | the OpenSSH public-key lines that may log in, handed to every environment verbatim. **Required** and non-empty when `enabled` |
-| `stepCa` | the certificate authority each environment's host key is signed by. **Optional** |
+| `stepCa` | the certificate authority each environment's host key is signed by. **Optional**; needs [`exposure.dnsSuffix`](#exposure) |
 | `stepCa.caUrl` | that CA's URL. **Required** when `stepCa` is present |
 | `stepCa.provisioner` | the CA provisioner to sign with. **Required** when `stepCa` is present |
 
@@ -1292,13 +1304,17 @@ block is exactly `enabled: false` and no environment gets one.
 - **`stepCa` is what keeps clients quiet.** With it, each environment's host key is signed into a
   host certificate and re-signed before it expires, so a workstation that trusts the CA gets no
   host-key prompt and no `known_hosts` entry per environment. The certificate carries the
-  environment's own address, `<env-id>.<dnsSuffix>` (see [`exposure`](#exposure)), so the name you
-  SSH to is a name it is signed for. Without it, environments serve bare host keys: connections
-  still work, and each client answers one unknown-host prompt per environment. Two inputs the
+  environment's own name, `<env-id>.<dnsSuffix>` (see [`exposure`](#exposure)), so the name you SSH to
+  is a name it is signed for, and a `stepCa` without a `dnsSuffix` refuses startup. Two more inputs the
   signing needs are not keys here: the provisioner **password**, which reaches the controller as
   the `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` environment variable, and the CA's **root
   certificate**, whose path reaches it as `KUBECODER_STEP_CA_ROOT` and must name a file the
-  controller can read. A `stepCa` block missing either refuses startup.
+  controller can read. A `stepCa` block missing either refuses startup too.
+- **Without `stepCa` every environment shows the same host key.** Connections still work, and each
+  client answers one unknown-host prompt per address. An address you trusted stays trusted through a
+  Reset, and when a later environment gets the address of a deleted one. The key is kept with
+  KubeCoder's files; lose those, and every address a client knows is refused until you remove it from
+  `known_hosts`. With `stepCa` each environment has a key of its own.
 - **Signing that produces no certificate costs certificates first, and access only if it stays that
   way.** An environment with no certificate yet comes up on its bare host key and says so as a
   warning on its card; the controller's log names what the signing failed on, and a certificate

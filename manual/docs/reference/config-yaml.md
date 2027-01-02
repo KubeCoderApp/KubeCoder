@@ -901,7 +901,7 @@ via `services[].expose`). Each entry:
 
 | Key | Meaning |
 | --- | --- |
-| `name` | the port's name. **Required**; a DNS label (lowercase letters, digits and `-`, ≤63 chars), unique among ports. It becomes the hostname when offloaded |
+| `name` | the port's name. **Required**; a DNS label (lowercase letters, digits and `-`, ≤63 chars), unique among ports. With `sslOffload`, and where your KubeCoder has DNS and an HTTPS proxy, the port's own hostname starts with it |
 | `port` | the port number your code listens on. **Required** |
 | `type` | `http` (default) \| `https` \| `tcp` \| `udp` \| `tcp/udp` |
 | `sslOffload` | `true` = terminate TLS at the edge. Only valid on a `http` port. Default `false` |

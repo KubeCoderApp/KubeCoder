@@ -193,10 +193,10 @@ deletes a live pod on every env it rolls, through the ordinary `stop` → `start
 
 The gates run **outside** the store lock — they must, because gate 4 is a network round trip and the
 lock is never held across one ([gate.md](gate.md)). The record is therefore mutable for the whole
-decision, and two watch threads enter the hook for one env while the API thread mutates it. Acting
-on the gate-2 snapshot alone would be a check-then-act, and it would fire on a routine `/stop`: the
-Stop lands mid-read, `set_op(stop)` clears the marker and deletes the pod, and the stale verdict
-latches a loud *"your pod was evicted"* on a healthy, successfully stopped env.
+decision, and more than one watch thread enters the hook for one env while the API thread mutates
+it. Acting on the gate-2 snapshot alone would be a check-then-act, and it would fire on a routine
+`/stop`: the Stop lands mid-read, `set_op(stop)` clears the marker and deletes the pod, and the
+stale verdict latches a loud *"your pod was evicted"* on a healthy, successfully stopped env.
 
 So the decision captures the **op instance** before it gathers evidence and re-validates against it
 *inside* `MetadataStore.locked` immediately before recording — the same discipline the marker's own

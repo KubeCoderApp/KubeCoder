@@ -60,9 +60,13 @@ No per-environment entry, no host-key prompt on an environment you have never op
 environment a new host key, which the same CA signs. If your workstation already trusts that CA for other
 machines on the network, there is nothing to do here.
 
-Without the line — or on a deployment that signs nothing — you answer one unknown-host prompt per
-environment instead. That is a prompt, not a failure, and on an unsigned deployment it is that
-deployment's normal behaviour rather than a fault.
+Without the line you answer one unknown-host prompt per environment instead. That is a prompt, not a
+failure.
+
+**Host trust — where the deployment has no host CA.** Every environment shows the same host key, and
+you answer one unknown-host prompt per address. An address you trusted stays trusted: through a
+[Reset](lifecycle.md#reset), and when a later environment gets the address of one you deleted. The
+prompt is that deployment's normal behaviour rather than a fault.
 
 **A `~/.ssh/config` stanza is optional.** VS Code needs none: the link it is handed carries the
 user. For plain `ssh`, `sftp` and `scp`, a stanza saves you typing `ubuntu@` and points at the key
@@ -76,13 +80,11 @@ Host *.envs.example.com
 ```
 
 **On Windows, VS Code asks what the remote is.** The first Remote-SSH connection to a host may ask
-you to pick the remote platform — answer **Linux**. It is asked once per host name, so once per
-environment.
+you to pick the remote platform — answer **Linux**. It is asked once per address.
 
 **WinSCP** wants the SFTP protocol, the host, the user `ubuntu`, and your key in PuTTY's own format
 (convert an OpenSSH key with PuTTYgen). Host-CA trust is configured under PuTTY's **Host CA**
-settings; on a version that has none, the result is a one-time host-key prompt per environment
-rather than a failure.
+settings; without it, the result is a one-time host-key prompt rather than a failure.
 
 ## Opening it in VS Code
 

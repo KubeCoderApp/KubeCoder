@@ -50,6 +50,14 @@ is in no Secret at all
 listing would have nothing left to be checked against, so it could only drift. To see what the
 catalog holds, read the Secret's keys.
 
+## A made-up secret in a test stops a push too
+
+Each push of this repository is read for secrets before it goes out, every commit of it with its message
+([slice-test-plan.md](../operations/slice-test-plan.md)). The scan can't tell an invented key from a real
+one and makes no exception for a test or a sample. So a test that needs a key or a token **makes it as it
+runs**, and a page or a commit message quotes none. A hit is taken out of the commit that has it: one that
+a later commit removes is still published.
+
 ## The controller has no identity at a secret store
 
 It reads Kubernetes Secrets and nothing behind them. Composition reads the catalog's **key set and

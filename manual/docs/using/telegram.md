@@ -104,8 +104,9 @@ do. The bar arrives on a welcome message, sent silently, with Home below it:
 >
 > You can use the bar below to get around.
 
-The link opens this manual. The welcome stays in the chat — the bot never deletes it — and the bar
-stays under the message box with it. Every `/start` sends a welcome — in the middle of a create or a
+The link opens this manual; while your KubeCoder has no address of its own yet, the welcome leaves
+that sentence out. The welcome stays in the chat — the bot never deletes it — and the bar stays
+under the message box with it. Every `/start` sends a welcome — in the middle of a create or a
 rename too — so each one leaves its own above the app's message, and the earlier ones stay where
 they are.
 

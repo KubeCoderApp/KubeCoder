@@ -32,8 +32,8 @@ controller re-reads `/status` on each of them ([../api/notifications.md](../api/
 for as long as the supervisor keeps restarting it, which is why every consumer of this state treats
 the pair as one condition rather than keying on `failed`.
 
-`url` and `certificateNotAfter` are derived inside the setter rather than carried by its caller: the
-deep link is published exactly while the state is `running`, and the expiry is re-read off the
+`opens` and `certificateNotAfter` are derived inside the setter rather than carried by its caller: the
+path is published exactly while the state is `running`, and the expiry is re-read off the
 volume each time, so it always reflects the certificate actually in place.
 
 ## The rendered files, and where they live
@@ -149,11 +149,12 @@ read of the certificate on the volume, so the two ends of the contract compare d
 A bare host key is a **running** sshd, not a failure: the certificate is an upgrade that spares the
 client an unknown-host prompt, and availability is the point of the transport.
 
-## The deep link
+## What a window opens
 
-The reported `url` is `vscode://vscode-remote/ssh-remote+ubuntu@<host>/<path>?windowId=_blank`,
-built over the same workspace-or-folder path rule as the tunnel's (shared as `deepLinkPath`, see
-[code-tunnel.md](code-tunnel.md)). `<host>` is the env config's `host` — the env's DNS name — and
-naming the user in the authority is what makes the link work with no client-side `Host` stanza. The
-operator-facing https redirect that fronts it is the controller's (D089); the worker only emits the
-`vscode://` link.
+`opens` is the absolute path that a Remote-SSH window opens: the env's launch folder, or the one
+`*.code-workspace` file at its top level — the web editor's own rule (`editorLaunch`, see
+[editor.md](editor.md)) and the tunnel deep link's ([code-tunnel.md](code-tunnel.md)). It is the half
+of the SSH deep link that takes a look inside the pod, and the worker reports that half alone. The
+controller builds the link, on the host the env is reached at as the link is followed, which a pod may
+have started without
+([redirect-routes.md](../../../controller/docs/architecture/redirect-routes.md)).

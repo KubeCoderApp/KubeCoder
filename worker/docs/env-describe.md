@@ -39,15 +39,16 @@ These fields do not reach the eager preamble; the preamble carries a short point
 
 ### The composed facts
 
-Beside the blurbs, the same file carries what this pod was built with: the **application ports**, the
-**composed service list** with the ports each publishes and the memory limit its container was
-composed with, the **memory limit** the dev container runs under, the env's **DNS name**, the
-**image-builder** flag, and the three composed capability flags — the github grant level, fleet
-reach and the Samba `/work` sidecar. The two port shapes are surface ①'s own, out of the same
-derivation the env card is projected from, so the pod's picture of a port and the fleet's cannot
-differ in type or URL
-([env-configmap.md](../../controller/docs/kubernetes/env-configmap.md)). A `url` the file omits means
-the port is not URL-addressable — an L4 port — never that the URL is unknown.
+Beside the blurbs, the same file carries what this pod was built with: the **application ports**,
+the **composed service list** with the ports each publishes and the memory limit its container was
+composed with, the **memory limit** the dev container runs under, the **host** the env is reached at
+and its **DNS name**, the **image-builder** flag, and the three composed capability flags — the
+github grant level, fleet reach and the Samba `/work` sidecar. The two port shapes are surface ①'s
+own, out of the same derivation the env card is projected from, so the pod's picture of a port and
+the fleet's cannot differ in type or URL
+([env-configmap.md](../../controller/docs/kubernetes/env-configmap.md)). A `url` the file omits
+means the port is not URL-addressable — an L4 port — or that the env was reached at nothing when the
+pod was composed, which `reached at:` then says too.
 
 An instruction section's ports come from the **composed** service that shares its name; a tool with no
 service ports gets none.
@@ -177,19 +178,17 @@ one whose status is `running`; `setupRunning` with no blob reads running with no
 
 ## Output
 
-The human render is sectioned: a header block (name, the status line, `mode:`, memory limit, DNS
-name), then
-the `issues:` block, then the capabilities, the env-level instructions, the three joined sections,
-and last the `repos:` block — one line per repo, its `dir` and `url` followed by a `(shared, ref …)`
-note carrying whichever of the two applies. `fleet-admin` renders as a bare `enabled`/`disabled` —
-composition already resolved the environment's ask against what the deployment can hand it, so one
-word is the whole answer
+The human render is sectioned: a header block (name, the status line, `mode:`, memory limit,
+`reached at:`), then the `issues:` block, then the capabilities, the env-level instructions, the
+three joined sections, and last the `repos:` block — one line per repo, its `dir` and `url` followed
+by a `(shared, ref …)` note carrying whichever of the two applies. `fleet-admin` renders as a bare
+`enabled`/`disabled` — composition already resolved the environment's ask against what the
+deployment can hand it, so one word is the whole answer
 ([fleet-admin.md](../../docs/platform/fleet-admin.md)). `capacity-exempt`, on the line after it, is
-a bare `enabled`/`disabled` too. The two worker-derived capabilities —
-code-tunnel and sshd — share one projection, a
-lifecycle state plus the controller's link where the snapshot carries one, so they render
-identically and `(none)` means the controller sent no such block at all. For sshd that is distinct
-from `disabled`, which is a pod carrying no daemon. The deployment-wide `enabled` flag is
+a bare `enabled`/`disabled` too. The two worker-derived capabilities — code-tunnel and sshd — share
+one projection, a lifecycle state plus the controller's link where the snapshot carries one, so they
+render identically and `(none)` means the controller sent no such block at all. For sshd that is
+distinct from `disabled`, which is a pod carrying no daemon. The deployment-wide `enabled` flag is
 deliberately not decoded: the state already answers the in-pod reader's question, and showing both
 would be two switches for one capability.
 
@@ -221,9 +220,11 @@ here that is **not** folded: it is the controller's own refusal text and prints 
 
 `--output=json` emits **kc's own projected view**, not the raw controller `Environment` — a
 deliberately narrower shape that excludes the pod's composed `repoDirs` and packages, carries the
-declared repos as `repos: [{url, dir, shared, ref}]`, and carries `mode`, `issues[]` and `repos[]` in
-the same positions the human render puts them. Each service there carries `memoryLimit` and
-`lastTermination` (`{reason, exitCode, finishedAt}`, or null), and `setup` sits beside `status`. The decision logic lives in
+declared repos as `repos: [{url, dir, shared, ref}]`, and carries `mode`, `issues[]` and `repos[]`
+in the same positions the human render puts them. It has `host` and `dnsName` both, each `null`
+where there is none: the human render says the host alone, and a program that wants the name reads
+it there. Each service there carries `memoryLimit` and `lastTermination` (`{reason, exitCode,
+finishedAt}`, or null), and `setup` sits beside `status`. The decision logic lives in
 `internal/envdescribecli`; the worker-local tolerant decode of the controller's document is in
 `internal/controllerclient` ([contracts.md](contracts.md)).
 

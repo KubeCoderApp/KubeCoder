@@ -21,7 +21,9 @@ A pair is present iff **all** of these hold, and its absence is silent:
   to open a window on.
 - the deployment **composes** that transport. `capabilities.sshd.enabled` and
   `capabilities.codeTunnel.enabled` mirror the controller's own config, so they are identical on
-  every environment in a snapshot: a pair appears and disappears **fleet-wide**, never per row.
+  every environment in a snapshot, and this gate takes a pair off **fleet-wide**, never per row.
+- for SSH, the environment is reached at a host: `endpoints.host` is not `null`, since that is what the
+  link names. The tunnel reaches an environment through its own relay and needs none.
 - the corresponding visibility **setting** is on — `kubecoderDesktop.showSshActions`,
   `kubecoderDesktop.showTunnelActions`, both `application`-scoped and defaulting to true, read at
   render so an unset one is on. An untouched install therefore shows exactly what is configured.
@@ -38,7 +40,7 @@ environments come and go.
 ## Read the redirect; do not follow it
 
 `GET /environments/{envId}/ssh/open` and `GET /environments/{envId}/tunnel/open` are unauthenticated
-and answer `307` with the worker's own deep link in `Location`. The extension reads that header
+and answer `307` with the transport's deep link in `Location`. The extension reads that header
 **without following it**.
 
 Following it could only ever serve the new-window half of each pair: both deep links carry
@@ -49,7 +51,7 @@ check of any kind.
 The rewrite is two moves and nothing else: the `vscode://vscode-remote/` handler prefix becomes the
 `vscode-remote://` scheme, and the query goes. The deep link's path is deliberately **relative**, so
 splitting on the first `/` past the authority is what restores its leading slash. Anything not in
-that shape is not one of the two links the worker builds and there is nothing to open.
+that shape is not one of the two links and there is nothing to open.
 
 **The URI is never composed locally.** The SSH user is a worker constant, the tunnel name is
 controller-minted and on no surface-① field, and the launch path names a `.code-workspace` *file*
@@ -98,11 +100,11 @@ flow exists.
 Resolved from the **workspace folder's authority**, not from the remote name. The remote name
 carries the remote's *kind* only — `ssh-remote`, `tunnel` — and names no environment, so a marker
 keyed on it lands on the wrong row of any fleet with two environments open. The authority is on the
-URI: `ssh-remote+ubuntu@<dnsName>` or `tunnel+<name>`, and a UI extension can read it because the
+URI: `ssh-remote+ubuntu@<host>` or `tunnel+<name>`, and a UI extension can read it because the
 workspace is shared across the window's two extension hosts.
 
-- **SSH matches directly** against `endpoints.dnsName` on the snapshot, user stripped and
-  case-insensitively, since DNS is.
+- **SSH matches directly** against `endpoints.host` on the snapshot, user stripped and
+  case-insensitively, since DNS is. An environment without a host is no match.
 - **The tunnel has no surface-① counterpart**, so a `tunnel+` window probes each environment whose
   `codeTunnel.state` is `active` through the same `307`-`Location` read the open buttons perform, at
   most once each. A probe that **answered** is remembered; one that failed is not.

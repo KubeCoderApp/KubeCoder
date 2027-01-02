@@ -94,7 +94,7 @@ Kubernetes Secret each; they never appear in code or a config file.
 | `KUBECODER_ALLOWED_CHAT_IDS`   | CSV of the UI chats' ids.                                      |
 | `KUBECODER_ALERT_CHAT_IDS`     | CSV of the alerts chats' ids. Empty ⇒ the bot refuses to start. |
 | `KUBECODER_TELEGRAM_API_BASE`  | Telegram Bot API base; defaults to `https://api.telegram.org`.  |
-| `KUBECODER_MANUAL_URL`         | The operator manual's public address, which the chart renders from the controller's `externalBaseUrl`; the `/start` welcome links it ([ux/navigation.md](ux/navigation.md)). Unset or blank ⇒ the bot refuses to start. |
+| `KUBECODER_MANUAL_URL`         | The operator manual's public address, where the chart renders one from the controller's `externalBaseUrl`; the `/start` welcome links it ([ux/navigation.md](ux/navigation.md)). Unset or blank ⇒ the bot asks the controller for it at each `/start`. |
 
 `Settings` is a frozen dataclass, so a value read at boot is the value for the process lifetime.
 
@@ -125,9 +125,6 @@ answers nobody.** That is the intended safe default for a misconfigured deploy, 
 **The alerts list is where every alert goes** ([runtime/event-rendering.md](runtime/event-rendering.md)).
 **Empty ⇒ the bot refuses to start** (`load_settings` raises, and `main.py` exits
 `refusing to start: …`): an alert with nowhere to go would be lost.
-
-**The manual address is required.** Unset or blank, the bot refuses to start the same way: the
-`/start` welcome's signed-off copy has no wording without the link.
 
 Note what is *absent*: there is no Headlamp URL and no per-env configuration. The setup-failed logs
 link rides the env snapshot ([ux/env-card.md](ux/env-card.md)).

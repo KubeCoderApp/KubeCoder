@@ -86,14 +86,22 @@ that uid — and a chown that fails stores a warning naming the Start/Reset reme
 come up Ready.
 
 It then resolves the env's control Secret, composes the per-env objects
-([pod-composition.md](../kubernetes/pod-composition.md)), stamps the pod with the checksums of the
-secrets it will start with ([secret-checksums.md](../kubernetes/secret-checksums.md)), and applies the
-objects in dependency order:
-ConfigMap → Secret → the Service (reconciled in place, preserving the LB IP) → the Pod → the
-HTTPS-offload front Services.
+([pod-composition.md](../kubernetes/pod-composition.md)), and applies them in dependency order: the
+Service (reconciled in place, preserving the LB IP) → ConfigMap → Secret → the Pod, stamped with the
+checksums of the secrets it will start with
+([secret-checksums.md](../kubernetes/secret-checksums.md)) → the HTTPS-offload front Services.
 The front-Service reconcile is **unconditional**, so a port-less env that dropped its last offloaded
 port still runs straggler cleanup. All applies are idempotent, so a Retry re-drives cleanly (see
 [imperative-client.md](../kubernetes/imperative-client.md)).
+
+**The Service goes first because the ConfigMap may have to hold its address.** Without a DNS suffix
+the env is reached at that address alone ([env-exposure.md](../kubernetes/env-exposure.md)), and its
+own file says so. So there, and only there, the bring-up polls the Service it applied for an IPv4
+address (`K8sClient.wait_for_service_address`), ten seconds at most, and composes the file with the
+answer. A Service that holds one from an earlier start answers on the first read. An env that is
+given none in that time starts all the same: its own file then names no host until its next
+bring-up, while its card follows the address as soon as there is one. The wait asks the gate at
+every poll ([gate.md](gate.md)), so a Stop or a Delete ends it with no ConfigMap written.
 
 **Token-stable re-drive (D128).** The two per-env credentials are **reused**, not rotated: the
 bring-up reads the current control token and the self-action token back from the

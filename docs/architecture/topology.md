@@ -38,15 +38,18 @@ operator (Telegram)   operator (local VS Code)   autonomous MCP client
    └───────────────────────────────────────────────┘
 ```
 
-The bot reaches the controller over ① alone — the calls it makes, plus the fleet-wide state stream it
-dials and holds. The **vscode-desktop** extension is a second such client, holding the same
+The bot reaches the controller over ① alone — the calls it makes, plus the fleet-wide state stream
+it dials and holds. The **vscode-desktop** extension is a second such client, holding the same
 fleet-wide stream from the operator's own machine rather than from the cluster; it is the only ①
 client that is neither a chart Deployment nor in-pod. The mcp-server is a third north client of ①
 that opens no stream, its caller polling for outcomes instead. Inside the pod, `kc` and the in-pod
 VS Code extension reach the daemon over its unauthenticated loopback listeners — and both also call
 ① for the environment they run in. The controller also calls tunnel-reclaim, a sidecar in its own
 pod, over pod loopback — a private exchange, not a wire surface
-([tunnel-reservations.md](../../controller/docs/lifecycle/tunnel-reservations.md)).
+([tunnel-reservations.md](../../controller/docs/lifecycle/tunnel-reservations.md)). Another sidecar
+there calls the controller: where the deployment hands the `manual` container no address of
+KubeCoder's, it asks ①'s open `GET /address` for it
+([own-address.md](../../controller/docs/architecture/own-address.md)).
 
 The two extensions can share one window, and one call crosses between them there: the desktop
 extension's session attach invokes a command the in-pod extension contributes, routed by VS Code

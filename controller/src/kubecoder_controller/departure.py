@@ -449,7 +449,7 @@ class DepartureDetector:
         # The PLANNED verdict, per env, for the op instance it was taken under (slice 217) — see
         # the module docstring for why the verdict and not the condition is what has to survive.
         # Its lock is a LEAF: held across a single dict operation and nothing else, and taken by
-        # both watch threads, which enter the same hook for the same env.
+        # the watch threads, which enter the same hook for the same env.
         self._planned: dict[str, tuple[EnvOp, datetime]] = {}
         self._planned_lock = threading.Lock()
 

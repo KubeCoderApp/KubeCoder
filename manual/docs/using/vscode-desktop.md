@@ -33,8 +33,9 @@ no address to fill in. The extension drives the KubeCoder you downloaded it from
 [which KubeCoder it talks to](#which-kubecoder-it-talks-to) has the two settings that point it at
 another one.
 
-If the download is not found, that KubeCoder offers no extension. It offers one only when its
-deployment tells it its own address, which it writes into the copy you download.
+If the download is not found, that KubeCoder has no address of its own yet, which it writes into the
+copy you download. Try again a little later; if it stays that way, it is one for whoever runs
+KubeCoder.
 
 ## Enrolling this machine
 
@@ -176,8 +177,10 @@ alone. A verb you cannot see is one that would have been refused.
 environment and both pairs disappear from its row, along with Create Session and Open Files over
 SMB. Its [session rows](#sessions) do not disappear — they stay, muted and with no buttons. A pair
 also needs your deployment to have that transport at all — SSH and the tunnel are both
-deployment-wide switches, so a pair is on every environment or on none. Where a transport is
-configured but not up, its buttons are still there and pressing one says what is wrong.
+deployment-wide switches, so a pair is on every running environment or on none. The one exception is
+an environment that [has no address](../behavior/lifecycle.md#errors-and-warnings): it has no SSH
+pair until it gets one. Where a transport is configured but not up, its buttons are still there and
+pressing one says what is wrong.
 
 The tunnel buttons do more than open: where the environment's tunnel is not running, pressing one
 starts it and waits, then opens. The first time ever, that means the
@@ -377,6 +380,9 @@ you downloaded the extension from. Every update comes from the KubeCoder in the 
 carries that one's address in both defaults, so an extension whose settings you leave alone stays
 with the KubeCoder it came from.
 
+It stays with that *address*. Where your KubeCoder is reached at an IP address and gets another one,
+install the extension again from the new address.
+
 Pointing a window at another one — from production at [the dev instance](instances.md), say — means
 changing both to the address you reach that instance on in a browser. Change the controller URL
 alone, and the window drives one KubeCoder while updating itself from the other. Change the update
@@ -404,8 +410,9 @@ planned. Use a second VS Code window with a different setting scope if you need 
   **KubeCoder: Open Environment…** reaches any one of them by name.
 - **A row is there but its buttons are not.** Every button is offered exactly where it is accepted.
   A transport's buttons are absent when the deployment does not have it; the open pairs, Create
-  Session and Open Files over SMB all need a running environment; and the right-click menu carries
-  only the verbs that environment's status allows.
+  Session and Open Files over SMB all need a running environment; Open over SSH and Open Files over
+  SMB also need the environment to have an address; and the right-click menu carries only the verbs
+  that environment's status allows.
 - **Open Files over SMB opened nothing, and warned about the path instead.** On Windows the
   extension checks that `\\<env-id>.envs.example.com\work` can be reached before opening it, and
   opens nothing when it cannot — the machine cannot reach the share, or you cancelled the wait. Take

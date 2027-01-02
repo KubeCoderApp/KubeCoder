@@ -24,31 +24,30 @@ ConfigMap the chart renders from its values and mounts. It holds the versioned, 
 definitions: the profiles and `defaultProfile`; the service and toolchain catalogs; the namespace
 `whitelist` and the `github` block — `apiBaseUrl` ([repo-discovery.md](repo-discovery.md)) beside
 the `cloneHost` the clone is built on ([provisioning.md](../lifecycle/provisioning.md)); env-pod
-`placement`
-([node-placement](../../../docs/platform/node-placement.md)); `storage` (the ZFS mount and host
-paths, the shared home's user and uid), `images`, the `digestRegistries` a bring-up resolves
-facility images on ([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)), the optional
-`samba` and `kaniko` blocks and the always-present `sshd` and `codeTunnel` ones; the per-node
-admission caps with the default for a node without one
-([admission.md](../lifecycle/admission.md)) and `defaultManifest`; the `kubeconfigs`
-this deployment projects under `~/.kube` (D085,
+`placement` ([node-placement](../../../docs/platform/node-placement.md)); `storage` (the ZFS mount
+and host paths, the shared home's user and uid), `images`, the `digestRegistries` a bring-up
+resolves facility images on
+([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)),
+the optional `samba` and `kaniko` blocks and the always-present `sshd` and `codeTunnel` ones; the
+per-node admission caps with the default for a node without one
+([admission.md](../lifecycle/admission.md)) and `defaultManifest`; the `kubeconfigs` this deployment
+projects under `~/.kube` (D085,
 [secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)); the deployment-wide `secrets`
 and `env` maps every env's dev container receives, catalog secrets and plain values (D275,
 [pod-env.md](../kubernetes/pod-env.md#deployment-wide-catalog-secrets-d275); D280,
-[pod-env.md](../kubernetes/pod-env.md#deployment-wide-plain-values-d280)); `externalBaseUrl`,
-`internalBaseUrl` and the optional `headlampLogsUrl`; the optional `sandboxAppArmorProfile`, the
-node-loaded AppArmor profile stamped on every container a sandboxed headless session's box is built in
+[pod-env.md](../kubernetes/pod-env.md#deployment-wide-plain-values-d280)); `internalBaseUrl`, and
+the optional `externalBaseUrl` ([own-address.md](../architecture/own-address.md)) and
+`headlampLogsUrl`; the optional `sandboxAppArmorProfile`, the node-loaded AppArmor profile stamped
+on every container a sandboxed headless session's box is built in
 ([pod-composition.md](../kubernetes/pod-composition.md#the-sandbox-apparmor-profile-is-stamped-over-an-authored-one-d294));
-the
-`exposure` block that names and publishes an environment
+the `exposure` block that names and publishes an environment
 ([env-exposure.md](../kubernetes/env-exposure.md)); `maxTunnels`
 ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); the optional `timers` block, whose
-`runTimeoutMinutes` bounds every run's turn, a timer's or a prompt run's, and whose
-`overflowSlots` and `queueMinutes` are a scheduled run's start above a node's cap and its wait for
-a slot ([runs.md](../timers/runs.md)); and the projected
-`timezone`, which timers also read `cron` in ([store.md](../timers/store.md)). It
-does **not** carry the secret catalog — the admissible secret names are the key set of the live
-catalog Secret, read per composition
+`runTimeoutMinutes` bounds every run's turn, a timer's or a prompt run's, and whose `overflowSlots`
+and `queueMinutes` are a scheduled run's start above a node's cap and its wait for a slot
+([runs.md](../timers/runs.md)); and the projected `timezone`, which timers also read `cron` in
+([store.md](../timers/store.md)). It does **not** carry the secret catalog — the admissible secret
+names are the key set of the live catalog Secret, read per composition
 ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)), so only that Secret's *name*
 is configured and it is an operational setting rather than a file key.
 
@@ -88,8 +87,8 @@ is the refusal above. What the order leaves open:
   guard refuses stops the controller whenever it arrives.
 
 **Required-with-no-default stays legal** and pays for it with the window in the last row, unless the
-image and the chart land in one step. `externalBaseUrl`, `internalBaseUrl` and `exposure.dnsSuffix`
-are that case as it stands: required and chart-delivered.
+image and the chart land in one step. `internalBaseUrl` is that case as it stands: required and
+chart-delivered.
 
 ## Profiles and the dev container (D030)
 
@@ -169,15 +168,16 @@ per-env override and no start/stop ([pod-composition.md](../kubernetes/pod-compo
 `authorizedKeys` is OpenSSH public-key lines passed to the worker verbatim, read once at env start,
 so an edited list takes effect on the next roll like every other value in this file. `stepCa`
 (`caUrl` + `provisioner`) is optional: with it the controller signs each env's host key against the
-deployment's step-ca, without it sshd runs on a bare key and clients TOFU once per env
-([ssh-host-identity.md](../state/ssh-host-identity.md)).
+deployment's step-ca, without it every env shows one shared bare key and clients TOFU once per
+address ([ssh-host-identity.md](../state/ssh-host-identity.md)).
 
 `stepCa` carries **no root PEM and no password**. Both reach the process from its pod
 environment instead: the root certificate as a *path* the deployment mounts and names
 (`KUBECODER_STEP_CA_ROOT`), so rotating the CA is a deployment change and no certificate is baked
 into the image, and the provisioner password from a Secret, because a plain ConfigMap is no place for a
 secret ([settings.md](settings.md)). A configured block **requires both**, the root naming a file
-the controller can read — the startup guard below is where a block missing either is refused.
+the controller can read, **and `exposure.dnsSuffix`**, since a certificate holds the env's DNS name —
+the startup guard below is where a block missing any of the three is refused.
 
 ## The code-tunnel block (D219)
 
@@ -234,17 +234,18 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   the recovery pod, which composes with the default profile's, always composes
   ([home-and-overlays.md](../kubernetes/home-and-overlays.md#rejections-and-what-is-a-silent-dedup)).
   Every offending profile is reported in one error.
-- **`assert_sshd_config`** — an `sshd` block with `enabled: true` and an empty `authorizedKeys`
-  (a listener nobody can authenticate to), and an `sshd.stepCa` block not matched by **both**
-  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` and a `KUBECODER_STEP_CA_ROOT` naming a file the
-  controller can read ([settings.md](settings.md)). Every offence accumulates into one error. The
-  `stepCa` clauses are why `load_config` takes an `environ` mapping at all — no other guard reads
-  outside the file — and the root one reads the filesystem besides, because a chart that
+- **`assert_sshd_config`** — an `sshd` block with `enabled: true` and an empty `authorizedKeys` (a
+  listener nobody can authenticate to), and an `sshd.stepCa` block not matched by all of
+  `exposure.dnsSuffix`, `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` and a `KUBECODER_STEP_CA_ROOT`
+  naming a file the controller can read ([settings.md](settings.md)). Every offence accumulates into
+  one error. The two variables are why `load_config` takes an `environ` mapping at all — no other
+  guard reads outside the file — and the root one reads the filesystem besides, because a chart that
   renders the variable empty is byte-identical to a deliberate unset, so only the file itself
   separates a deployment that named its CA from one that did not. Refused rather than degraded
-  because a `stepCa` missing either half would fall back to the bare-key path that exists for a
+  because a `stepCa` missing either variable would fall back to the bare-key path that exists for a
   **CA outage** — the operator would see a working transport and never learn the certificate was
-  never requested. A disabled block with no keys is the resting default and refuses nothing.
+  never requested — and without a suffix there is no name for a certificate to hold. A disabled
+  block with no keys is the resting default and refuses nothing.
 - **`assert_service_secret_env_names`** — a catalog service's `secrets` key becomes its sidecar's
   env-var name verbatim, so it must be a valid POSIX environment-variable name and must not repeat a
   name that entry's own `container.env` already declares ([catalogs.md](catalogs.md), D196). Neither
@@ -277,9 +278,10 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   catalog unusable for every environment ([manifest-guards.md](../lifecycle/manifest-guards.md)).
   Offenders accumulate into one message.
 - **`externalBaseUrl` and `internalBaseUrl` are http(s) origins with a host** (D089/D102) — a port
-  and a path are fine and the value is never mutated, but an empty, scheme-less or host-less one
-  refuses startup rather than minting an untappable tunnel link or handing the env pod a base URL it
-  cannot dial.
+  and a path are fine and the value is never mutated, but a scheme-less or host-less one refuses
+  startup rather than minting an untappable link or handing the env pod a base URL it cannot dial. An
+  empty `externalBaseUrl` is a missing one, which has a meaning of its own
+  ([own-address.md](../architecture/own-address.md)); an empty `internalBaseUrl` is refused.
 - **A `kubeconfigs` entry names one file, one volume and no reserved grant** (D085) — each `file`
   must be a bare name (no `/`, and neither `""`, `.` nor `..`), each `catalogKey` a DNS-1123 label
   of at most 63 characters — `DNS1123_LABEL`, the one shared shape `podcomposer` also checks its own
@@ -306,15 +308,16 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   compared verbatim with the part of an image reference before its first `/`, so a malformed one
   would match no reference and resolve nothing, silently
   ([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)).
-- **`exposure` is validated on the model itself** — `dnsSuffix` must be there, and the refusal names
-  it where the block lacks it or is absent. It must be a lowercase dotted DNS name carrying no
-  leading or trailing dot, within RFC 1123's length bounds (≤63 per label, ≤253 whole); each
-  annotation map's keys must be Kubernetes qualified names; and each template must **render**
-  against the placeholders its own map owns, trial-rendered at load rather than parsed. Rendering
-  refuses an unknown placeholder and every other shape that cannot substitute, `{host:{port}}`
-  included, which a parse reads as naming `host` alone. Any offence refuses startup rather than
-  minting unreachable names, an annotation the API server rejects, or a failing substitution, for
-  every environment composed after it ([env-exposure.md](../kubernetes/env-exposure.md)).
+- **`exposure` is validated on the model itself** — a `dnsSuffix` that is set must be a lowercase
+  dotted DNS name carrying no leading or trailing dot, within RFC 1123's length bounds (≤63 per
+  label, ≤253 whole), and without one no template of either map may name `{host}`, which is a DNS
+  name; each annotation map's keys must be Kubernetes qualified names; and each template must
+  **render** against the placeholders its own map owns, trial-rendered at load rather than parsed.
+  Rendering refuses an unknown placeholder and every other shape that cannot substitute,
+  `{host:{port}}` included, which a parse reads as naming `host` alone. Any offence refuses startup
+  rather than minting unreachable names, an annotation the API server rejects, or a failing
+  substitution, for every environment composed after it
+  ([env-exposure.md](../kubernetes/env-exposure.md)).
 - **Per-toolchain field validation** runs on the model itself ([catalogs.md](catalogs.md)).
 - **`sandboxAppArmorProfile`, when present, is not empty** — a field constraint on the model: the API
   server rejects a `Localhost` profile with an empty `localhostProfile`, so an empty name refuses the
