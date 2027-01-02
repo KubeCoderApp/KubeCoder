@@ -1109,6 +1109,7 @@ def make_context(
     carries the shared worker client's calls — the tunnel, session and editor-token proxies' — to a
     test's ``httpx.MockTransport``."""
     from kubecoder_controller.capacity import CapacityService
+    from kubecoder_controller.certificate_authority import build_certificate_authority
     from kubecoder_controller.change_reconciler import ChangeReconciler
     from kubecoder_controller.client_credentials import ClientCredentialStore
     from kubecoder_controller.client_enrollment import PendingEnrollments
@@ -1454,6 +1455,7 @@ def make_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
+        certificate_authority=build_certificate_authority(config),
         timers=timers,
         prompt_runner=prompt_runner,
         timer_scheduler=timer_scheduler,

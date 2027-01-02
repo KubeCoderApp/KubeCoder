@@ -90,9 +90,8 @@ def _offloaded_port_url(
     port: ManifestPort, env_id: str, *, host: str | None, exposure: ExposureConfig
 ) -> str | None:
     """An ``sslOffload`` http port's URL, always https (D086): the edge host with no ``:port`` where
-    an HTTPS proxy serves one, which takes a suffix to name it under and the annotations the proxy
-    reads; else ``host`` with the port's own number."""
-    if exposure.dns_suffix and exposure.front_service_annotations:
+    an HTTPS proxy serves one, else ``host`` with the port's own number."""
+    if exposure.has_https_proxy:
         edge_host = naming.offload_host(env_id, port.name, dns_suffix=exposure.dns_suffix)
         return f"https://{edge_host}"
     return _port_url(host, port.port, PortType.https)

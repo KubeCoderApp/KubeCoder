@@ -456,11 +456,18 @@ class ExposureConfig(ConfigModel):
     # The annotations the controller stamps on the env LoadBalancer Service, and on each
     # ``sslOffload`` front Service, as ``annotation-key: value-template``. The exposure provider's
     # vocabulary is the deployment's: an external-dns key set, or none at all, costs config rather
-    # than code. Default-empty: a deployment that names none stamps none. A front map that holds
-    # anything is also what says an HTTPS proxy reads it, so an offloaded port's URL is its edge
-    # host's only then (``env_shape``).
+    # than code. Default-empty: a deployment that names none stamps none. The front map also says
+    # whether there is an HTTPS proxy (:attr:`has_https_proxy`).
     service_annotations: dict[str, str] = Field(default_factory=dict)
     front_service_annotations: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def has_https_proxy(self) -> bool:
+        """Whether the deployment has an HTTPS proxy in front of its environments: a suffix to name
+        an offloaded port's edge host under, and annotations, which nothing but a proxy reads,
+        whatever they name. Where it has none, KubeCoder is its own CA
+        (``certificate_authority``)."""
+        return bool(self.dns_suffix and self.front_service_annotations)
 
     @field_validator("dns_suffix")
     @classmethod

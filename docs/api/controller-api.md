@@ -9,12 +9,13 @@ conventions (no versioning, problem+json, idempotency, async-with-events) are in
 
 ### Authentication — named client principals + per-env self-action principal (D102, D224)
 
-Every route requires `Authorization: Bearer <token>` **except** the **nine open routes** — the two
+Every route requires `Authorization: Bearer <token>` **except** the **ten open routes** — the two
 health probes, the three browser-followed redirects (`GET .../tunnel/open`, `GET .../ssh/open`,
 `GET /logs/{envId}`), the unauthenticated `GET /catalog`, KubeCoder's own address (`GET /address`),
-and the two client-enrollment routes a machine holding no credential has no bearer to call anything
-else with (`POST /clients/enrollments`, `GET /clients/enrollments/{requestId}`), each stated at its
-own section below — and resolves the bearer to a **principal**:
+its root certificate (`GET /ca.crt`), and the two client-enrollment routes a machine holding no
+credential has no bearer to call anything else with (`POST /clients/enrollments`,
+`GET /clients/enrollments/{requestId}`), each stated at its own section below — and resolves the
+bearer to a **principal**:
 
 - a **named client's credential** — one credential per client, each holding its own → a **client
   principal** carrying that client's stable **name**, and
@@ -1252,7 +1253,7 @@ No request body. `200` → a **tunnel status**, one of:
 (as the redirect link) iff the worker reports a deep link and KubeCoder has an address.
 
 ### `GET /environments/{envId}/tunnel/open` — redirect to the deep link
-**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
+**Unauthenticated** — one of the ten open routes this surface declares (Authentication above
 holds the set); every other route here stays bearer-token-protected. This is the path the surfaced
 tunnel `url` points to.
 No request body and no response body — the target is in the `Location` header. **307** to the worker's raw
@@ -1275,7 +1276,7 @@ it builds the raw deep link, which the projection itself never carries, from the
 path in the worker-status entry, the two that field is derived from.
 
 ### `GET /environments/{envId}/ssh/open` — redirect to the Remote-SSH deep link
-**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
+**Unauthenticated** — one of the ten open routes this surface declares (Authentication above
 holds the set); every other route here stays bearer-token-protected. No request body and no response
 body — the target is in the
 `Location` header. **307** to the raw
@@ -2207,7 +2208,7 @@ no longer answerable however it is reached, and a cap of **16** parked at once, 
 restart loses them; a client polling across one is told `gone` and asks again.
 
 #### `POST /clients/enrollments` — park a request
-**Unauthenticated** — one of the nine open routes this surface declares (Authentication above holds
+**Unauthenticated** — one of the ten open routes this surface declares (Authentication above holds
 the set).
 ```jsonc
 { "name": "macbook" }
@@ -2300,7 +2301,7 @@ this route also lists.
 }
 ```
 
-**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
+**Unauthenticated** — one of the ten open routes this surface declares (Authentication above
 holds the set); it carries **no** auth dependency, so it answers `200` with no bearer and with an
 invalid one. The in-pod `kc catalog` reads it token-less to author `config.yaml`. Nothing in the
 payload is a credential — names (catalog keys and env-var names among them), one-line descriptions,
@@ -2364,15 +2365,44 @@ redirect routes themselves answer as ever. What a pod holds is as old as the pod
   "manualUrl": "http://192.0.2.10/help/" }   // the operator manual under it; null exactly when `baseUrl` is
 ```
 
-**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
+**Unauthenticated** — one of the ten open routes this surface declares (Authentication above
 holds the set). The `manual` container beside the controller asks it, and holds no credential.
 Whoever can call it has reached KubeCoder already, so the address tells them nothing. `200` always,
 with both fields present.
 
 ---
 
+## KubeCoder's root certificate
+
+A deployment without an HTTPS proxy is its own CA. It has an HTTPS proxy **iff**
+`controllerConfig.exposure.dnsSuffix` is set and `exposure.frontServiceAnnotations` holds anything,
+the condition that an offloaded port's `url` goes by.
+
+- **The root** lasts ten years and is what people install, once per machine. It signs one other
+  certificate, which signs in its place and ends when it does. KubeCoder keeps the key of that one;
+  the root's own is never written down.
+- **Both carry the same limit**: an address in `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`,
+  and the DNS suffix with every name under it. Without a suffix the one name allowed is `invalid`,
+  which nobody can have.
+- **There is one root per suffix** that the deployment has had, and one for having none. All are
+  kept with KubeCoder's files, so a suffix that is set back brings its own root back. One is made
+  when it is first asked for, and only where there is none.
+
+### `GET /ca.crt` — the root, to install
+**Unauthenticated** — one of the ten open routes this surface declares (Authentication above
+holds the set). Whoever installs it fetches it in a browser, which carries no token, and a
+certificate is no secret. It needs no environment.
+
+- `200` → the root for the suffix that is set now, as PEM, and nothing beside it.
+  `Content-Type: application/x-x509-ca-cert`, under the file name `KubeCoder-root.crt`.
+- Bare **404**, no problem+json body, iff the deployment has an HTTPS proxy.
+- Bare **503**, no problem+json body, iff the root could not be made or read. The controller's log
+  says why, and KubeCoder runs on without it.
+
+---
+
 ## Health
-Both are **unauthenticated** — kubelet probes, two of the nine open routes.
+Both are **unauthenticated** — kubelet probes, two of the ten open routes.
 - `GET /healthz` → `200 { "status": "ok" }`.
 - `GET /readyz` → `{ "status": "ok" | "not-ready", "checks": { … } }`; `200` iff every check passes,
   `503` otherwise, and the `503` body is this same document, **not** problem+json. The checks are
@@ -2384,7 +2414,7 @@ Both are **unauthenticated** — kubelet probes, two of the nine open routes.
 ---
 
 ## `GET /logs/{envId}` — redirect to the env's Headlamp container logs
-**Unauthenticated** — one of the nine open routes this surface declares (Authentication above
+**Unauthenticated** — one of the ten open routes this surface declares (Authentication above
 holds the set); every other route here stays bearer-token-protected. The operator follows this link
 from a Telegram message, in a browser,
 which carries no token; the controller Service is published LAN-only (`isPublic: false`) and the target is
@@ -2419,15 +2449,15 @@ validates — a template carrying no token is redirected to verbatim. Unset ⇒ 
 
 | Code | When |
 |---|---|
-| `200` | read; idempotent no-op; a file read, a directory listing and a file find; tunnel state; the editor token; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); KubeCoder's own address; catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
+| `200` | read; idempotent no-op; a file read, a directory listing and a file find; tunnel state; the editor token; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); KubeCoder's own address; its root certificate; catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
 | `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a timer's run now; a headless turn send, passed through with no body. A `wait=ready\|settled` call answers under the same rule, over the snapshot the wait ended on — so a satisfied wait on `/start` is the `200`, and an **expired** one is still the route's own code carrying the current state, never a timeout status |
 | `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied; a timer deleted; a file written or deleted; a manifest check that passed |
 | `307` | the three open redirects: `tunnel/open` and `ssh/open` → the raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
 | `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, a timer create that breaks a rule of [`POST /timers`](#post-timers--create), a find pattern using glob syntax the find does not support, a headless create the worker refuses as invalid (relayed with the worker's title), or a manifest on restart that is present-but-invalid **or absent from the checkout**, or one sent to the manifest check that is invalid (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value, `secretFiles` key or catalog-declared service key the catalog does not hold, the `github` level's own catalog key when the manifest asks for that level, and a `capabilities` grant name the deployment's `kubeconfigs` do not declare). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
 | `401`/`403` | bad/wrong-surface token; a self-action token for another env; `namespace-not-whitelisted`; on the file routes, `path-outside-work` — a path, a link or a find pattern that leaves `/work` |
-| `404` | unknown env (`not-found`) — the worker-proxied gate's first term, restart's and the manifest check's. On the env resource's three `read` routes — `GET /environments/{envId}`, its `/state` stream and its `/image-drift` — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, an env that is reached at nothing, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. The file routes answer `404` for an unknown env under the same rule as `GET /environments/{envId}`, and for nothing at the path. Also: a revoke naming no store record, an approve/deny of an enrollment request that is no longer pending, an unknown timer, and on the env-scoped timer routes an environment with no record or a timer of another project |
+| `404` | unknown env (`not-found`) — the worker-proxied gate's first term, restart's and the manifest check's. On the env resource's three `read` routes — `GET /environments/{envId}`, its `/state` stream and its `/image-drift` — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, an env that is reached at nothing, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. `/ca.crt` answers the same bare `404` where the deployment has an HTTPS proxy. The file routes answer `404` for an unknown env under the same rule as `GET /environments/{envId}`, and for nothing at the path. Also: a revoke naming no store record, an approve/deny of an enrollment request that is no longer pending, an unknown timer, and on the env-scoped timer routes an environment with no record or a timer of another project |
 | `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename or a named create to a name already in use is the distinct `name-conflict` slug; a headless send the session refuses — a plain one while a turn is in flight, an opted-in one while that turn is ending or being interrupted — is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`, and so are a boxed headless create on a pod composed without the sandbox profile, relayed with the worker's title, and an editor-token read while the editor holds no token; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full; a timer create, delete or run now while the timer store's file is present and this process read no timer list from it; a timer run now while its run is in flight; on the file routes, the distinct `not-a-file` (a directory or a non-regular file where a file is read, written or deleted) and `not-a-directory` (a listing of a non-directory, or a write through a component that is not a directory) slugs, and `conflict` for an env whose manifest is present but invalid, a link loop, a path the pod changed during the call, a write whose expected hash does not match, a write that would create a declared repo's checkout before it is cloned, or a write or delete while a bring-up or teardown of the env is outstanding or the env is being deleted |
 | `413` | `file-too-large` — a file read or a written body over 16 MiB |
 | `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, the editor token, sessions incl. headless, the project run): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
-| `503` | an upstream dependency the controller needs is not usable: on `restart` and the manifest check, the secret catalog cannot be read (or omits a catalog key the deployment declares for itself: a `controllerConfig.kubeconfigs` entry's, or a value of the deployment-wide `controllerConfig.secrets` map) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}`, its `/state` stream, its `/image-drift` and the file routes answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
+| `503` | an upstream dependency the controller needs is not usable: on `restart` and the manifest check, the secret catalog cannot be read (or omits a catalog key the deployment declares for itself: a `controllerConfig.kubeconfigs` entry's, or a value of the deployment-wide `controllerConfig.secrets` map) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}`, its `/state` stream, its `/image-drift` and the file routes answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json, and `GET /ca.crt` a **bare** `503` when KubeCoder's root certificate could not be made or read |
 | `500` | `internal` — including any worker-origin failure the session, project, code-tunnel and editor-token families do not map to a code above, and a malformed `.kubecoder/project.yaml` in a repo the project list walks |

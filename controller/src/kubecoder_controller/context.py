@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 
 from .capacity import CapacityService
+from .certificate_authority import CertificateAuthority, build_certificate_authority
 from .change_reconciler import ChangeReconciler
 from .client_credentials import ClientCredentialStore
 from .client_enrollment import PendingEnrollments
@@ -126,6 +127,8 @@ class ControllerContext:
     tunnel_reservation_loop: TunnelReservationLoop
     ssh_identity: SshHostIdentityService
     ssh_identity_loop: SshHostIdentityLoop
+    # KubeCoder as its own CA, or ``None`` where the deployment has an HTTPS proxy.
+    certificate_authority: CertificateAuthority | None
     # 227 — the per-project timers, on the share beside the minted client credentials.
     timers: TimerService
     # 237 — runs a prompt as one headless turn in its project's first available environment; it
@@ -498,6 +501,7 @@ def build_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
+        certificate_authority=build_certificate_authority(config),
         timers=timers,
         prompt_runner=prompt_runner,
         timer_scheduler=timer_scheduler,

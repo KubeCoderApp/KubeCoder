@@ -11,10 +11,12 @@ import …`` relies on, and keeps the three pytest fixtures (``config``/``settin
 from __future__ import annotations
 
 import asyncio
+import socket
+import ssl
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -110,10 +112,49 @@ __all__ = [
     "session_entry",
     "session_view",
     "storage_aligned_config",
+    "tls_refusal",
     "write_corrupt_env",
     "write_env",
     "write_session_registry",
 ]
+
+# --- a certificate checked by OpenSSL ----------------------------------------------------
+
+
+def tls_refusal(directory: Path, shown: bytes, *, trusted: bytes, host: str) -> int | None:
+    """Open ``host`` over a real TLS connection, on loopback, as a client that trusts ``trusted``
+    alone and checks in OpenSSL's strict mode. ``shown`` is what the server has: its certificate,
+    the ones above it and its key, all PEM. ``None`` where the connection is taken, else OpenSSL's
+    code for why the certificate is refused (``X509_V_ERR_*``)."""
+    server_file = directory / "server.pem"
+    server_file.write_bytes(shown)
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(server_file)
+    client = ssl.create_default_context(cadata=trusted.decode())
+    client.verify_flags |= ssl.VERIFY_X509_STRICT
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def serve() -> None:
+            connection, _ = listener.accept()
+            # A client that refuses the certificate breaks the connection off.
+            with connection, suppress(OSError):
+                with server.wrap_socket(connection, server_side=True) as tls:
+                    tls.sendall(b"taken")
+
+        thread = threading.Thread(target=serve, name="tls-server")
+        thread.start()
+        try:
+            with socket.create_connection(listener.getsockname(), timeout=10) as connection:
+                with client.wrap_socket(connection, server_hostname=host) as tls:
+                    assert tls.recv(5) == b"taken"
+        except ssl.SSLCertVerificationError as exc:
+            return exc.verify_code
+        finally:
+            thread.join(timeout=10)
+            assert not thread.is_alive(), "the TLS server did not finish"
+    return None
+
 
 # --- the store-race harness (slice 082) ------------------------------------------------
 # ONE copy, shared by every test that races a read-modify-write against the store's per-env lock

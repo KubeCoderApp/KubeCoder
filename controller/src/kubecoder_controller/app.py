@@ -4,15 +4,16 @@ Every route is declared here against a :class:`~kubecoder_controller.context.Con
 the environment reads and mutations, repo discovery, profiles, capacity, the tunnel proxy, the
 editor-token proxy, the client-credential lifecycle, the catalog and the health probes.
 
-This module declares nine unauthenticated routes — the two k8s probes (``/healthz``,
+This module declares ten unauthenticated routes — the two k8s probes (``/healthz``,
 ``/readyz``), the three browser-followed redirects (``/environments/{env_id}/tunnel/open`` and
 ``/environments/{env_id}/ssh/open``, D089; ``/logs/{env_id}``, D171), the in-pod-facing catalog
-read (``/catalog``, D182), KubeCoder's own address (``/address``), and the two client-enrollment
-routes a machine holding no credential has no bearer to call anything else with
-(``POST /clients/enrollments`` and ``GET /clients/enrollments/{request_id}``, 187 — neither mints,
-an operator approves every credential); every other route declared here requires the surface ①
-bearer token. This list is the one enumeration of the open set in this module: the routes
-themselves point back at it rather than each naming the others.
+read (``/catalog``, D182), KubeCoder's own address (``/address``), its root certificate
+(``/ca.crt``), and the two client-enrollment routes a machine holding no credential has no bearer
+to call anything else with (``POST /clients/enrollments`` and
+``GET /clients/enrollments/{request_id}``, 187 — neither mints, an operator approves every
+credential); every other route declared here requires the surface ① bearer token. This list is the
+one enumeration of the open set in this module: the routes themselves point back at it rather than
+each naming the others.
 FastAPI additionally serves ``/openapi.json``, ``/docs`` and ``/redoc`` without a bearer (not
 overridden below) — see ``controller/docs/architecture/auth.md`` for the full open surface.
 
@@ -99,6 +100,7 @@ from .auth import (
     make_self_action_guard,
     normalize_client_name,
 )
+from .certificate_authority import CertificateAuthorityError
 from .client_credentials import (
     ClientCredentialStoreUnreadable,
     ClientNameRefused,
@@ -1233,6 +1235,29 @@ def create_app(context: ControllerContext) -> FastAPI:
         # whoever can call this reaches KubeCoder already.
         return ControllerAddress(
             base_url=context.own_address.base_url, manual_url=context.own_address.manual_url
+        )
+
+    # --- KubeCoder's root certificate ----------------------------------------------------
+
+    @app.get("/ca.crt")
+    async def root_certificate() -> Response:
+        # UNAUTHENTICATED (no auth dependency; the module docstring holds the open set): whoever
+        # installs the root fetches it in a browser, which carries no token. It is public, as every
+        # certificate is. Both failures are bare, as on the other open routes.
+        authority = context.certificate_authority
+        if authority is None:
+            return Response(status_code=404)
+        try:
+            root = await anyio.to_thread.run_sync(authority.root_pem)
+        except CertificateAuthorityError as exc:
+            logger.error("the root certificate is unavailable: %s", exc)
+            return Response(status_code=503)
+        # `inline`, so that a browser that installs certificates itself goes by the type; the others
+        # save the file, under this name.
+        return Response(
+            content=root,
+            media_type="application/x-x509-ca-cert",
+            headers={"Content-Disposition": 'inline; filename="KubeCoder-root.crt"'},
         )
 
     return app

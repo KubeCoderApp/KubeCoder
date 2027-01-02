@@ -20,6 +20,8 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -3161,6 +3163,65 @@ def test_address_is_the_configured_one_where_the_deployment_sets_it(
     }
 
 
+# --- KubeCoder's root certificate ---------------------------------------------------------
+
+
+def _root_client(
+    settings: Settings, metadata_store: MetadataStore, exposure: dict[str, Any]
+) -> TestClient:
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "exposure": exposure})
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    return TestClient(create_app(context))
+
+
+_PROXY_ANNOTATIONS = {"frontServiceAnnotations": {"edge/tls": "yes"}}
+
+
+@pytest.mark.parametrize("exposure", [{}, {"dnsSuffix": "envs.example.com"}, _PROXY_ANNOTATIONS])
+def test_the_root_certificate_is_open_and_answers_before_anybody_asked_for_https(
+    settings: Settings, metadata_store: MetadataStore, exposure: dict[str, Any]
+) -> None:
+    # There is no environment here. Annotations without a suffix are no proxy: nothing could name
+    # the host that it would serve.
+    resp = _root_client(settings, metadata_store, exposure).get("/ca.crt")
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/x-x509-ca-cert"
+    assert resp.headers["content-disposition"] == 'inline; filename="KubeCoder-root.crt"'
+    # The root alone, as PEM: neither the certificate that signs nor its key beside it.
+    (root,) = x509.load_pem_x509_certificates(resp.content)
+    assert resp.content == root.public_bytes(Encoding.PEM)
+    assert root.issuer == root.subject
+
+    restarted = _root_client(settings, metadata_store, exposure)
+    assert restarted.get("/ca.crt").content == resp.content
+
+
+def test_there_is_no_root_certificate_with_an_https_proxy(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    exposure = {"dnsSuffix": "envs.example.com", **_PROXY_ANNOTATIONS}
+    resp = _root_client(settings, metadata_store, exposure).get("/ca.crt")
+
+    assert (resp.status_code, resp.content) == (404, b"")
+    assert not (metadata_store.root / "system").exists()
+
+
+def test_a_root_certificate_that_cannot_be_read_is_a_bare_503_and_the_log_says_why(
+    settings: Settings, metadata_store: MetadataStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    exposure = {"dnsSuffix": "envs.example.com"}
+    client = _root_client(settings, metadata_store, exposure)
+    client.get("/ca.crt")
+    (kept,) = (path for path in metadata_store.root.rglob("*.pem"))
+    kept.write_text("")
+
+    resp = client.get("/ca.crt")
+
+    assert (resp.status_code, resp.content) == (503, b"")
+    assert str(kept) in caplog.text
+
+
 def test_the_tunnel_routes_surface_no_url_while_kubecoder_has_no_address(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -3383,13 +3444,13 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
             if client.request(method, probe_path).status_code != 401:
                 declared_open.add(f"{method} {route.path}")
 
-    # The nine surface ① declares. Anything else reaching this set is a route that forgot its
+    # The ten surface ① declares. Anything else reaching this set is a route that forgot its
     # guard; anything leaving it is a redirect (or /catalog, or an enrollment route) that has been
     # wrapped in one — which would break the operator's Telegram links, the in-pod catalog read, the
-    # manual's own address or the enrollment bootstrap, since none of them carries a bearer. The
-    # enrollment pair is open by ruling (187/R4): a machine holding no credential has none to
-    # present, and neither route mints — the approve/deny pair that does is guarded, and is asserted
-    # absent from this set by being absent from it.
+    # manual's own address, the download of the root certificate or the enrollment bootstrap, since
+    # none of them carries a bearer. The enrollment pair is open by ruling (187/R4): a machine
+    # holding no credential has none to present, and neither route mints — the approve/deny pair
+    # that does is guarded, and is asserted absent from this set by being absent from it.
     assert declared_open == {
         "GET /healthz",
         "GET /readyz",
@@ -3398,6 +3459,7 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
         "GET /logs/{env_id}",
         "GET /catalog",
         "GET /address",
+        "GET /ca.crt",
         "POST /clients/enrollments",
         "GET /clients/enrollments/{request_id}",
     }
